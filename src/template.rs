@@ -464,10 +464,7 @@ fn serialized_byte_limit(state: &minijinja::State) -> (u64, bool) {
 
 /// Fails with `OutOfFuel` when fuel was the tighter limit, else
 /// `InvalidOperation` naming `MAX_RENDERED_BYTES`.
-fn over_serialization_limit(
-    state: &minijinja::State,
-    fuel_limited: bool,
-) -> minijinja::Error {
+fn over_serialization_limit(state: &minijinja::State, fuel_limited: bool) -> minijinja::Error {
     if fuel_limited
         && let Some((_, remaining)) = state.fuel_levels()
         && let Err(err) = state.consume_fuel(remaining.saturating_add(1))
@@ -602,12 +599,9 @@ fn fueled_join(
         let bytes = if let Some(text) = target.as_str() {
             text.len() as u64
         } else {
-            let Some(est) = estimate_printed_bytes(
-                target,
-                0,
-                EscapeMode::Plain,
-                limit.saturating_sub(total),
-            ) else {
+            let Some(est) =
+                estimate_printed_bytes(target, 0, EscapeMode::Plain, limit.saturating_sub(total))
+            else {
                 return Err(over_serialization_limit(state, fuel_limited));
             };
             est.max(ITEM_BYTES)
@@ -737,9 +731,7 @@ fn checked_format(
             if !value.is_kwargs() {
                 if pos_index < budget.positional_specs {
                     let rem = limit.saturating_sub(total);
-                    let Some(est) =
-                        estimate_printed_bytes(value, 0, EscapeMode::Plain, rem)
-                    else {
+                    let Some(est) = estimate_printed_bytes(value, 0, EscapeMode::Plain, rem) else {
                         return Err(over_serialization_limit(state, fuel_limited));
                     };
                     total = total.saturating_add(est);

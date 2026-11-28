@@ -305,6 +305,21 @@ immediately paid for themselves; bug_0006–0007: the Fluent oracle; bug_0008–
 | [bug_0262](bug_0262.md) | `HtmlUi` / `HtmlModal` under a `Display::None` app container still takes focus, traps modal scope, and activates hidden buttons | `src/focus.rs` | medium | fixed | review_0010 (N06) |
 | [bug_0263](bug_0263.md) | Markdown block dedenting omits MiniJinja's `macro`, `call`, `with`, and `autoescape` tags | `src/md.rs` | medium | fixed | review_0010 (N07) |
 | [bug_0264](bug_0264.md) | CSS parser and cascade regressions after ADR 0048 (`background`, `grid`, `transition`) | `src/css/property.rs`, `src/css/grid.rs`, `src/cascade.rs` | low | fixed | review_0010 (N08) |
+| [bug_0265](bug_0265.md) | String-input filters and ordering comparisons walk shared nested tuples without fuel | `src/template.rs`; minijinja (U66) | high (DoS) | open | cargo-fuzz `html`, Nightly 46129290740, 2026-11-28 |
+
+## Discovery session metadata: bug_0265 (2026-11-28)
+
+- **Method:** the Nightly's sealed cargo-fuzz `html` timeouts (run
+  46129290740, workflow_dispatch at `0e6d30b`), decrypted and replayed
+  with `scripts/fuzz-triage.sh`, then reduced by hand to the nested-tuple
+  templates in the report and timed through the fuzz binary (MiniJinja
+  `db625d2e`, the fuzz workspaces' lock) and a temporary debug test on the
+  root workspace (`fbbefc56`; removed). Filed open, before any fix.
+- **Discovery agent:** Claude Opus 5.5 (`claude-opus-5-5`), Claude Code.
+- **Commit at discovery:** `0e6d30bf15e5f8b8ddc4ca85ba82f3142c6b0613`.
+- **Machine/toolchain:** Linux 7.2.14-arch1-1 x86_64, rustc 1.99.1
+  (58cf8f9c3 2026-10-13); replays on cargo-fuzz's nightly
+  (cargo 1.100.0-nightly 3c0b53475 2026-09-04); Bevy 0.20.1.
 
 ## Discovery session metadata: bug_0257–0264 (2026-11-27 / 2026-11-28)
 

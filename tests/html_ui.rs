@@ -11981,10 +11981,13 @@ fn bug_0259_template_limits_apply_to_startup_loads() {
             app.add_plugins(BevyMarkupPlugin);
             app.insert_resource(HtmlTemplateLimits { fuel: 100 });
         }
-        app.add_systems(Startup, |mut commands: Commands, assets: Res<AssetServer>| {
-            let handle: Handle<HtmlTemplate> = assets.load("page.html");
-            commands.spawn((HtmlUi(handle), Node::default()));
-        });
+        app.add_systems(
+            Startup,
+            |mut commands: Commands, assets: Res<AssetServer>| {
+                let handle: Handle<HtmlTemplate> = assets.load("page.html");
+                commands.spawn((HtmlUi(handle), Node::default()));
+            },
+        );
         app.finish();
         app.cleanup();
 

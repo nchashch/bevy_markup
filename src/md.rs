@@ -1536,9 +1536,18 @@ fn bug_0263_minijinja_block_tags_dedent() {
 {% endcall %}
 ";
     let html = render(macro_and_call, r#"{"title":"Hello"}"#);
-    assert!(!html.contains("<pre"), "macro/call turned into code block: {html}");
-    assert!(html.contains(r#"<strong class="markdown">Hello</strong>"#), "{html}");
-    assert!(html.contains(r#"<strong class="markdown">bold</strong>"#), "{html}");
+    assert!(
+        !html.contains("<pre"),
+        "macro/call turned into code block: {html}"
+    );
+    assert!(
+        html.contains(r#"<strong class="markdown">Hello</strong>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<strong class="markdown">bold</strong>"#),
+        "{html}"
+    );
 
     let with_and_autoescape = "\
 {% with label = 'Ada' %}
@@ -1549,9 +1558,18 @@ fn bug_0263_minijinja_block_tags_dedent() {
 {% endautoescape %}
 ";
     let html = render(with_and_autoescape, r#"{"text":"Safe"}"#);
-    assert!(!html.contains("<pre"), "with/autoescape turned into code block: {html}");
-    assert!(html.contains(r#"<strong class="markdown">Ada</strong>"#), "{html}");
-    assert!(html.contains(r#"<strong class="markdown">Safe</strong>"#), "{html}");
+    assert!(
+        !html.contains("<pre"),
+        "with/autoescape turned into code block: {html}"
+    );
+    assert!(
+        html.contains(r#"<strong class="markdown">Ada</strong>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<strong class="markdown">Safe</strong>"#),
+        "{html}"
+    );
 }
 
 #[cfg(test)]

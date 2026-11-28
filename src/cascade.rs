@@ -6669,7 +6669,10 @@ mod tests {
             let Some(FontSizeSpec::Px(px)) = declared(decl).font_size else {
                 panic!("{decl} dropped: {:?}", declared(decl).font_size);
             };
-            assert!((px - expected_px).abs() < 1e-3, "{decl}: {px} vs {expected_px}");
+            assert!(
+                (px - expected_px).abs() < 1e-3,
+                "{decl}: {px} vs {expected_px}"
+            );
         }
         for (decl, expected_px) in [
             ("outline-offset: 6pt", 8.0f32),
@@ -6682,7 +6685,10 @@ mod tests {
             let Some(px) = declared(decl).outline.offset else {
                 panic!("{decl} dropped: {:?}", declared(decl).outline.offset);
             };
-            assert!((px - expected_px).abs() < 1e-3, "{decl}: {px} vs {expected_px}");
+            assert!(
+                (px - expected_px).abs() < 1e-3,
+                "{decl}: {px} vs {expected_px}"
+            );
         }
     }
 
@@ -6768,7 +6774,10 @@ mod tests {
         ] {
             let style = declared(&format!("grid-template-areas: 'ok'; {bad}"));
             let names = style.layout.grid_names.as_ref().expect("fallback kept");
-            assert!(names.areas.contains_key("ok"), "{bad} overwrote valid areas");
+            assert!(
+                names.areas.contains_key("ok"),
+                "{bad} overwrote valid areas"
+            );
             assert!(!names.areas.contains_key("a"), "{bad} was accepted");
         }
 

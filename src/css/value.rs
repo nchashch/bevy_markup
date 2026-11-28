@@ -958,7 +958,10 @@ mod tests {
     #[test]
     fn bug_0257_flat_calc_chains_are_bounded() {
         let ok_sum = format!("calc({})", vec!["1px"; 32].join(" + "));
-        assert_eq!(lp(&ok_sum), Some(Lp::Calc(Some(CalcExpr::Val(Val::Px(32.0))))));
+        assert_eq!(
+            lp(&ok_sum),
+            Some(Lp::Calc(Some(CalcExpr::Val(Val::Px(32.0)))))
+        );
 
         let mixed = format!(
             "calc({})",

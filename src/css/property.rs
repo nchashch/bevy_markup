@@ -474,7 +474,9 @@ fn value<'i>(name: &str, input: &mut Parser<'i, '_>) -> Parsed<'i, Option<Decl>>
         "outline-offset" => Decl::OutlineOffset(match parse_lp(input)?.px() {
             Some(px) => Some(px),
             None => {
-                bevy::log::debug!("html css: unsupported outline-offset value (absolute lengths only)");
+                bevy::log::debug!(
+                    "html css: unsupported outline-offset value (absolute lengths only)"
+                );
                 None
             }
         }),
@@ -547,9 +549,7 @@ fn non_negative_lp<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Lp> {
         return invalid(input);
     }
     Ok(match lp {
-        Lp::Calc(Some(CalcExpr::Val(val))) => {
-            Lp::Calc(Some(CalcExpr::Val(non_negative_val(val))))
-        }
+        Lp::Calc(Some(CalcExpr::Val(val))) => Lp::Calc(Some(CalcExpr::Val(non_negative_val(val)))),
         other => other,
     })
 }

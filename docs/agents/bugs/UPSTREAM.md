@@ -1648,3 +1648,39 @@ affected (goroutine stacks grow; 2,000,000-link chains compile in 0.3 s).
   suites green with `-D warnings`).
 
 
+
+## U66 — MiniJinja: string-input arguments and ordering comparisons walk shared containers without fuel
+
+- **Status (2026-11-28):** found by the Nightly; public like U56–U65 (the
+  maintainer asked for public issues). Unfixed locally and upstream.
+- **Project/version:** [mitsuhiko/minijinja](https://github.com/mitsuhiko/minijinja)
+  3.1.0 and the `bevy_markup/3.1.0` patch branch through `fbbefc56`:
+  `value/argtypes.rs` (`StringInput::from_value` → `value_to_string_cow`;
+  `Cow<str>` arguments), `filters.rs` (`upper`, `lower`, `capitalize`,
+  `trim`, `indent`, `title`; `min_max`, `sort`, `unique` → `cmp_helper`).
+- **Problem:** a tuple holding the previous tuple five times
+  (`{% set a = a,a,a,a,a %}`, k times) costs a few instructions to build
+  and expands to 5ᵏ items. A string-input filter formats the whole value
+  to a `String` before the filter runs, with no `State` to charge; on the
+  patch branch the render fails out of fuel only afterwards. `min`, `max`
+  and `sort` charge one unit per top-level item (`fuel_iter`) and then
+  compare items with `Value::cmp`, which recurses through both sides; two
+  trees with equal contents built separately walk 5ᵏ leaves per
+  comparison, unfueled. U62 charges the VM's comparison operators, not
+  these filters.
+- **Reproduction:** `{% set a = 's' %}{% set b = 's' %}` + 10 ×
+  `{% set a = a,a,a,a,a %}{% set b = b,b,b,b,b %}`, then
+  `{{ ([a, b] | max) | length }}`: 37 s on 3.1.0 + `db625d2e` (release,
+  ASan), 4.1 s in a debug build on `fbbefc56`, each further level 5× more;
+  `{{ (a | trim) | length }}`: 12 s / 860 MB on `db625d2e`; on `fbbefc56`
+  out of fuel after 1.3 s (k = 10) and 6.1 s / 820 MB (k = 11).
+- **Discovery:** cargo-fuzz `html`, Nightly run 46129290740 (2026-11-28),
+  3 timeouts; see [bug_0265](bug_0265.md).
+- **Local workaround:** none yet (bug_0265 is open). Planned: wrap the
+  string-input builtins and `min`/`max`/`sort`/`unique` in
+  `template::new_environment` with up-front size and walk charges.
+- **Fix sketch:** charge `StringInput`'s (and `Cow<str>`'s) conversion of
+  a non-string against the state's fuel before formatting (it already
+  receives `state` in `from_state_and_value_mut`), and charge
+  `deep_item_count` of compared items in `min_max`/`sort`/`unique`
+  before comparing.

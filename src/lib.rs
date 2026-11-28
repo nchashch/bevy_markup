@@ -351,9 +351,9 @@ impl Plugin for BevyMarkupPlugin {
         // bug_0259).
         app.init_resource::<template::HtmlTemplateLimits>();
         let initial_fuel = app.world().resource::<template::HtmlTemplateLimits>().fuel;
-        let fuel = template::TemplateFuel(std::sync::Arc::new(
-            std::sync::atomic::AtomicU64::new(initial_fuel),
-        ));
+        let fuel = template::TemplateFuel(std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+            initial_fuel,
+        )));
         app.init_asset::<template::HtmlTemplate>()
             .register_asset_loader(template::HtmlTemplateLoader {
                 allow_unapproved,

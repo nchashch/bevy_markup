@@ -69,3 +69,4 @@
 ## [2026-11-27 21:33] update | Nightly 45997844575 triage: tojson's indent counts toward the printed size (bug_0256, UPSTREAM U64)
 ## [2026-11-27 23:00] update | Patched MiniJinja to fork commit db625d2e (U64 tojson indent fix) and ran a full cargo update in all five workspaces (Bevy 0.20.1, wgpu 30.0.2, astral-tl 0.8.1, pulldown-cmark 0.13.6); checks, tests and docs pass
 ## [2026-11-28 08:11] update | Independently verified review_0010 (all nine findings corroborated; N01 and N02 wider than reported) and appended the verification addendum
+## [2026-11-28 13:28] update | Filed bug_0265 (open) and UPSTREAM U66: string-input filters and min/max/sort walk shared nested tuples without fuel; found by cargo-fuzz html in Nightly 46129290740

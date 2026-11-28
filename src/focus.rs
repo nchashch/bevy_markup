@@ -530,11 +530,7 @@ fn sync_navigation(
 
 /// Whether `entity` or any ancestor in the UI hierarchy is `display: none`
 /// (walking above the `HtmlUi` root into app-owned containers too, bug_0262).
-fn displayed_none(
-    entity: Entity,
-    nodes: &Query<&Node>,
-    parents: &Query<&ChildOf>,
-) -> bool {
+fn displayed_none(entity: Entity, nodes: &Query<&Node>, parents: &Query<&ChildOf>) -> bool {
     for ancestor in std::iter::once(entity).chain(parents.iter_ancestors(entity)) {
         if nodes
             .get(ancestor)

@@ -2250,10 +2250,7 @@ fn bug_0262_modal_under_display_none_ancestor_cannot_trap_focus() {
     );
 
     // Showing the wrapper activates the modal and moves focus to its button.
-    ui.world_mut()
-        .get_mut::<Node>(wrapper)
-        .unwrap()
-        .display = Display::Flex;
+    ui.world_mut().get_mut::<Node>(wrapper).unwrap().display = Display::Flex;
     ui.update(3);
     assert_eq!(
         ui.world_mut().resource::<InputFocus>().get(),
@@ -2275,10 +2272,7 @@ fn bug_0262_modal_under_display_none_ancestor_cannot_trap_focus() {
     );
 
     // Hiding the wrapper again releases modal focus back to the visible UI.
-    ui.world_mut()
-        .get_mut::<Node>(wrapper)
-        .unwrap()
-        .display = Display::None;
+    ui.world_mut().get_mut::<Node>(wrapper).unwrap().display = Display::None;
     ui.update(3);
     assert_eq!(ui.world_mut().resource::<InputFocus>().get(), Some(vis_btn));
 }
