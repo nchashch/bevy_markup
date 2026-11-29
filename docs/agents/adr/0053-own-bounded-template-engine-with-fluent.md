@@ -6,8 +6,8 @@
 | `Title` | Own a small, bounded template engine with first-class Fluent instead of MiniJinja |
 | `Date` | 2026-11-29 09:59 +0400 |
 | `Author` | Gemini (Google), via Antigravity |
-| `Commit` | `09b59ae FTL check: bound number literals' fraction digits (MAX_FTL_FRACTION_DIGITS = 19)` |
-| `Status` | Proposed |
+| `Commit` | `e99192e` (merged fast-forward from branch `own-templates`) |
+| `Status` | Accepted (2026-11-29, after empirical evaluation on branch `own-templates`; supersedes ADRs 0049 and 0052) |
 | `Related` | ADR 0012, 0020, 0024, 0044, 0048, 0049, 0050, 0051, 0052; bug_0253, bug_0256, bug_0258, bug_0259, bug_0263, bug_0265; UPSTREAM U56, U57, U59, U60, U62, U64, U65, U66 |
 
 ## Context
@@ -90,9 +90,38 @@ Replace MiniJinja with a small, purpose-built, security- and performance-oriente
 
 ## Trial & acceptance criteria
 
-Before changing Status from `Proposed` to `Accepted`:
-
 1. Implement `src/tpl/` on a dedicated trial branch (`own-templates`), porting `src/template.rs`, `src/html.rs`, `src/md.rs`, `src/build.rs`, `src/fuzz.rs`, `examples/assets/`, and tests (removing `minijinja` and the five `[patch.crates-io]` entries).
 2. Measure against MiniJinja and Tera's ADR 0049 baselines with Criterion and Divan (`benches/pipeline.rs`, `benches/pipeline-divan.rs`, especially the 120-row and 600-row loop workloads where MiniJinja regressed +67–82% over Tera).
 3. Verify ADR 0044 bounds on a 2 MB thread (debug & release) across `bug_0253`, `bug_0256`, `bug_0258`, `bug_0265` shapes, proptest properties, and a fuzz run over the `html` corpus.
 4. Record measured results in a `## Results` section (as in ADR 0049) and supersede ADRs 0049 and 0052 upon acceptance.
+
+## Results
+
+Measured on branch `own-templates` (2026-11-29) before fast-forward merging into `main`:
+
+1. **Code size & dependency removal:**
+   - `src/tpl/` (`mod.rs`, `value.rs`, `lexer.rs`, `parser.rs`, `eval.rs`): **2,651 non-blank, non-comment production lines** (3,105 total including 191 test lines).
+   - `src/template.rs` shrank by **1,035 lines** (+291 / −1,326), deleting all MiniJinja filter wrappers, size estimators, and `tera_tag_over_limit`.
+   - Removed `minijinja` from `Cargo.toml` and dropped the git `[patch.crates-io]` fork across all five workspaces (`Cargo.toml`, `fuzz/`, `honggfuzz/`, `fuzzcheck/`, `test-fuzz/`).
+
+2. **Performance (Criterion & Divan release, compared to ADR 0049 baselines):**
+
+   | Benchmark | Tera (ADR 0049) | MiniJinja + fuel (ADR 0049) | `src/tpl/` (ADR 0053) | vs MiniJinja | vs Tera |
+   |---|---:|---:|---:|---:|---:|
+   | `render-compiled` (120 rows) | 8.0 µs | 13.4 µs | **4.44 µs** | **3.0× faster (−67%)** | **1.8× faster (−45%)** |
+   | `render-compiled` (600 rows) | 34.6 µs | 62.9 µs | **20.81 µs** | **3.0× faster (−67%)** | **1.7× faster (−40%)** |
+   | `render` one-off (120 rows) | 15.1 µs | 17.2 µs | **6.97 µs** | **2.5× faster (−59%)** | **2.2× faster (−54%)** |
+   | `render` one-off (600 rows) | 42.0 µs | 68.2 µs | **22.63 µs** | **3.0× faster (−67%)** | **1.9× faster (−46%)** |
+
+   Divan `render` (compile + render): **82 allocations (6.50 KB)** at *both* 120 and 600 rows — **0 per-row heap allocations** during rendering.
+
+3. **Security & fuzzing (15 minutes per fuzzer on `html` target, ~35M+ total executions):**
+   - **libFuzzer + ASan:** 1.07M runs (65,013 initial corpus/seed files, `cov: 11810`, `ft: 66836`, 742 MB peak RSS) — **0 crashes, 0 timeouts, 0 ASan findings**.
+   - **honggfuzz (4 threads):** 29.84M iterations (33,196/s, slowest unit 133 ms, 119 MB peak RSS, +5,740 corpus units) — **0 crashes, 0 timeouts**.
+   - **fuzzcheck:** 3.05M iterations (`cov: 550/1256`) — **0 failures**.
+   - **test-fuzz / AFL++:** ~1.3M runs in session (6.17M cumulative, 14,719 edges) — **0 saved crashes, 0 saved hangs**.
+   - All `bug_0253`, `bug_0256`, `bug_0258`, `bug_0265` amplification payloads fail at compile time; deep chains/blocks reject safely on a 2 MB thread.
+
+4. **Test suite:** All unit (`237`), integration (`html_ui`, `content_lint` across every example/theme/locale, `signals`, `windowing_model`, property/stateful/model suites), `fuzz::` (`10`), example checks, and `cargo doc --no-deps` pass with `-D warnings`.
+
+ADRs 0049 and 0052 are superseded by this record.

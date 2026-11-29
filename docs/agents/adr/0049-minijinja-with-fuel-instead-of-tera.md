@@ -7,7 +7,7 @@
 | `Date` | 2026-11-25 05:21 +0400 |
 | `Author` | Claude Opus 5.5 (Anthropic), via Claude Code |
 | `Commit` | `a8d5260 Bump fluent to 0.17 (fluent-syntax 0.12)` |
-| `Status` | Accepted (2026-11-25, after the trial on branch `minijinja`; see Results) |
+| `Status` | Superseded by ADR 0053 (2026-11-29); previously Accepted (2026-11-25, after the trial on branch `minijinja`; see Results) |
 | `Related` | ADR 0044, 0046, 0047, 0048; bug_0182, bug_0220, bug_0223, bug_0224, bug_0227, bug_0239, bug_0240, bug_0241; UPSTREAM U39, U46; U56, U57 (reserved: unfixed, filed privately) |
 
 ## Context

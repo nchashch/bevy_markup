@@ -7,7 +7,7 @@
 | `Date` | 2026-11-26 |
 | `Author` | Claude Opus 5.5 (Anthropic), via Claude Code |
 | `Commit` | uncommitted at writing (after `102de67`) |
-| `Status` | Accepted (2026-11-26) |
+| `Status` | Superseded by ADR 0053 (2026-11-29); previously Accepted (2026-11-26) |
 | `Related` | ADR 0044 (untrusted input), 0045 (checks over patched dependencies), 0049 (MiniJinja on fuel); UPSTREAM U56, U57, U59, U60, U62; bug_0253 |
 
 ## Context

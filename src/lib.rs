@@ -1,10 +1,10 @@
-//! # bevy_markup — HTML + CSS + Fluent + MiniJinja as Bevy UI
+//! # bevy_markup — HTML + CSS + Fluent templates as Bevy UI
 //!
 //! Write UI as HTML templates; get Bevy UI nodes.
 //!
 //! ```text
-//! .md template ──pulldown-cmark once at load──▶ .html template (MiniJinja intact)
-//! .html/.md (MiniJinja template) ──render(TemplateContext)──▶ HTML ──tl──▶ DOM
+//! .md template ──pulldown-cmark once at load──▶ .html template (template syntax intact)
+//! .html/.md (template) ──render(TemplateContext, ActiveLocale)──▶ HTML ──tl──▶ DOM
 //!   ──Fluent (data-l10n-id, ActiveLocale)──▶ localized DOM
 //!   ──CSS (DefaultStylesheet / HtmlStylesheet, FontFamilies)──▶ Bevy UI nodes
 //! ```
@@ -102,14 +102,16 @@
 //! - **Fluent** ([`l10n`]): `data-l10n-id` / `data-l10n-args` /
 //!   `data-l10n-name` (fluent-dom convention) on any element; translations
 //!   may contain inline markup.
-//! - **Templates** ([`template`](mod@template)): MiniJinja (Jinja2) syntax in `.html` files,
-//!   rendered with the entity's [`TemplateContext`](html::TemplateContext).
+//! - **Templates** ([`template`](mod@template)): `bevy_markup`'s bounded
+//!   Jinja-style template engine ([`tpl`]) in `.html` files, rendered with the
+//!   entity's [`TemplateContext`](html::TemplateContext) and first-class Fluent
+//!   (`{{ t("key", a=x) }}` / `{% t "key" a=x %}fallback{% endt %}`).
 //!   Templates compose: `{% extends %}`, `{% include %}` and `{% import %}`
 //!   take paths relative to the template's file; `{% import "ui.html" as
 //!   ui %}` brings a macro library's `{{ ui.button(…) }}` widgets in.
-//!   Templates are untrusted input: every render runs on a fuel budget
-//!   ([`HtmlTemplateLimits`](template::HtmlTemplateLimits)) and fails
-//!   when it runs out.
+//!   Templates are untrusted input: compile-time bounds and render-time
+//!   step/depth/output limits ([`HtmlTemplateLimits`](template::HtmlTemplateLimits))
+//!   fail over-budget templates cleanly.
 //! - **Markdown** ([`template`](mod@template)): a `.md`/`.markdown` template is
 //!   the same template machinery; its Markdown converts to HTML once, at asset
 //!   load (CommonMark + tables, strikethrough, task lists, footnotes),
@@ -120,7 +122,7 @@
 //!   Conversion is per file: an `.html` partial included from a Markdown
 //!   page is never converted, a `.md` partial included from an HTML page
 //!   is. Raw HTML passes through, so a Markdown page can embed real UI
-//!   (`data-on-click` buttons, containers). Indent MiniJinja blocks and HTML
+//!   (`data-on-click` buttons, containers). Indent template blocks and HTML
 //!   containers freely: a block's body (`{% if %}`, `{% for %}`, … down to
 //!   its `{% end… %}`, or an own-line `<div …>` down to its `</div>`)
 //!   loses the indentation its lines share before conversion, so an
@@ -315,7 +317,7 @@ pub struct BevyMarkupPlugin;
 /// frame.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HtmlUiSystems {
-    /// MiniJinja renders templates and `tl` parses them into [`html::RenderedHtml`].
+    /// Renders templates (including first-class Fluent calls) and `tl` parses them into [`html::RenderedHtml`].
     Render,
     /// Fluent resolves `data-l10n-id` elements against [`l10n::ActiveLocale`].
     Localize,

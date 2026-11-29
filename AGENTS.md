@@ -1,10 +1,9 @@
 # bevy_markup
 
-Bevy 0.20 library: HTML templates (MiniJinja) + Fluent + CSS → Bevy UI, with
+Bevy 0.20 library: bounded HTML/Markdown templates (ADR 0053) + Fluent + CSS → Bevy UI, with
 9-slice frames. Dependencies are limited to that; don't add unrelated crates.
 A maintained crate in that domain that replaces code the crate maintains
-is in scope (ADR 0036: `htmlize` replaced the generated entity table),
-and so is `nom` for the template safety check's lexer (ADR 0044). Every
+is in scope (ADR 0036: `htmlize` replaced the generated entity table). Every
 input — templates, CSS, FTL, SVG, images — is untrusted (ADR 0044): new
 input paths need bounds on work and memory.
 
@@ -33,8 +32,8 @@ never reach library users. A missing feature shows up in `cargo check --lib`.
 | `BevyMarkupPlugin` | Plugin | loaders, resources, systems |
 | `HtmlUiSystems::{Render, Localize, Build}` | SystemSet | chained in `PostUpdate`, before `UiSystems::Prepare` |
 | `HtmlUi(Handle<HtmlTemplate>)` | Component | the UI; requires `Node`, `TemplateContext`, `RenderedHtml`, `LocalizedText` |
-| `TemplateContext(BTreeMap<String, minijinja::Value>)` | Component | template variables; `insert`/`with(k, &v)` (any `Serialize`), `get` (a `minijinja::Value`: `as_str`, `as_i64`, `is_true`), `remove`, `from_serialize`; mutate → re-render (rebuild only if the HTML changed) |
-| `HtmlTemplateLimits { fuel }` | Resource | ADR 0049: fuel per render (default 2²², ≈ 4.2 M: one per instruction, per 64 bytes produced, per item visited); a render out of fuel fails like a template error; read when a template loads |
+| `TemplateContext(BTreeMap<String, TemplateValue>)` | Component | template variables; `insert`/`with(k, &v)` (any `Serialize`), `get` (a `TemplateValue`: `as_str`, `as_i64`, `is_true`), `remove`, `from_serialize`; mutate → re-render (rebuild only if the HTML changed) |
+| `HtmlTemplateLimits { max_steps, max_output_bytes, max_depth }` | Resource | ADR 0053: per-render bounds (default 250,000 steps / 16 MiB / depth 32); a render past any limit fails like a template error; read when a template loads |
 | `HtmlStylesheet(Handle<Stylesheet>)` | Component | per-entity stylesheet override |
 | `HtmlDebugOutline` | Component | show the DOM outline (styled like `pre`) instead of the UI |
 | `RenderedHtml` | Component | `Pending` / `Ready(HtmlDocument)` / `Failed(msg)` (read-only) |
@@ -62,7 +61,7 @@ never reach library users. A missing feature shows up in `cargo check --lib`.
 | `HtmlModal`, `HtmlNoFocus` | Component | on an `HtmlUi` root: confine focus to it while visible / never take focus |
 | `FocusEdge { entity, direction }`, `ActivateElement { entity }` | EntityEvent | no neighbour in that direction / emit the element's click signals |
 
-Re-exported crates (their types appear in the API): `minijinja`, `tl` (the
+Re-exported crates (their types appear in the API): `tl` (the
 `astral-tl` fork, bug_0019 / UPSTREAM.md U11),
 `fluent`. Cargo features: `system_fonts` (Bevy's
 `system_font_discovery`), `text-input` (the editable-text widget),
@@ -85,31 +84,27 @@ LICENSE-MIT, LICENSE-APACHE  dual license (MIT OR Apache-2.0, Cargo.toml `licens
 src/
   lib.rs           crate docs (guide), BevyMarkupPlugin, HtmlUiSystems, prelude, re-exports
   html.rs          HtmlUi, TemplateContext, RenderedHtml, HtmlDebugOutline, HtmlElement,
-                   HtmlUiBuilt, HtmlElements; render system (MiniJinja + tl)
-  template.rs      HtmlTemplate asset + loader (ADR 0049: MiniJinja; resolve_references:
-                   `{% include/extends/import/from "…" %}` paths resolved relative to the file,
-                   rewritten, loaded with read_asset_bytes (loader dependencies: Bevy's file
-                   watcher reloads every user of an edited file; a manual `AssetServer::reload`
-                   reloads only its own path — bug_0026) → one environment per template, a
+                   HtmlUiBuilt, HtmlElements; render system (`tpl` + `ActiveLocale` + `tl`)
+  tpl/             (ADR 0053) bevy_markup's bounded streaming template engine: value.rs
+                   (`TemplateValue` + `From<serde_json::Value>`), lexer.rs (O(N), source &
+                   token caps, `{{-`/`-}}`, `{% raw %}`), parser.rs (bounded recursive-descent
+                   + Pratt `parse_binop`, AST/depth caps, no `set`/`~`/collection-building
+                   expressions), eval.rs (zero-per-row-alloc streaming evaluator, flat `ValRef`,
+                   `extends`/`block`/`include`/`import`/`from`/`macro`/`call`/`caller()`,
+                   `json(k=v)`/`| json`, `| raw`/`| safe`, `SemiStrict` undefined, first-class
+                   Fluent `{{ t(...) }}` / `{% t %}...{% endt %}` via `FluentLookup`), mod.rs
+                   (`TemplateSet`, `uses_fluent()`, unit & proptest tests)
+  template.rs      HtmlTemplate asset + loader (ADR 0053: `TemplateSet` + `RenderLimits`;
+                   `resolve_references`: `{% include/extends/import/from "…" %}` paths resolved
+                   relative to the file, rewritten, loaded with `read_asset_bytes` (loader
+                   dependencies: Bevy's file watcher reloads every user of an edited file; a
+                   manual `AssetServer::reload` reloads only its own path — bug_0026), a
                    reference cycle fails the load (`reference_cycle`)), each file converted by
                    its own root extension (a `.md` partial included from an `.html` page
-                   converts, an `.html` partial from a `.md` page stays HTML), a tag holding
-                   more than 64 operators fails the load before compiling (the long-chain
-                   stack guard, `tera_tag_over_limit`, bug_0182; still needed); `new_environment`
-                   (autoescape for the markup extensions, `SemiStrict` undefined handling,
-                   trailing newline kept, the `json` filter, `join`/`split`/`lines`/`escape`/`e`
-                   wrapped to charge their result's size up front (`join` before collecting),
-                   `string`/`tojson`/`pprint`/`json` and the formatter (`streaming_formatter`)
-                   refusing a list or map with more items than the output could take
-                   (`check_printable`/`fits_printed`: 3 bytes an item, nested counted, a too-long
-                   list refused by its length unread; bug_0253; `tojson`'s indent adds
-                   2 × indent × depth an item, bug_0256, U64) and escaping as it writes, fuel
-                   from `HtmlTemplateLimits` via `TemplateFuel`/`sync_template_fuel`; MiniJinja
-                   is patched in-repo, ADR 0052);
-                   `render_source` renders through `BoundedOutput`, refused past
+                   converts, an `.html` partial from a `.md` page stays HTML);
+                   `HtmlTemplateLimits` synced to loaders via `SharedTemplateLimits` (bug_0259);
                    `MAX_RENDERED_BYTES` 16 MiB (bug_0220), HtmlDocument (+ outline, cut at
-                   1 MiB, bug_0244),
-                   decode_text / decode_attribute (htmlize, ADR 0036)
+                   1 MiB, bug_0244), decode_text / decode_attribute (htmlize, ADR 0036)
   md.rs            Markdown → HTML (ADR 0014, 0020): `to_html` / `to_html_template` (pulldown-cmark,
                    template syntax kept verbatim), `code_ranges`, `dedent_blocks` (ADR 0024)
   fuzz.rs          (`fuzzing` feature, `#[doc(hidden)]`) the fuzz harness: the internal glue

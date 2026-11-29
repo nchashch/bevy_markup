@@ -225,14 +225,16 @@ the limit. The bounds are estimates calibrated against the libraries
 underneath, and the reviews keep finding inputs they miss
 (`docs/agents/reviews/`): treat them as defense in depth, not a sandbox.
 
-- **Templates** render on a fuel budget (MiniJinja's fuel, ADR 0049):
-  every instruction, every 64 bytes of data a template produces and every
-  item a filter visits cost fuel, and a render that runs out fails like a
-  template error (the UI shows the failure) instead of stalling the app or
-  exhausting its memory. The budget is `HtmlTemplateLimits::fuel`
-  (default 2²², about 4.2 million: the example templates use at most a few
-  thousand; a document runs out near the 16 MiB output cap,
-  `template::MAX_RENDERED_BYTES`). Raise it for very large documents.
+- **Templates** are compiled and rendered by `bevy_markup`'s own bounded
+  streaming template engine (ADR 0053): expressions can only read context
+  values and compute scalars (no collection construction, `{% set %}`
+  mutation, or string/list repetition, eliminating DAG-amplification DoS by
+  construction), compile-time caps bound source size, tokens, AST nodes, and
+  nesting depth on a 2 MB worker thread, and `HtmlTemplateLimits`
+  (`max_steps`, `max_output_bytes`, `max_depth`, default 250,000 steps /
+  16 MiB / depth 32) bounds every render. First-class Fluent
+  (`{{ t("key", a=x) }}` and `{% t "key" a=x %}fallback{% endt %}`) passes
+  typed context values directly to Fluent with zero JSON round-trip.
 - **Fluent files** are checked once when they load
   (`bevy_markup::ftl_check`): placeables and function calls nested deeper
   than `MAX_FTL_NESTING`, calls with more than `MAX_FTL_ARGUMENTS` (64)
@@ -339,7 +341,7 @@ Bevy systems in `PostUpdate`:
 ```mermaid
 flowchart LR
   MD[.md / .markdown template] -->|pulldown-cmark<br>once at asset load| T[HTML template<br>template syntax intact]
-  T -->|MiniJinja render × TemplateContext| H[HTML document]
+  T -->|render × TemplateContext & ActiveLocale| H[HTML document]
   H -->|tl parse| D[DOM]
   D -->|Fluent: data-l10n-id × ActiveLocale| L[localized document]
   L --> B[build]
@@ -347,11 +349,13 @@ flowchart LR
   B -->|skeleton reuse: skip unchanged subtrees| U[Bevy UI entities]
 ```
 
-1. **Render.** The template is a [MiniJinja](https://github.com/mitsuhiko/minijinja)
-   (Jinja2) template, rendered on a fuel budget. A `.md`/`.markdown` page is converted to HTML once, at asset
-   load (CommonMark + GFM tables, strikethrough, task lists, footnotes,
-   via pulldown-cmark; template syntax passes through), so the per-frame path
-   is template-only.
+1. **Render.** `bevy_markup`'s bounded Jinja-style template engine (ADR 0053)
+   renders the template under explicit step, depth, and output-byte limits
+   (with first-class `{{ t(...) }}` / `{% t %}...{% endt %}` Fluent calls).
+   A `.md`/`.markdown` page is converted to HTML once, at asset load
+   (CommonMark + GFM tables, strikethrough, task lists, footnotes, via
+   pulldown-cmark; template syntax passes through), so the per-frame path is
+   template-only.
 2. **Localize.** `data-l10n-id` elements get the Fluent translation of the
    active locale, `data-l10n-args` as arguments, following the conventions
    of Mozilla's `fluent-dom`. Translations may carry inline markup, styled
