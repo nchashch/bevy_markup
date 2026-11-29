@@ -190,25 +190,31 @@ fn find_closer(bytes: &[u8], start: usize, closer: u8, respect_strings: bool) ->
 /// Returns `(raw_end, after_endraw_pos, endraw_trim_right)`.
 fn find_endraw(name: &str, source: &str, from: usize) -> Result<(usize, usize, bool), TemplateError> {
     let bytes = source.as_bytes();
-    let mut i = from;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'{' && bytes[i + 1] == b'%' {
-            let trim_left = bytes.get(i + 2) == Some(&b'-');
-            let inner_start = i + 2 + usize::from(trim_left);
-            if let Some(end) = find_closer(bytes, inner_start, b'%', false) {
-                let trim_right = end > inner_start && bytes[end - 1] == b'-';
-                let inner_end = end - usize::from(trim_right);
-                if source[inner_start..inner_end].trim() == "endraw" {
-                    let raw_end = if trim_left {
-                        from + source[from..i].trim_end().len()
-                    } else {
-                        i
-                    };
-                    return Ok((raw_end, end + 2, trim_right));
-                }
+    let mut cursor = from;
+    while let Some(next) = source[cursor..].find("{%") {
+        let open = cursor + next;
+        let Some(close_rel) = source[open + 2..].find("%}") else {
+            break;
+        };
+        let close = open + 2 + close_rel;
+        let tag_open = source[open..close]
+            .rfind("{%")
+            .map_or(open, |rel| open + rel);
+        let trim_left = bytes.get(tag_open + 2) == Some(&b'-');
+        let inner_start = tag_open + 2 + usize::from(trim_left);
+        if inner_start <= close {
+            let trim_right = close > inner_start && bytes[close - 1] == b'-';
+            let inner_end = close - usize::from(trim_right);
+            if source[inner_start..inner_end].trim() == "endraw" {
+                let raw_end = if trim_left {
+                    from + source[from..tag_open].trim_end().len()
+                } else {
+                    tag_open
+                };
+                return Ok((raw_end, close + 2, trim_right));
             }
         }
-        i += 1;
+        cursor = close + 2;
     }
     Err(TemplateError::syntax(format!(
         "{name}: unclosed `{{% raw %}}` block"

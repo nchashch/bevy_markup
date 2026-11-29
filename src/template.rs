@@ -420,18 +420,25 @@ fn tera_raw_end(source: &str, after: usize) -> Option<usize> {
     // include, review_0003 G13).
     let mut cursor = after;
     while let Some(next) = source[cursor..].find("{%") {
-        let at = cursor + next;
-        let end = source[at..]
-            .find("%}")
-            .map_or(source.len(), |offset| at + offset + 2);
-        let body = source[at + 2..end - 2]
+        let open = cursor + next;
+        let Some(close_rel) = source[open + 2..].find("%}") else {
+            return None;
+        };
+        let close = open + 2 + close_rel;
+        // If another `{%` sits between `open` and `close` (e.g. `{% {% endraw %}`),
+        // only the last one before `close` can be `{% endraw %}` (earlier ones
+        // contain `{%`). Jumping straight to `close + 2` keeps the scan O(N).
+        let tag_open = source[open..close]
+            .rfind("{%")
+            .map_or(open, |rel| open + rel);
+        let body = source[tag_open + 2..close]
             .trim()
             .trim_matches(['-', '+'])
             .trim();
         if body == "endraw" {
-            return Some(end);
+            return Some(close + 2);
         }
-        cursor = end;
+        cursor = close + 2;
     }
     None
 }
@@ -547,11 +554,11 @@ pub(crate) fn resolve_references(
         }
         if Some(start) == comment_start {
             // A `{# … #}` comment: copied verbatim, its contents skipped.
-            let Some(end) = rest[start..].find("#}") else {
+            let Some(end) = rest[start + 2..].find("#}") else {
                 out.push_str(rest);
                 return Ok((out, references));
             };
-            let end = start + end + 2;
+            let end = start + 2 + end + 2;
             out.push_str(&rest[..end]);
             rest = &rest[end..];
             continue;
@@ -1677,6 +1684,31 @@ div class=\"a\"
         let (_, references) =
             resolve_references(&html, r#"`{% include "part.html" %}`"#, false).unwrap();
         assert_eq!(references.len(), 1, "{references:?}");
+    }
+
+    /// Regression (found by the `md` fuzz target): an unclosed `{%` inside an
+    /// unclosed `{% raw %}` (including trailing multi-byte UTF-8 or `{%}`) used
+    /// to slice `source[at + 2..source.len() - 2]` and panic on an inverted
+    /// range or mid-character boundary.
+    #[test]
+    fn unclosed_raw_tag_does_not_panic() {
+        let md = AssetPath::parse("page.md").clone_owned();
+        for source in [
+            "{% raw %}{%",
+            "{% raw %}{%\n",
+            "{% raw %}{% \u{FFFD}",
+            "{% raw %}{%}",
+            "{% raw %}{% foo \u{1F600}",
+            "{#}",
+        ] {
+            let (out, references) = resolve_references(&md, source, false).unwrap();
+            assert!(references.is_empty(), "{source:?}: {references:?}");
+            assert_eq!(out, source, "{source:?}: rewritten");
+        }
+        // `{% {% endraw %}` still closes the raw block so later includes resolve.
+        let src = r#"{% raw %}{% {% endraw %}{% include "part.md" %}"#;
+        let (_, refs) = resolve_references(&md, src, false).unwrap();
+        assert_eq!(refs.len(), 1, "{refs:?}");
     }
 }
 /// bug_0087: an include escaping the asset root is refused unless the
