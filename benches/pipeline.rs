@@ -34,13 +34,18 @@
 //! per-benchmark baselines under `target/criterion/` (gitignored) and
 //! flags regressions on the next run.
 
+use bevy_markup::prelude::{DefaultStylesheet, Stylesheet};
 use bevy_markup::template::HtmlDocument;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use std::hint::black_box;
 
 mod shared;
 
-use shared::{SIZES, bench_app, bench_app_loading, rendered, set_n};
+use shared::{
+    CANVAS_COUNTS, SIZES, WINDOWED_ROWS, WORLD_ANCHOR_COUNTS, bench_app, bench_app_canvases,
+    bench_app_loading, bench_app_theme_swap, bench_app_windowed, bench_app_world_anchored,
+    nudge_world_targets, rendered, set_n, set_scroll_y,
+};
 
 fn render_and_parse(c: &mut Criterion) {
     let mut group = c.benchmark_group("render");
@@ -65,6 +70,10 @@ fn render_and_parse(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::new("bounded", size), &size, |b, _| {
             b.iter(|| black_box(shared::render(&set, &context, limits)))
         });
+        let macro_set = shared::compiled_macros(size);
+        group.bench_with_input(BenchmarkId::new("macros", size), &size, |b, _| {
+            b.iter(|| black_box(shared::render(&macro_set, &context, limits)))
+        });
     }
     group.finish();
 
@@ -81,6 +90,15 @@ fn render_and_parse(c: &mut Criterion) {
             );
         });
     }
+    group.finish();
+
+    // ADR 0048: CSS stylesheet parser on a ~240-rule modern sheet.
+    let css = shared::large_css();
+    let mut group = c.benchmark_group("css_parse");
+    group.throughput(Throughput::Bytes(css.len() as u64));
+    group.bench_function("large_sheet", |b| {
+        b.iter(|| black_box(Stylesheet::check(&css).unwrap()))
+    });
     group.finish();
 }
 
@@ -194,6 +212,21 @@ fn frames(c: &mut Criterion) {
             })
         });
 
+        // First-class Fluent in `tpl` (ADR 0053): same N rows rendered via
+        // `{{ t("row", i=i, n=n) }}` in Render instead of `data-l10n-id` + JSON
+        // `data-l10n-args` in Localize.
+        let localized_tpl_files = shared::specialized_files(size, "localized-tpl");
+        let files = shared::borrowed(&localized_tpl_files);
+        let (mut app, root) = bench_app(&files);
+        let mut n = 0_i64;
+        group.bench_function(BenchmarkId::new("localized_tpl", size), |b| {
+            b.iter(|| {
+                n += 1;
+                set_n(&mut app, root, n);
+                black_box(app.update())
+            })
+        });
+
         // Markdown: a `.md` template (converted at render) whose Fluent
         // values are Markdown too (converted at localize, `markdown: true`).
         let markdown_files = shared::specialized_files(size, "markdown");
@@ -206,6 +239,68 @@ fn frames(c: &mut Criterion) {
                 set_n(&mut app, root, n);
                 black_box(app.update())
             })
+        });
+
+        // Theme swap: swap `DefaultStylesheet` between two loaded sheets every
+        // frame — full-tree in-place restyle (`HtmlUiRestyled`, 0 spawns).
+        let (mut app, theme_a, theme_b) = bench_app_theme_swap(size);
+        let mut flip = false;
+        group.bench_function(BenchmarkId::new("theme_swap", size), |b| {
+            b.iter(|| {
+                flip = !flip;
+                app.world_mut().resource_mut::<DefaultStylesheet>().0 =
+                    Some(if flip { theme_b.clone() } else { theme_a.clone() });
+                black_box(app.update())
+            })
+        });
+    }
+
+    // Windowed / virtualized scrolling (ADR 0031) over 2,000 fixed-height rows:
+    // steady micro-scroll inside the margin vs boundary-crossing scroll.
+    {
+        let (mut app, root) = bench_app_windowed(WINDOWED_ROWS);
+        set_scroll_y(&mut app, root, 200.0);
+        for _ in 0..5 {
+            app.update();
+        }
+        let mut step = 0_u32;
+        group.bench_function(BenchmarkId::new("windowed_steady", WINDOWED_ROWS), |b| {
+            b.iter(|| {
+                step = step.wrapping_add(1);
+                set_scroll_y(&mut app, root, 200.0 + (step % 2) as f32);
+                black_box(app.update())
+            })
+        });
+
+        let (mut app, root) = bench_app_windowed(WINDOWED_ROWS);
+        let mut y = 0.0_f32;
+        group.bench_function(BenchmarkId::new("windowed_scroll", WINDOWED_ROWS), |b| {
+            b.iter(|| {
+                y = (y + 200.0) % 40_000.0;
+                set_scroll_y(&mut app, root, y);
+                black_box(app.update())
+            })
+        });
+    }
+
+    // World-anchored HUD markers (`HtmlWorldAnchor` / `place_world_anchored`).
+    for count in WORLD_ANCHOR_COUNTS {
+        let (mut app, targets) = bench_app_world_anchored(count);
+        let mut phase = 0.0_f32;
+        group.bench_function(BenchmarkId::new("world_anchored", count), |b| {
+            b.iter(|| {
+                phase += 0.1;
+                nudge_world_targets(&mut app, &targets, phase);
+                black_box(app.update())
+            })
+        });
+    }
+
+    // Multi-canvas steady-state `sync_canvases` (ADR 0041).
+    for count in CANVAS_COUNTS {
+        let mut app = bench_app_canvases(count);
+        group.bench_function(BenchmarkId::new("canvases", count), |b| {
+            b.iter(|| black_box(app.update()))
         });
     }
 

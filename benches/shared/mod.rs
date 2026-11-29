@@ -97,6 +97,129 @@ pub(crate) fn localized_template(elements: usize) -> String {
     )
 }
 
+/// First-class Fluent in `tpl` (ADR 0053): same N rows rendered directly via
+/// `{{ t("row-n", i=i, n=n) }}` in the Render stage (interpolating `$n` so
+/// every frame produces new translated HTML without per-row JSON
+/// `data-l10n-args` parsing in Localize).
+pub(crate) fn localized_tpl_template(elements: usize) -> String {
+    format!(
+        "{{% for i in range({elements}) %}}\
+         <p class=\"row\">{{{{ t(\"row-n\", i=i, n=n) }}}}</p>\n\
+         {{% endfor %}}"
+    )
+}
+
+/// Componentized multi-template set (`extends` + `block` + `from … import` +
+/// `macro`/`call`/`caller()` + `include`) for benchmarking compiled ADR 0053
+/// rendering beyond plain loops.
+pub(crate) fn compiled_macros(elements: usize) -> bevy_markup::tpl::TemplateSet {
+    let mut set = bevy_markup::tpl::TemplateSet::new();
+    set.add(
+        "base.html",
+        "<main>{% block header %}<h1>List</h1>{% endblock %}<section>{% block body %}{% endblock %}</section></main>",
+    )
+    .unwrap();
+    set.add(
+        "ui.html",
+        "{% macro badge(kind) %}<span class=\"badge {{ kind }}\">{{ caller() }}</span>{% endmacro %}\
+         {% macro row(i, n) %}<p class=\"row\">{% call badge(kind=\"info\") %}#{{ i }}{% endcall %} item {{ i }} of {{ n }}</p>{% endmacro %}",
+    )
+    .unwrap();
+    set.add("footer.html", "<footer>total: {{ n }}</footer>")
+        .unwrap();
+    let page = format!(
+        "{{% extends \"base.html\" %}}\
+         {{% from \"ui.html\" import row %}}\
+         {{% block body %}}\
+         {{% for i in range({elements}) %}}{{{{ row(i=i, n=n) }}}}{{% endfor %}}\
+         {{% include \"footer.html\" %}}\
+         {{% endblock %}}"
+    );
+    set.add("page.html", &page).unwrap();
+    set
+}
+
+/// Alternate theme stylesheet matching [`CSS`]'s selectors with different
+/// values, for full-tree in-place restyle (`DefaultStylesheet` swap).
+pub(crate) const CSS_ALT: &str = r#"
+html {
+  color: #e8eef5;
+  font-family: Spectral;
+  font-size: 17px;
+  border-image: url("frame.png") 4 fill stretch;
+  border-width: 6px;
+  padding: 12px;
+}
+header { display: flex; flex-direction: row; gap: 12px; padding: calc(var(--pad) + 2px) }
+header > .chip { background-color: #263240; flex-grow: 1 }
+.grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.grid > .cell { background-color: #182028; padding: 4px }
+.counter {
+  color: #ffd166;
+  font-size: calc(var(--base) + 6px);
+  transition: color 0.2s linear;
+  position: relative;
+  top: calc(var(--pad) * 2);
+}
+.counter.active { color: #06d6a0 }
+p.row { margin: 3px 0; color: #cfd8e3 }
+"#;
+
+/// Realistic ~240-rule stylesheet exercising the breadth of ADR 0048's CSS
+/// parser (colors, grids, flex, `calc()`, `var()`, borders/radii/shadows/
+/// transforms/transitions, `:is()`/`:where()`/`:not()`, sibling combinators,
+/// `:nth-child`, and `data-*` attribute selectors).
+pub(crate) fn large_css() -> String {
+    let mut css = String::from(
+        r#"
+:root { --bg: #0f172a; --fg: oklch(95% 0.02 250); --accent: color(display-p3 0.2 0.6 1.0); --gap: 8px; }
+html { color: var(--fg); background-color: var(--bg); font-family: Spectral, sans-serif; font-size: 16px; padding: 12px 16px; }
+.layout {
+  display: grid;
+  grid-template-columns: 240px repeat(3, minmax(120px, 1fr)) auto;
+  grid-template-rows: auto 1fr auto;
+  grid-template-areas: "nav head head head head" "nav main main main side" "nav foot foot foot foot";
+  gap: 12px 16px;
+}
+.panel {
+  display: flex; flex-direction: column; justify-content: space-between; align-items: stretch;
+  border: 2px solid rgba(255, 255, 255, 0.15); border-radius: 8px 12px 8px 12px;
+  box-shadow: 0 4px 12px hsla(220, 40%, 5%, 0.5);
+  transition: background-color 180ms ease-out, border-color 180ms ease-out;
+}
+.badge:is(.ok, .warn, .err):not(:hover) { padding: 2px 6px; transform: translate(1px, -1px) scale(1.02); }
+:where(.list, .table) > li:nth-child(2n+1) { background-color: lab(15% 2 -5 / 80%); }
+li[data-kind^="item"] + li[data-state="active"] { color: hsl(45deg 90% 60%); }
+li.pinned ~ li.normal { opacity: 0.85; }
+"#,
+    );
+    for k in 0..80 {
+        css.push_str(&format!(
+            ".card-{k} {{ padding: {}px {}px; margin: {}px auto; background-color: #{:02x}{:02x}{:02x}; border-radius: {}px; }}\n\
+             .card-{k} > .title:hover {{ color: rgb({}, {}, {}); font-size: calc(14px + {}px); }}\n\
+             .grid-{k} {{ display: grid; grid-template-columns: repeat({}, minmax(0, 1fr)); gap: {}px; }}\n",
+            4 + k % 8,
+            8 + k % 12,
+            k % 6,
+            (k * 3) & 0xff,
+            (k * 5 + 40) & 0xff,
+            (k * 7 + 80) & 0xff,
+            2 + k % 10,
+            (k * 9) & 0xff,
+            (k * 4 + 100) & 0xff,
+            220 - (k % 80),
+            k % 5,
+            2 + k % 4,
+            2 + k % 8,
+        ));
+    }
+    css
+}
+
 /// The `markdown` workload's template: a `.md` document (the Markdown
 /// loader by extension) whose Fluent values are Markdown too.
 pub(crate) fn markdown_template(elements: usize) -> String {
@@ -504,11 +627,13 @@ pub(crate) fn frame_files(size: usize, workload: &str) -> Vec<(String, String)> 
     ]
 }
 
-/// The specialized workloads' file lists: the localized paragraphs or the
-/// Markdown document at the given size, with their bundle.
+/// The specialized workloads' file lists: the localized paragraphs
+/// (`data-l10n-id` or first-class `{{ t(...) }}`) or the Markdown document at
+/// the given size, with their bundle.
 pub(crate) fn specialized_files(size: usize, workload: &str) -> Vec<(String, String)> {
     let (path, page, markdown) = match workload {
         "markdown" => ("page.md", markdown_template(size), true),
+        "localized-tpl" => ("page.html", localized_tpl_template(size), false),
         _ => ("page.html", localized_template(size), false),
     };
     let mut files = vec![
@@ -589,4 +714,198 @@ pub(crate) fn move_pointer(app: &mut App, position: Vec2) {
             delta: None,
         }));
     app.update();
+}
+
+/// Full-tree theme swap (`DefaultStylesheet` swap -> in-place restyle,
+/// `HtmlUiRestyled`, 0 spawns/despawns).
+pub(crate) fn bench_app_theme_swap(
+    size: usize,
+) -> (App, Handle<Stylesheet>, Handle<Stylesheet>) {
+    let mut files = frame_files(size, "idle");
+    files.push(("style_alt.css".to_owned(), CSS_ALT.to_owned()));
+    let (mut app, root) = bench_app(&borrowed(&files));
+    // Remove per-entity HtmlStylesheet override so DefaultStylesheet drives styling.
+    app.world_mut().entity_mut(root).remove::<HtmlStylesheet>();
+    let server = app.world().resource::<AssetServer>();
+    let theme_a: Handle<Stylesheet> = server.load("style.css");
+    let theme_b: Handle<Stylesheet> = server.load("style_alt.css");
+    // Ensure both stylesheets finish loading before the benchmark loop begins.
+    app.world_mut().resource_mut::<DefaultStylesheet>().0 = Some(theme_b.clone());
+    for _ in 0..20 {
+        app.update();
+    }
+    app.world_mut().resource_mut::<DefaultStylesheet>().0 = Some(theme_a.clone());
+    for _ in 0..20 {
+        app.update();
+    }
+    (app, theme_a, theme_b)
+}
+
+/// Row counts for the `HtmlWindowed` virtualized scrolling benchmarks.
+pub(crate) const WINDOWED_ROWS: usize = 2_000;
+
+/// A tall scrollable `HtmlWindowed` document (ADR 0031): 2,000 fixed-height
+/// rows in a 400px viewport.
+pub(crate) fn bench_app_windowed(rows: usize) -> (App, Entity) {
+    let page = format!(
+        "{{% for i in range({rows}) %}}<p class=\"row\">Row {{{{ i }}}} — windowed virtualized item</p>\n{{% endfor %}}"
+    );
+    let css = "html { color: #ffffff; font-size: 16px }\np.row { height: 24px; margin: 2px 0; padding: 2px 6px }\n";
+    let files = [
+        ("page.html", page.as_str()),
+        ("style.css", css),
+        (
+            "locales/en-US/main.ftl.ron",
+            r#"(locale: "en-US", resources: ["ui.ftl"])"#,
+        ),
+        ("locales/en-US/ui.ftl", "row = Row.\n"),
+    ];
+    let (mut app, root) = bench_app(&files);
+    app.world_mut().entity_mut(root).insert((
+        Node {
+            width: Val::Percent(100.0),
+            height: Val::Px(400.0),
+            flex_direction: FlexDirection::Column,
+            overflow: Overflow {
+                x: OverflowAxis::Visible,
+                y: OverflowAxis::Scroll,
+            },
+            ..default()
+        },
+        ScrollPosition::default(),
+        HtmlWindowed::default(),
+    ));
+    for _ in 0..20 {
+        app.update();
+    }
+    (app, root)
+}
+
+pub(crate) fn set_scroll_y(app: &mut App, root: Entity, y: f32) {
+    app.world_mut()
+        .entity_mut(root)
+        .insert(ScrollPosition(Vec2::new(0.0, y)));
+}
+
+/// Marker counts for the `HtmlWorldAnchor` HUD projection benchmarks.
+pub(crate) const WORLD_ANCHOR_COUNTS: [usize; 2] = [50, 200];
+
+/// `count` world-space target entities each tracked by an `HtmlWorldAnchor` UI
+/// root (`place_world_anchored`).
+pub(crate) fn bench_app_world_anchored(count: usize) -> (App, Vec<Entity>) {
+    let files = frame_files(1, "idle");
+    let (mut app, _root) = bench_app(&borrowed(&files));
+    let mut targets = Vec::with_capacity(count);
+    for i in 0..count {
+        let frac = (i as f32 + 0.5) / count as f32;
+        let pos = Vec3::new(frac * 1.6 - 0.8, ((i % 7) as f32 / 7.0) * 1.2 - 0.6, 0.0);
+        let target = app
+            .world_mut()
+            .spawn((
+                Transform::from_translation(pos),
+                GlobalTransform::from_translation(pos),
+                Visibility::Inherited,
+            ))
+            .id();
+        app.world_mut().spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Px(60.0),
+                height: Val::Px(20.0),
+                ..default()
+            },
+            HtmlWorldAnchor::new(target).with_offset(Vec3::new(0.0, 0.05, 0.0)),
+        ));
+        targets.push(target);
+    }
+    for _ in 0..10 {
+        app.update();
+    }
+    (app, targets)
+}
+
+/// Moves every world-anchored target slightly so `place_world_anchored`
+/// re-projects and writes insets for all overlays each frame.
+pub(crate) fn nudge_world_targets(app: &mut App, targets: &[Entity], phase: f32) {
+    let count = targets.len() as f32;
+    let world = app.world_mut();
+    for (i, &target) in targets.iter().enumerate() {
+        let frac = (i as f32 + 0.5) / count;
+        let dx = (phase + frac * 6.28).sin() * 0.05;
+        let dy = (phase + frac * 3.14).cos() * 0.05;
+        let pos = Vec3::new(
+            frac * 1.6 - 0.8 + dx,
+            ((i % 7) as f32 / 7.0) * 1.2 - 0.6 + dy,
+            0.0,
+        );
+        world.entity_mut(target).insert((
+            Transform::from_translation(pos),
+            GlobalTransform::from_translation(pos),
+        ));
+    }
+}
+
+/// Canvas counts for steady-state `sync_canvases` benchmarks.
+pub(crate) const CANVAS_COUNTS: [usize; 2] = [4, 16];
+
+/// `count` `<canvas data-canvas="…">` elements mixing live camera viewports,
+/// shared-camera image copies, and static image sources (ADR 0041).
+pub(crate) fn bench_app_canvases(count: usize) -> App {
+    let mut html = String::from("<div class=\"grid\">");
+    for i in 0..count {
+        let name = match i % 3 {
+            0 => format!("cam{}", i / 3),
+            1 => format!("cam{}", i / 3), // shared camera copy -> stretched ImageNode
+            _ => format!("img{}", i / 3),
+        };
+        html.push_str(&format!(
+            "<canvas data-canvas=\"{name}\" width=\"128\" height=\"96\"></canvas>\n"
+        ));
+    }
+    html.push_str("</div>");
+    let css = "html { padding: 8px }\n.grid { display: grid; grid-template-columns: repeat(4, 128px); gap: 8px }\ncanvas { border: 2px solid #444444; border-radius: 6px }\n";
+    let files = [
+        ("page.html", html.as_str()),
+        ("style.css", css),
+        (
+            "locales/en-US/main.ftl.ron",
+            r#"(locale: "en-US", resources: ["ui.ftl"])"#,
+        ),
+        ("locales/en-US/ui.ftl", "row = Row.\n"),
+    ];
+    let (mut app, _root) = bench_app(&files);
+    let groups = count.div_ceil(3);
+    for g in 0..groups {
+        let cam_img = app.world_mut().resource_mut::<Assets<Image>>().add(
+            Image::new_target_texture(
+                64,
+                48,
+                bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
+                None,
+            ),
+        );
+        let cam = app
+            .world_mut()
+            .spawn(RenderTarget::Image(cam_img.into()))
+            .id();
+        app.world_mut()
+            .resource_mut::<HtmlCanvases>()
+            .insert(format!("cam{g}"), CanvasSource::Camera(cam));
+
+        let still = app.world_mut().resource_mut::<Assets<Image>>().add(
+            Image::new_target_texture(
+                64,
+                48,
+                bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
+                None,
+            ),
+        );
+        app.world_mut()
+            .resource_mut::<HtmlCanvases>()
+            .insert(format!("img{g}"), CanvasSource::Image(still));
+    }
+    for _ in 0..10 {
+        app.update();
+    }
+    app
 }

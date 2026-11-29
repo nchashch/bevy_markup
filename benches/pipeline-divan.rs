@@ -17,7 +17,9 @@ use divan::{AllocProfiler, Bencher, black_box, black_box_drop};
 mod shared;
 
 use shared::{
-    SIZES, bench_app, bench_app_loading, frame_files, set_n, specialized_files, template_path,
+    CANVAS_COUNTS, SIZES, WINDOWED_ROWS, WORLD_ANCHOR_COUNTS, bench_app, bench_app_canvases,
+    bench_app_loading, bench_app_theme_swap, bench_app_windowed, bench_app_world_anchored,
+    frame_files, nudge_world_targets, set_n, set_scroll_y, specialized_files, template_path,
 };
 
 /// Divan's allocator profiler: with this as the global allocator, every
@@ -37,6 +39,26 @@ fn render(bencher: Bencher, size: usize) {
     bencher.bench_local(|| black_box(shared::one_off(&source, &shared::context(0))));
 }
 
+/// ADR 0053 compiled render (bounded streaming loop — proves 0 per-row allocs).
+#[divan::bench(args = SIZES, max_time = 2)]
+fn render_compiled_bounded(bencher: Bencher, size: usize) {
+    let source = shared::workload_page(size, "rebuilding");
+    let set = shared::compiled(&source);
+    let context = shared::context(0);
+    let limits = bevy_markup::tpl::RenderLimits::default();
+    bencher.bench_local(|| black_box(shared::render(&set, &context, limits)));
+}
+
+/// ADR 0053 compiled render with `extends`, `block`, `from … import`,
+/// `macro`/`call`/`caller()`, and `include`.
+#[divan::bench(args = SIZES, max_time = 2)]
+fn render_compiled_macros(bencher: Bencher, size: usize) {
+    let set = shared::compiled_macros(size);
+    let context = shared::context(0);
+    let limits = bevy_markup::tpl::RenderLimits::default();
+    bencher.bench_local(|| black_box(shared::render(&set, &context, limits)));
+}
+
 /// The `tl` parse stage. `parse` takes the string; the clone is setup
 /// outside the measured closure, and the result is dropped black-boxed so
 /// the parse's allocations are counted but not optimized away.
@@ -47,6 +69,13 @@ fn parse(bencher: Bencher, size: usize) {
         let document = HtmlDocument::parse(html.clone());
         black_box_drop(document.unwrap());
     });
+}
+
+/// ADR 0048 CSS parser on a ~240-rule modern stylesheet.
+#[divan::bench(max_time = 2)]
+fn css_parse(bencher: Bencher) {
+    let css = shared::large_css();
+    bencher.bench_local(|| black_box(Stylesheet::check(&css).unwrap()));
 }
 
 /// Idle: nothing changes — the render is identical, everything skipped.
@@ -114,11 +143,64 @@ fn selectors(bencher: Bencher, size: usize) {
     });
 }
 
+/// ADR 0050 selector stress: deep ancestor chains of near-misses.
+#[divan::bench(args = SIZES, max_time = 2)]
+fn selectors_deep(bencher: Bencher, size: usize) {
+    let files = frame_files(size, "selectors-deep");
+    let (mut app, root) = bench_app(&shared::borrowed(&files));
+    let mut n = 0_i64;
+    bencher.bench_local(|| {
+        n += 1;
+        set_n(&mut app, root, n);
+        black_box(app.update());
+    });
+}
+
+/// ADR 0050 selector stress: long sibling lists with `+`/`~` and `:nth-*`.
+#[divan::bench(args = SIZES, max_time = 2)]
+fn selectors_siblings(bencher: Bencher, size: usize) {
+    let files = frame_files(size, "selectors-siblings");
+    let (mut app, root) = bench_app(&shared::borrowed(&files));
+    let mut n = 0_i64;
+    bencher.bench_local(|| {
+        n += 1;
+        set_n(&mut app, root, n);
+        black_box(app.update());
+    });
+}
+
+/// ADR 0050 selector stress: `:is()`, `:where()`, `:not()` with combinators.
+#[divan::bench(args = SIZES, max_time = 2)]
+fn selectors_functional(bencher: Bencher, size: usize) {
+    let files = frame_files(size, "selectors-functional");
+    let (mut app, root) = bench_app(&shared::borrowed(&files));
+    let mut n = 0_i64;
+    bencher.bench_local(|| {
+        n += 1;
+        set_n(&mut app, root, n);
+        black_box(app.update());
+    });
+}
+
 /// Localized: every paragraph a `data-l10n-id` message whose arg changes
 /// per frame (the Fluent stage).
 #[divan::bench(args = SIZES, max_time = 2)]
 fn localized(bencher: Bencher, size: usize) {
     let files = specialized_files(size, "localized");
+    let (mut app, root) = bench_app(&shared::borrowed(&files));
+    let mut n = 0_i64;
+    bencher.bench_local(|| {
+        n += 1;
+        set_n(&mut app, root, n);
+        black_box(app.update());
+    });
+}
+
+/// First-class Fluent in `tpl` (ADR 0053): same N rows via `{{ t(...) }}`
+/// in Render without per-row JSON `data-l10n-args` parsing.
+#[divan::bench(args = SIZES, max_time = 2)]
+fn localized_tpl(bencher: Bencher, size: usize) {
+    let files = specialized_files(size, "localized-tpl");
     let (mut app, root) = bench_app(&shared::borrowed(&files));
     let mut n = 0_i64;
     bencher.bench_local(|| {
@@ -140,6 +222,67 @@ fn markdown(bencher: Bencher, size: usize) {
         set_n(&mut app, root, n);
         black_box(app.update());
     });
+}
+
+/// Theme swap: full-tree in-place restyle (`DefaultStylesheet` swap ->
+/// `HtmlUiRestyled`, 0 spawns/despawns).
+#[divan::bench(args = SIZES, max_time = 2)]
+fn theme_swap(bencher: Bencher, size: usize) {
+    let (mut app, theme_a, theme_b) = bench_app_theme_swap(size);
+    let mut flip = false;
+    bencher.bench_local(|| {
+        flip = !flip;
+        app.world_mut().resource_mut::<DefaultStylesheet>().0 =
+            Some(if flip { theme_b.clone() } else { theme_a.clone() });
+        black_box(app.update());
+    });
+}
+
+/// `HtmlWindowed` (ADR 0031) micro-scroll inside the materialized margin.
+#[divan::bench(max_time = 2)]
+fn windowed_steady(bencher: Bencher) {
+    let (mut app, root) = bench_app_windowed(WINDOWED_ROWS);
+    set_scroll_y(&mut app, root, 200.0);
+    for _ in 0..5 {
+        app.update();
+    }
+    let mut step = 0_u32;
+    bencher.bench_local(|| {
+        step = step.wrapping_add(1);
+        set_scroll_y(&mut app, root, 200.0 + (step % 2) as f32);
+        black_box(app.update());
+    });
+}
+
+/// `HtmlWindowed` (ADR 0031) boundary-crossing scroll over 2,000 rows.
+#[divan::bench(max_time = 2)]
+fn windowed_scroll(bencher: Bencher) {
+    let (mut app, root) = bench_app_windowed(WINDOWED_ROWS);
+    let mut y = 0.0_f32;
+    bencher.bench_local(|| {
+        y = (y + 200.0) % 40_000.0;
+        set_scroll_y(&mut app, root, y);
+        black_box(app.update());
+    });
+}
+
+/// `HtmlWorldAnchor` HUD markers projected over moving 3D targets every frame.
+#[divan::bench(args = WORLD_ANCHOR_COUNTS, max_time = 2)]
+fn world_anchored(bencher: Bencher, count: usize) {
+    let (mut app, targets) = bench_app_world_anchored(count);
+    let mut phase = 0.0_f32;
+    bencher.bench_local(|| {
+        phase += 0.1;
+        nudge_world_targets(&mut app, &targets, phase);
+        black_box(app.update());
+    });
+}
+
+/// Multi-canvas steady-state `sync_canvases` (camera viewports + copies + images).
+#[divan::bench(args = CANVAS_COUNTS, max_time = 2)]
+fn canvases(bencher: Bencher, count: usize) {
+    let mut app = bench_app_canvases(count);
+    bencher.bench_local(|| black_box(app.update()));
 }
 
 // --- Interaction benches -------------------------------------------------
