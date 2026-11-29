@@ -1,0 +1,3 @@
+{% t "hp" who=who hp=hp %}Fallback {{ who }}{% endt %}<p>{{ t("k", a=who, n=hp) }}</p><p>{% t "missing" %}default{% endt %}</p>
+---
+{"who":"<b>Ada</b>","hp":7}

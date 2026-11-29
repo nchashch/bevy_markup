@@ -1,0 +1,3 @@
+{% for k, v in [["a", 1], ["b", 2]] %}{% if k == "a" %}{% continue %}{% endif %}{{ k }}={{ v }}|{{ loop.index }}/{{ loop.length }}{% else %}empty{% endfor %}
+---
+{}

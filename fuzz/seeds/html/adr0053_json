@@ -1,0 +1,3 @@
+<p data-with="{{ json(a=x, b=y, c=1, d=f) }}">{{ obj | json }}</p>
+---
+{"x":"a\"<>&/\n\u0007","y":true,"f":1.5,"obj":{"k":[1,2.5,null,"v"]}}
