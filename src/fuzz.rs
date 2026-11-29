@@ -64,6 +64,14 @@ pub fn render_html(source: &str, context_json: &str) -> Result<String, String> {
     };
     let document = template.render(&context).map_err(|err| err.to_string())?;
     let outline = document.outline(&LocalizedText::default());
+    if template.uses_fluent() {
+        let _ = template
+            .render_source_with_locale(&context, Some(&FuzzFluent))
+            .and_then(|html| {
+                let _ = crate::template::HtmlDocument::parse(html);
+                Ok(())
+            });
+    }
 
     let md_name = "fuzz/template.md";
     // The `.md` path: the load-time Markdown conversion (`to_html_template`,
@@ -82,6 +90,43 @@ pub fn render_html(source: &str, context_json: &str) -> Result<String, String> {
     let _ = document.outline(&LocalizedText::default());
 
     Ok(outline)
+}
+
+/// Minimal `FluentLookup` for fuzzing first-class `{{ t(...) }}` / `{% t %}`
+/// calls when a fuzzed template contains them.
+struct FuzzFluent;
+
+impl crate::tpl::FluentLookup for FuzzFluent {
+    fn format(&self, id: &str, args: &[(&str, crate::tpl::FluentArg<'_>)]) -> Option<String> {
+        use std::sync::OnceLock;
+        static BUNDLE: OnceLock<fluent::concurrent::FluentBundle<fluent::FluentResource>> =
+            OnceLock::new();
+        let bundle = BUNDLE.get_or_init(|| {
+            let locale: unic_langid::LanguageIdentifier = "en-US".parse().unwrap();
+            let mut b = fluent::concurrent::FluentBundle::new_concurrent(vec![locale]);
+            let res = fluent::FluentResource::try_new(
+                "k = <b>{ $a }</b> { $n }\nhp = { $who }: { $hp }\n".to_owned(),
+            )
+            .unwrap();
+            b.add_resource(res).unwrap();
+            b
+        });
+        let msg = bundle.get_message(id)?;
+        let pattern = msg.value()?;
+        let mut fargs = fluent::FluentArgs::new();
+        for &(k, v) in args {
+            match v {
+                crate::tpl::FluentArg::Str(s) => fargs.set(k, s),
+                crate::tpl::FluentArg::Int(n) => fargs.set(k, n),
+                crate::tpl::FluentArg::Float(f) if f.is_finite() => fargs.set(k, f),
+                crate::tpl::FluentArg::Float(_) => return None,
+                crate::tpl::FluentArg::Bool(b) => fargs.set(k, if b { "true" } else { "false" }),
+            }
+        }
+        let mut errors = Vec::new();
+        let out = bundle.format_pattern(pattern, (!args.is_empty()).then_some(&fargs), &mut errors);
+        errors.is_empty().then(|| out.into_owned())
+    }
 }
 
 /// The CSS parse + cascade over synthetic elements + the `html` root
