@@ -333,6 +333,126 @@ mod tests {
         );
     }
 
+    #[test]
+    fn from_import_in_standalone_template_and_errors() {
+        let mut set = TemplateSet::new();
+        set.add(
+            "ui.html",
+            "{% macro tag(t) %}<b>{{ t }}</b>{% endmacro %}\
+             {% macro wrap(k) %}<div class=\"{{ k }}\">{{ caller() }}</div>{% endmacro %}",
+        )
+        .unwrap();
+        set.add(
+            "ok.html",
+            "{% from \"ui.html\" import tag, wrap as box %}\
+             {% call box(k=\"c\") %}{{ tag(t=\"hi\") }}{% endcall %}",
+        )
+        .unwrap();
+        let out = set
+            .render("ok.html", &BTreeMap::new(), None, RenderLimits::default(), true)
+            .unwrap();
+        assert_eq!(out, "<div class=\"c\"><b>hi</b></div>");
+
+        // Missing imported template and missing macro errors.
+        set.add("bad_tpl.html", "{% from \"nope.html\" import tag %}")
+            .unwrap();
+        assert_eq!(
+            set.render("bad_tpl.html", &BTreeMap::new(), None, RenderLimits::default(), true)
+                .unwrap_err()
+                .kind,
+            TemplateErrorKind::MissingTemplate
+        );
+        set.add("bad_macro.html", "{% from \"ui.html\" import nope %}")
+            .unwrap();
+        assert_eq!(
+            set.render("bad_macro.html", &BTreeMap::new(), None, RenderLimits::default(), true)
+                .unwrap_err()
+                .kind,
+            TemplateErrorKind::MissingTemplate
+        );
+        set.add("bad_import.html", "{% import \"nope.html\" as n %}")
+            .unwrap();
+        assert_eq!(
+            set.render("bad_import.html", &BTreeMap::new(), None, RenderLimits::default(), true)
+                .unwrap_err()
+                .kind,
+            TemplateErrorKind::MissingTemplate
+        );
+
+        // Default block body (not overridden) and include depth limit.
+        set.add("base.html", "{% block b %}DEF{% endblock %}")
+            .unwrap();
+        set.add("child.html", "{% extends \"base.html\" %}")
+            .unwrap();
+        assert_eq!(
+            set.render("child.html", &BTreeMap::new(), None, RenderLimits::default(), true)
+                .unwrap(),
+            "DEF"
+        );
+        set.add("inc.html", "{% include \"inc.html\" %}").unwrap();
+        assert_eq!(
+            set.render(
+                "inc.html",
+                &BTreeMap::new(),
+                None,
+                RenderLimits {
+                    max_depth: 4,
+                    ..RenderLimits::default()
+                },
+                true,
+            )
+            .unwrap_err()
+            .kind,
+            TemplateErrorKind::LimitExceeded
+        );
+    }
+
+    #[test]
+    fn value_comparisons_truthiness_and_fluent_arg_types() {
+        let out = render_one(
+            "{{ null == null }},{{ true == true }},{{ 1 == 1.0 }},{{ 1.5 == 1.5 }},\
+             {{ list == list2 }},{{ a == b }},{{ \"a\" < \"b\" }},\
+             {% if zero %}Y{% else %}N{% endif %},\
+             {% if fzero %}Y{% else %}N{% endif %},\
+             {% if list %}Y{% else %}N{% endif %},\
+             {% if a %}Y{% else %}N{% endif %}",
+            serde_json::json!({
+                "zero": 0,
+                "fzero": 0.0,
+                "list": [1, 2],
+                "list2": [1, 2],
+                "a": {"k": 1},
+                "b": {"k": 1}
+            }),
+        )
+        .unwrap();
+        assert_eq!(out, "true,true,true,true,true,true,true,N,N,Y,Y");
+
+        struct EchoFluent;
+        impl FluentLookup for EchoFluent {
+            fn format(&self, _id: &str, args: &[(&str, FluentArg<'_>)]) -> Option<String> {
+                let mut parts = Vec::new();
+                for (k, v) in args {
+                    match v {
+                        FluentArg::Float(f) => parts.push(format!("{k}=f:{f}")),
+                        FluentArg::Bool(b) => parts.push(format!("{k}=b:{b}")),
+                        FluentArg::Int(n) => parts.push(format!("{k}=i:{n}")),
+                        FluentArg::Str(s) => parts.push(format!("{k}=s:{s}")),
+                    }
+                }
+                Some(parts.join(","))
+            }
+        }
+        let mut set = TemplateSet::new();
+        set.add("f.html", "{{ t(\"m\", f=1.5, b=true, skipped=arr) }}")
+            .unwrap();
+        let data = ctx(serde_json::json!({"arr": [1, 2]}));
+        let rendered = set
+            .render("f.html", &data, Some(&EchoFluent), RenderLimits::default(), true)
+            .unwrap();
+        assert_eq!(rendered, "f=f:1.5,b=b:true");
+    }
+
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
 

@@ -28,7 +28,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "target" / "coverage"
-IGNORE = r"(^|/)(tests|vendor|fuzz|examples|honggfuzz|fuzzcheck|test-fuzz)/|src/fuzz\.rs$|/\.cargo/|/rustc/"
+IGNORE = (
+    r"(^|/)(tests|vendor|fuzz|examples|honggfuzz|fuzzcheck|test-fuzz|benches)/"
+    r"|src/fuzz\.rs$|src/ftl_check/tests\.rs$|/\.cargo/|/rustc/"
+)
+# Uniform feature set across all layers (`fuzzing` implies `svg`), so every
+# layer shares one instrumented build and measures against the full library
+# (including `svg` and `text-input` code). `src/fuzz.rs` is excluded above.
+FEATURES = ["--features", "fuzzing,text-input"]
 
 # Layer name → a list of cargo test invocations (each a list of arguments;
 # `--` separates test-binary arguments). A layer with several invocations
@@ -38,12 +45,14 @@ LAYERS = {
     "unit": ["--lib"],
     "vectors+oracles": ["--test", "html_ui"],
     "signals": ["--test", "signals", "--test", "signal_properties"],
+    "canvas": ["--test", "canvas"],
     "properties": ["--test", "properties", "--test", "layout_properties", "--test", "quickcheck"],
+    "models": ["--test", "selector_model", "--test", "windowing_model"],
     "arbtest": ["--test", "arbtest"],
     "stateful": ["--test", "stateful"],
-    "content-lint": ["--test", "content_lint"],
-    "fuzz-corpora": ["--features", "fuzzing", "--test", "fuzz_corpus", "--", "--ignored"],
-    # The benchmarks (ADR 0018 + 0019): what the benches exercise (short
+    "content-lint": ["--test", "content_lint", "--test", "source_lint"],
+    "fuzz-corpora": ["--test", "fuzz_corpus", "--", "--ignored"],
+    # The benchmarks (ADR 0018 + 0019 + 0038): what the benches exercise (short
     # sampling — coverage doesn't care how long each benchmark runs). One
     # layer per harness: the two runs are disjoint, and subsets listed as
     # their own layers ran the benches twice and reported 0 "only here"
@@ -51,9 +60,12 @@ LAYERS = {
     "benchmarks-criterion": [
         ["--bench", "pipeline", "--",
          "--warm-up-time", "0.1", "--measurement-time", "0.2"],
+        ["--bench", "svg", "--",
+         "--warm-up-time", "0.1", "--measurement-time", "0.2"],
     ],
     "benchmarks-divan": [
         ["--bench", "pipeline-divan", "--", "--max-time", "0.2"],
+        ["--bench", "svg-divan", "--", "--max-time", "0.2"],
     ],
 }
 
@@ -73,7 +85,7 @@ def run_layer(name, args, isolated=True):
         cargo_llvm_cov("clean", "--profraw-only")
     invocations = args if args and isinstance(args[0], list) else [args]
     for invocation in invocations:
-        cargo_llvm_cov("--no-report", *invocation)
+        cargo_llvm_cov("--no-report", *FEATURES, *invocation)
 
 
 def export_lcov(path):
@@ -85,12 +97,13 @@ def test_module_starts():
     own code lives there and isn't library code; in this repo test modules
     always sit at the end of their file."""
     starts = {}
-    for path in (ROOT / "src").glob("*.rs"):
+    for path in (ROOT / "src").rglob("*.rs"):
+        rel = str(path.relative_to(ROOT))
         lines = path.read_text().splitlines()
         for number, line in enumerate(lines, 1):
             nxt = lines[number].strip() if number < len(lines) else ""
-            if line.strip() == "#[cfg(test)]" and nxt.startswith("mod tests"):
-                starts[f"src/{path.name}"] = number
+            if line.strip() == "#[cfg(test)]" and nxt.startswith("mod "):
+                starts[rel] = number
                 break
     return starts
 
@@ -107,7 +120,10 @@ def parse_lcov(path, test_starts):
                 current = str(file.relative_to(ROOT))
             except ValueError:
                 current = None
-            if current and not current.startswith("src/"):
+            if current and (
+                not current.startswith("src/")
+                or current in ("src/fuzz.rs", "src/ftl_check/tests.rs")
+            ):
                 current = None
         elif raw.startswith("DA:") and current:
             line, hits = raw[3:].split(",")[:2]
@@ -158,11 +174,11 @@ def main():
     total = len(instrumented)
     print(f"\nsrc/ library line coverage ({total} instrumented lines; src/fuzz.rs and "
           "#[cfg(test)] modules excluded)\n")
-    print(f"{'layer':18} {'covered':>8} {'%':>6} {'only here':>10}")
+    print(f"{'layer':22} {'covered':>8} {'%':>6} {'only here':>10}")
     for name, lines in covered.items():
         others = set().union(*(v for k, v in covered.items() if k != name))
-        print(f"{name:18} {len(lines):8} {100 * len(lines) / total:6.1f} {len(lines - others):10}")
-    print(f"{'all layers':18} {len(merged):8} {100 * len(merged) / total:6.1f}")
+        print(f"{name:22} {len(lines):8} {100 * len(lines) / total:6.1f} {len(lines - others):10}")
+    print(f"{'all layers':22} {len(merged):8} {100 * len(merged) / total:6.1f}")
 
     per_file = defaultdict(lambda: [0, 0, []])
     for file, line in instrumented:
@@ -172,11 +188,11 @@ def main():
             entry[1] += 1
         else:
             entry[2].append(line)
-    print(f"\n{'file':22} {'lines':>6} {'covered %':>10} {'uncovered':>10}")
+    print(f"\n{'file':26} {'lines':>6} {'covered %':>10} {'uncovered':>10}")
     report = []
     for file in sorted(per_file):
         count, hit, missing = per_file[file]
-        print(f"{file:22} {count:6} {100 * hit / count:10.1f} {len(missing):10}")
+        print(f"{file:26} {count:6} {100 * hit / count:10.1f} {len(missing):10}")
         if missing:
             report.append(f"{file}: {ranges(missing)}")
     (OUT / "uncovered.txt").write_text("\n".join(report) + "\n")
