@@ -405,10 +405,6 @@ impl Plugin for BevyMarkupPlugin {
                 allow_unapproved,
                 limits: shared_limits.clone(),
             })
-            .register_asset_loader(template::MarkdownTemplateLoader {
-                allow_unapproved,
-                limits: shared_limits.clone(),
-            })
             .insert_resource(shared_limits)
             .add_systems(PreStartup, template::sync_template_limits)
             .add_systems(PreUpdate, template::sync_template_limits)

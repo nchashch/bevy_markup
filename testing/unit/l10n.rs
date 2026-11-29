@@ -522,3 +522,38 @@ fn strips_only_placeable_isolation_marks() {
         Ok("\u{200f}a y \u{200e}b".to_owned())
     );
 }
+
+/// Regression: `marker_in_live_position` must detect a marker flush before an
+/// escaped `&gt;` (`\u{3}&gt;`, e.g. from a broken HTML/autolink context).
+#[test]
+fn marker_in_live_position_detects_trailing_escaped_gt() {
+    assert!(marker_in_live_position("<p>foo \u{2}0\u{3}&gt; bar</p>"));
+    assert!(marker_in_live_position("<p>foo &lt;\u{2}0\u{3} bar</p>"));
+    assert!(!marker_in_live_position("<p>foo \u{2}0\u{3} bar</p>"));
+}
+
+/// Regression: `FluentLookup::format` on a `markdown: true` bundle unwraps a
+/// single `<p class="markdown">…</p>` paragraph while keeping multi-paragraph
+/// Markdown wrapped.
+#[test]
+fn fluent_lookup_unwraps_single_markdown_paragraph() {
+    use crate::tpl::{FluentArg, FluentLookup};
+    let ftl = "single = Hello **{ $name }**!\nmulti =\n    First para.\n\n    Second para.\n";
+    let locale: LanguageIdentifier = "en".parse().unwrap();
+    let mut concurrent = ConcurrentBundle::new_concurrent(vec![locale]);
+    let res = Arc::new(FluentResource::try_new(ftl.to_owned()).unwrap());
+    concurrent.add_resource(Arc::clone(&res)).unwrap();
+    let lb = LocaleBundle(Arc::new(BundleState {
+        bundle: concurrent,
+        markdown: Some(markdown_cache_from_resources(&[res])),
+    }));
+
+    let inline = lb
+        .format("single", &[("name", FluentArg::Str("Ada"))])
+        .unwrap();
+    assert_eq!(inline, r#"Hello <strong class="markdown">Ada</strong>!"#);
+
+    let multi = lb.format("multi", &[]).unwrap();
+    assert!(multi.contains(r#"<p class="markdown">First para.</p>"#), "{multi}");
+    assert!(multi.contains(r#"<p class="markdown">Second para.</p>"#), "{multi}");
+}

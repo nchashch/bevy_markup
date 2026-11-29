@@ -115,7 +115,8 @@ pub fn lex(
 
         if kind == b'%' && matches!(tokens.as_slice(), [Token::Ident(kw)] if kw == "raw") {
             let raw_start = end + 2;
-            let (raw_end, after_endraw, endraw_trim_right) = find_endraw(name, source, raw_start)?;
+            let (raw_end, after_endraw, endraw_trim_right) = find_endraw(source, raw_start)
+                .ok_or_else(|| TemplateError::syntax(format!("{name}: unclosed `{{% raw %}}` block")))?;
             let raw_text = &source[raw_start..raw_end];
             push_text(&mut chunks, raw_text, trim_right);
             trim_next_leading = endraw_trim_right;
@@ -156,14 +157,19 @@ fn trim_prev_trailing(chunks: &mut Vec<Chunk>) {
 }
 
 /// Finds the next `{{`, `{%`, or `{#` in `bytes`.
-fn find_opener(bytes: &[u8]) -> Option<usize> {
+pub(crate) fn find_opener(bytes: &[u8]) -> Option<usize> {
     (0..bytes.len().saturating_sub(1))
         .find(|&i| bytes[i] == b'{' && matches!(bytes[i + 1], b'{' | b'%' | b'#'))
 }
 
 /// Finds `closer` followed by `}` starting at `start`, skipping quoted strings
 /// when `respect_strings` is true.
-fn find_closer(bytes: &[u8], start: usize, closer: u8, respect_strings: bool) -> Option<usize> {
+pub(crate) fn find_closer(
+    bytes: &[u8],
+    start: usize,
+    closer: u8,
+    respect_strings: bool,
+) -> Option<usize> {
     let mut i = start;
     let mut quote: Option<u8> = None;
     while i + 1 < bytes.len() {
@@ -188,7 +194,7 @@ fn find_closer(bytes: &[u8], start: usize, closer: u8, respect_strings: bool) ->
 
 /// Finds `{% endraw %}` (with optional `-` trim markers) starting at `from`.
 /// Returns `(raw_end, after_endraw_pos, endraw_trim_right)`.
-fn find_endraw(name: &str, source: &str, from: usize) -> Result<(usize, usize, bool), TemplateError> {
+pub(crate) fn find_endraw(source: &str, from: usize) -> Option<(usize, usize, bool)> {
     let bytes = source.as_bytes();
     let mut cursor = from;
     while let Some(next) = source[cursor..].find("{%") {
@@ -211,14 +217,12 @@ fn find_endraw(name: &str, source: &str, from: usize) -> Result<(usize, usize, b
                 } else {
                     tag_open
                 };
-                return Ok((raw_end, close + 2, trim_right));
+                return Some((raw_end, close + 2, trim_right));
             }
         }
         cursor = close + 2;
     }
-    Err(TemplateError::syntax(format!(
-        "{name}: unclosed `{{% raw %}}` block"
-    )))
+    None
 }
 
 fn lex_inner(name: &str, input: &str, budget: usize) -> Result<Vec<Token>, TemplateError> {
@@ -237,39 +241,31 @@ fn lex_inner(name: &str, input: &str, budget: usize) -> Result<Vec<Token>, Templ
                 "{name}: template exceeds maximum token count"
             )));
         }
-        let single = match b {
-            b'.' => Some(Token::Dot),
-            b',' => Some(Token::Comma),
-            b'|' => Some(Token::Pipe),
-            b'(' => Some(Token::LParen),
-            b')' => Some(Token::RParen),
-            b'[' => Some(Token::LBracket),
-            b']' => Some(Token::RBracket),
-            b'{' => Some(Token::LBrace),
-            b'}' => Some(Token::RBrace),
-            b':' => Some(Token::Colon),
-            b'+' => Some(Token::Plus),
-            b'-' => Some(Token::Minus),
-            b'*' => Some(Token::Star),
-            b'/' => Some(Token::Slash),
-            b'%' => Some(Token::Percent),
-            b'~' => Some(Token::Tilde),
-            _ => None,
-        };
-        if let Some(tok) = single {
-            tokens.push(tok);
-            i += 1;
-            continue;
-        }
         let eq_next = bytes.get(i + 1) == Some(&b'=');
-        match b {
+        let tok = match b {
+            b'.' => Token::Dot,
+            b',' => Token::Comma,
+            b'|' => Token::Pipe,
+            b'(' => Token::LParen,
+            b')' => Token::RParen,
+            b'[' => Token::LBracket,
+            b']' => Token::RBracket,
+            b'{' => Token::LBrace,
+            b'}' => Token::RBrace,
+            b':' => Token::Colon,
+            b'+' => Token::Plus,
+            b'-' => Token::Minus,
+            b'*' => Token::Star,
+            b'/' => Token::Slash,
+            b'%' => Token::Percent,
+            b'~' => Token::Tilde,
             b'=' => {
-                tokens.push(if eq_next { Token::EqEq } else { Token::Eq });
-                i += 1 + usize::from(eq_next);
+                i += usize::from(eq_next);
+                if eq_next { Token::EqEq } else { Token::Eq }
             }
             b'!' if eq_next => {
-                tokens.push(Token::NotEq);
-                i += 2;
+                i += 1;
+                Token::NotEq
             }
             b'!' => {
                 return Err(TemplateError::syntax(format!(
@@ -277,22 +273,24 @@ fn lex_inner(name: &str, input: &str, budget: usize) -> Result<Vec<Token>, Templ
                 )));
             }
             b'<' => {
-                tokens.push(if eq_next { Token::Le } else { Token::Lt });
-                i += 1 + usize::from(eq_next);
+                i += usize::from(eq_next);
+                if eq_next { Token::Le } else { Token::Lt }
             }
             b'>' => {
-                tokens.push(if eq_next { Token::Ge } else { Token::Gt });
-                i += 1 + usize::from(eq_next);
+                i += usize::from(eq_next);
+                if eq_next { Token::Ge } else { Token::Gt }
             }
             b'"' | b'\'' => {
                 let (s, next) = lex_string(name, input, i)?;
                 tokens.push(Token::Str(s));
                 i = next;
+                continue;
             }
             b'0'..=b'9' => {
                 let (tok, next) = lex_number(name, input, i)?;
                 tokens.push(tok);
                 i = next;
+                continue;
             }
             _ if b.is_ascii_alphabetic() || b == b'_' => {
                 let start = i;
@@ -303,6 +301,7 @@ fn lex_inner(name: &str, input: &str, budget: usize) -> Result<Vec<Token>, Templ
                     i += 1;
                 }
                 tokens.push(Token::Ident(input[start..i].to_owned()));
+                continue;
             }
             _ => {
                 let ch = input[i..].chars().next().unwrap_or('?');
@@ -310,7 +309,9 @@ fn lex_inner(name: &str, input: &str, budget: usize) -> Result<Vec<Token>, Templ
                     "{name}: unexpected character `{ch}` in template tag"
                 )));
             }
-        }
+        };
+        tokens.push(tok);
+        i += 1;
     }
     Ok(tokens)
 }

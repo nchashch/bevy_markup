@@ -13,7 +13,6 @@
 //!
 //! [ADR 0014]: docs/agents/adr/0014-markdown-via-pulldown-cmark.md
 
-use std::collections::VecDeque;
 use std::ops::Range;
 
 use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd};
@@ -186,13 +185,12 @@ const VOID_ELEMENTS: [&str; 14] = [
     "track", "wbr",
 ];
 
-/// The structural role of `line`: a Tera statement alone on its line
-/// (`if`/`for`/`block`/`component`/`filter`/`raw` and a block
-/// `set`/`set_global` — no `=` — open, `elif`/`else` split, `end…` close),
-/// or an HTML tag alone on its line (`<div class="card">` opens, `</div>`
-/// closes; void and self-closing tags, comments and lines holding more
+/// The structural role of `line`: a template block statement alone on its line
+/// (`if`/`for`/`block`/`raw`/`macro`/`call`/`t` open, `elif`/`else` split,
+/// `end…` close), or an HTML tag alone on its line (`<div class="card">` opens,
+/// `</div>` closes; void and self-closing tags, comments and lines holding more
 /// than one tag don't). Anything else (inline statements, `include`,
-/// `set x = …`, expressions, text, inline HTML) is content.
+/// expressions, text, inline HTML) is content.
 fn block_tag(line: &str) -> Option<BlockTag<'_>> {
     let trimmed = line.trim();
     if trimmed.starts_with('<') {
@@ -203,32 +201,20 @@ fn block_tag(line: &str) -> Option<BlockTag<'_>> {
     if inner.contains("%}") {
         return None;
     }
-    let inner = inner.trim_matches(['-', '+']).trim();
+    let inner = inner.trim_matches('-').trim();
     let keyword = inner
         .split(|c: char| c.is_whitespace() || c == '(')
         .next()?;
-    match keyword {
-        "if" | "for" | "block" | "filter" | "raw" | "macro" | "call" | "with" | "autoescape"
-        | "t" => Some(BlockTag::Open(BlockKey::Tera(keyword))),
-        "set" if !inner.contains('=') => Some(BlockTag::Open(BlockKey::Tera("set"))),
-        "elif" | "else" => Some(BlockTag::Middle),
-        _ => {
-            let closed = keyword.strip_prefix("end")?;
-            matches!(
-                closed,
-                "if" | "for"
-                    | "block"
-                    | "filter"
-                    | "raw"
-                    | "set"
-                    | "macro"
-                    | "call"
-                    | "with"
-                    | "autoescape"
-                    | "t"
-            )
+    const BLOCK_TAGS: [&str; 7] = ["if", "for", "block", "raw", "macro", "call", "t"];
+    if BLOCK_TAGS.contains(&keyword) {
+        Some(BlockTag::Open(BlockKey::Tera(keyword)))
+    } else if matches!(keyword, "elif" | "else") {
+        Some(BlockTag::Middle)
+    } else {
+        let closed = keyword.strip_prefix("end")?;
+        BLOCK_TAGS
+            .contains(&closed)
             .then_some(BlockTag::Close(BlockKey::Tera(closed)))
-        }
     }
 }
 
@@ -496,9 +482,9 @@ fn separate_statements_mapped(source: &str) -> (String, Vec<usize>) {
     let mut search = 0;
     while let Some(found) = source[search..].find('{') {
         let start = search + found;
-        let closer = match bytes.get(start + 1) {
-            Some(b'%') => "%}",
-            Some(b'#') => "#}",
+        let (closer, respect_strings) = match bytes.get(start + 1) {
+            Some(b'%') => (b'%', true),
+            Some(b'#') => (b'#', false),
             _ => {
                 search = start + 1;
                 continue;
@@ -513,10 +499,12 @@ fn separate_statements_mapped(source: &str) -> (String, Vec<usize>) {
             continue;
         }
         // A lone `{%`/`{#` without its closer is text; so is the rest.
-        let Some(inner) = source[start + 2..].find(closer) else {
+        let Some(close_at) =
+            crate::tpl::lexer::find_closer(bytes, start + 2, closer, respect_strings)
+        else {
             break;
         };
-        let end = start + 2 + inner + closer.len();
+        let end = close_at + 2;
         // The statement's line: everything before it on its line counts —
         // an inline statement earlier on the line included (G18: the old
         // line start was the cursor, mid-line after such a statement).
@@ -563,10 +551,10 @@ fn convert(source: &str, tera: bool) -> String {
     let parser = Parser::new_ext(source, OPTIONS);
     let marked = Marked {
         parser,
-        pending: VecDeque::new(),
+        pending: None,
     };
-    let events: Vec<Event<'_>> = marked.collect();
-    let events = decode_code_entities(events);
+    let mut events: Vec<Event<'_>> = marked.collect();
+    decode_code_entities(&mut events);
     let events = if tera { rewrite(events) } else { events };
     pulldown_cmark::html::push_html(&mut html, &mut events.into_iter());
     inject_class(&html)
@@ -581,28 +569,25 @@ fn convert(source: &str, tera: bool) -> String {
 /// which is also what keeps an escaped value's `<` text instead of
 /// markup (review_0003 G01). The build decodes the result once more, so
 /// a pattern's own documented `&lt;` still shows as `<`.
-fn decode_code_entities(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
+fn decode_code_entities(events: &mut [Event<'_>]) {
     let mut code_block = false;
-    events
-        .into_iter()
-        .map(|event| match event {
-            Event::Start(Tag::CodeBlock(_)) => {
-                code_block = true;
-                event
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                code_block = false;
-                event
-            }
+    for event in events {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => code_block = true,
+            Event::End(TagEnd::CodeBlock) => code_block = false,
             Event::Code(code) => {
-                Event::Code(crate::template::decode_text(&*code).into_owned().into())
+                if let std::borrow::Cow::Owned(decoded) = crate::template::decode_text(&**code) {
+                    *code = decoded.into();
+                }
             }
             Event::Text(text) if code_block => {
-                Event::Text(crate::template::decode_text(&*text).into_owned().into())
+                if let std::borrow::Cow::Owned(decoded) = crate::template::decode_text(&**text) {
+                    *text = decoded.into();
+                }
             }
-            event => event,
-        })
-        .collect()
+            _ => {}
+        }
+    }
 }
 
 /// An event stream that emits [`MARKER`] before every constructed start
@@ -613,15 +598,15 @@ fn decode_code_entities(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
 /// first tag.
 struct Marked<'a> {
     parser: Parser<'a>,
-    /// The start tags waiting behind their markers.
-    pending: VecDeque<Event<'a>>,
+    /// The start tag waiting behind its marker.
+    pending: Option<Event<'a>>,
 }
 
 impl<'a> Iterator for Marked<'a> {
     type Item = Event<'a>;
 
     fn next(&mut self) -> Option<Event<'a>> {
-        if let Some(event) = self.pending.pop_front() {
+        if let Some(event) = self.pending.take() {
             return Some(event);
         }
         match self.parser.next()? {
@@ -630,7 +615,7 @@ impl<'a> Iterator for Marked<'a> {
             Event::Start(tag) => {
                 // The marker must not be treated as text; it is an `Html`
                 // event because `push_html` writes those verbatim.
-                self.pending.push_back(Event::Start(tag));
+                self.pending = Some(Event::Start(tag));
                 Some(Event::Html(CowStr::from(MARKER)))
             }
             event => Some(event),
@@ -638,81 +623,52 @@ impl<'a> Iterator for Marked<'a> {
     }
 }
 
-/// Adjusts the raw-block depth for the Tera `raw`/`endraw` tags in
-/// `text` (any `{% … %}` whose body is `raw`/`endraw`; Tera scans raw
-/// content textually, so a tag inside a code fence still ends the
-/// block). Returns the depth BEFORE the tags.
-fn raw_depth_before(text: &str, raw: &mut usize) -> usize {
-    let before = *raw;
+/// Adjusts the raw-block depth for the `raw`/`endraw` tags in `text` (any
+/// `{% … %}` whose body is `raw`/`endraw`; the template lexer scans raw
+/// content textually, so a tag inside a code fence still ends the block).
+fn update_raw_depth(text: &str, raw: &mut usize) {
     for (tera, part) in tera_runs(text) {
         if !tera {
             continue;
         }
-        let body = part
-            .trim_start_matches("{%")
-            .trim_start_matches("{%-")
-            .trim_end_matches("%}")
-            .trim_matches(['-', ' ']);
+        let Some(body) = part
+            .strip_prefix("{%")
+            .and_then(|s| s.strip_suffix("%}"))
+            .map(|s| s.trim().trim_matches('-').trim())
+        else {
+            continue;
+        };
         if body == "raw" {
             *raw += 1;
         } else if body == "endraw" {
             *raw = raw.saturating_sub(1);
         }
     }
-    before
 }
 
-/// The Tera syntax runs of `text`: `(tera, text)` pairs in order — every
-/// `{{ … }}`, `{% … %}` and `{# … #}` (quoted strings inside a tag skip
-/// their own closing pair). `tera` also swallows a trailing unclosed tag
+/// The template syntax runs of `text`: `(is_template, slice)` pairs in order —
+/// every `{{ … }}`, `{% … %}` and `{# … #}` (quoted strings inside `{{`/`{%`
+/// skip their own closing pair). Also swallows a trailing unclosed tag
 /// (the source is mid-template-expansion).
 fn tera_runs(text: &str) -> Vec<(bool, &str)> {
+    use crate::tpl::lexer::{find_closer, find_opener};
     let bytes = text.as_bytes();
     let mut runs: Vec<(bool, &str)> = Vec::new();
     let mut start = 0;
-    let mut scan = 0;
-    while scan < bytes.len() {
-        if bytes[scan] == b'{' && scan + 1 < bytes.len() {
-            let opener = bytes[scan + 1];
-            if opener == b'{' || opener == b'%' || opener == b'#' {
-                let closer = match opener {
-                    b'{' => b'}',
-                    b'%' => b'%',
-                    _ => b'#',
-                };
-                // Scan to the closer, skipping quoted strings.
-                let mut cursor = scan + 2;
-                let mut end = None;
-                while cursor < bytes.len() {
-                    if bytes[cursor] == b'"' || bytes[cursor] == b'\'' {
-                        let quote = bytes[cursor];
-                        cursor += 1;
-                        while cursor < bytes.len() && bytes[cursor] != quote {
-                            cursor += if bytes[cursor] == b'\\' { 2 } else { 1 };
-                        }
-                        cursor += 1;
-                        continue;
-                    }
-                    if bytes[cursor] == closer
-                        && cursor + 1 < bytes.len()
-                        && bytes[cursor + 1] == b'}'
-                    {
-                        end = Some(cursor + 2);
-                        break;
-                    }
-                    cursor += 1;
-                }
-                let end = end.unwrap_or(bytes.len());
-                if scan > start {
-                    runs.push((false, &text[start..scan]));
-                }
-                runs.push((true, &text[scan..end]));
-                scan = end;
-                start = end;
-                continue;
-            }
+    while let Some(rel) = find_opener(&bytes[start..]) {
+        let open = start + rel;
+        let (closer, respect_strings) = match bytes[open + 1] {
+            b'{' => (b'}', true),
+            b'%' => (b'%', true),
+            _ => (b'#', false),
+        };
+        let end = find_closer(bytes, open + 2, closer, respect_strings)
+            .map_or(bytes.len(), |at| at + 2);
+        if open > start {
+            runs.push((false, &text[start..open]));
         }
-        scan += 1;
+        runs.push((true, &text[open..end]));
+        start = end;
     }
     if start < text.len() {
         runs.push((false, &text[start..]));
@@ -769,7 +725,7 @@ fn rewrite(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
                     if pure && ends && tera_runs(&whole).iter().all(|(tera, _)| *tera) {
                         // The paragraph's Tera tags pass through verbatim;
                         // their raw tags still count (Tera scans them).
-                        raw_depth_before(&whole, &mut raw);
+                        update_raw_depth(&whole, &mut raw);
                         out.push(Event::Html(CowStr::Boxed(whole.into_boxed_str())));
                         index = cursor + 1;
                         continue;
@@ -794,9 +750,8 @@ fn rewrite(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
             // textually (its raw ends even inside a code fence), so the
             // verbatim content's own raw tags still count.
             Event::Code(code) => {
-                let was_raw = raw > 0;
-                if was_raw {
-                    raw_depth_before(code, &mut raw);
+                if raw > 0 {
+                    update_raw_depth(code, &mut raw);
                     out.push(Event::Code(code.clone()));
                 } else {
                     out.push(Event::Code(tera_literal(code)));
@@ -804,39 +759,34 @@ fn rewrite(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
                 index += 1;
             }
             Event::Text(text) if code_block => {
-                let was_raw = raw > 0;
-                if was_raw {
-                    raw_depth_before(text, &mut raw);
+                if raw > 0 {
+                    update_raw_depth(text, &mut raw);
                     out.push(Event::Text(text.clone()));
                 } else {
                     out.push(Event::Text(tera_literal(text)));
                 }
                 index += 1;
             }
-            // Text outside code: the raw tags in it count (Tera sees
-            // them); the runs pass through as before.
-            Event::Text(text) | Event::Html(text)
-                if text.contains("raw") && text.contains("%}") =>
-            {
-                raw_depth_before(text, &mut raw);
-                let was_raw = raw > 0;
-                for (tera, part) in tera_runs(text) {
-                    if tera {
-                        out.push(Event::Html(CowStr::Boxed(part.to_owned().into_boxed_str())));
-                    } else {
-                        out.push(Event::Text(CowStr::Boxed(part.to_owned().into_boxed_str())));
-                    }
+            // Raw HTML blocks/inline HTML stay verbatim (`Event::Html`), while
+            // still tracking `{% raw %}`/`{% endraw %}` depth for later code.
+            Event::Html(text) | Event::InlineHtml(text) => {
+                if text.contains("raw") && text.contains("%}") {
+                    update_raw_depth(text, &mut raw);
                 }
-                let _ = was_raw;
+                out.push(events[index].clone());
                 index += 1;
             }
             Event::Text(text) => {
+                if text.contains("raw") && text.contains("%}") {
+                    update_raw_depth(text, &mut raw);
+                }
                 for (tera, part) in tera_runs(text) {
-                    if tera {
-                        out.push(Event::Html(CowStr::Boxed(part.to_owned().into_boxed_str())));
+                    let owned = CowStr::Boxed(part.to_owned().into_boxed_str());
+                    out.push(if tera {
+                        Event::Html(owned)
                     } else {
-                        out.push(Event::Text(CowStr::Boxed(part.to_owned().into_boxed_str())));
-                    }
+                        Event::Text(owned)
+                    });
                 }
                 index += 1;
             }
@@ -889,38 +839,34 @@ fn inject_class(html: &str) -> String {
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
             .unwrap_or(inside.len());
         let (name, attrs) = inside.split_at(name_end);
-        let classed = match attrs.find(" class=\"") {
+        out.push('<');
+        match attrs.find(" class=\"") {
             // Append inside the existing class list.
             Some(at) => {
                 let value_at = at + " class=\"".len();
                 match attrs[value_at..].find('"') {
                     // A class-like text inside another attribute's value
-                    // with no closing `"`: leave the tag verbatim (the
-                    // old `unwrap_or(0)` sliced at `value_end + 1`,
-                    // past the end or inside a multi-byte character —
-                    // content could panic the loader: review_0003 G04;
-                    // `MARKER` is plain text nothing strips).
-                    None => {
-                        out.push('<');
-                        out.push_str(&tag.split_at(close).0);
-                        out.push('>');
-                        rest = &after[1..];
-                        continue;
-                    }
+                    // with no closing `"`: leave the tag verbatim (review_0003 G04).
+                    None => out.push_str(inside),
                     Some(value_rel) => {
                         let value_end = value_at + value_rel;
-                        format!(
-                            "{name}{before} {MARKDOWN_CLASS}\"{after_tail}",
-                            before = &attrs[..value_end],
-                            after_tail = &attrs[value_end + 1..],
-                        )
+                        out.push_str(name);
+                        out.push_str(&attrs[..value_end]);
+                        out.push(' ');
+                        out.push_str(MARKDOWN_CLASS);
+                        out.push('"');
+                        out.push_str(&attrs[value_end + 1..]);
                     }
                 }
             }
-            None => format!("{name} class=\"{MARKDOWN_CLASS}\"{attrs}"),
-        };
-        out.push('<');
-        out.push_str(&classed);
+            None => {
+                out.push_str(name);
+                out.push_str(" class=\"");
+                out.push_str(MARKDOWN_CLASS);
+                out.push('"');
+                out.push_str(attrs);
+            }
+        }
         out.push('>');
         rest = &after[1..];
     }
@@ -928,8 +874,7 @@ fn inject_class(html: &str) -> String {
     out
 }
 
-/// Whether an asset path is a Markdown template (see the
-/// `MarkdownTemplateLoader`).
+/// Whether an asset path is a Markdown template.
 pub(crate) fn is_markdown(name: &str) -> bool {
     name.ends_with(".md") || name.ends_with(".markdown")
 }

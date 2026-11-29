@@ -30,7 +30,7 @@ use crate::tpl::{FluentLookup, RenderLimits, TemplateError, TemplateSet};
 /// Whether `name` has a markup extension whose `{{ }}` emissions are HTML
 /// autoescaped.
 pub(crate) fn is_markup_extension(name: &str) -> bool {
-    [".html", ".htm", ".xml", ".md", ".markdown"]
+    [".html", ".htm", ".md", ".markdown"]
         .iter()
         .any(|ext| name.ends_with(ext))
 }
@@ -208,10 +208,13 @@ impl HtmlTemplateLimits {
 /// Shared atomic snapshot of [`HtmlTemplateLimits`] read by the async asset
 /// loaders off the ECS thread.
 #[derive(Resource, Clone, Debug)]
-pub(crate) struct SharedTemplateLimits {
-    max_steps: Arc<AtomicU64>,
-    max_output_bytes: Arc<AtomicUsize>,
-    max_depth: Arc<AtomicUsize>,
+pub(crate) struct SharedTemplateLimits(Arc<TemplateLimitAtomics>);
+
+#[derive(Debug)]
+struct TemplateLimitAtomics {
+    max_steps: AtomicU64,
+    max_output_bytes: AtomicUsize,
+    max_depth: AtomicUsize,
 }
 
 impl Default for SharedTemplateLimits {
@@ -222,26 +225,27 @@ impl Default for SharedTemplateLimits {
 
 impl SharedTemplateLimits {
     pub(crate) fn new(limits: RenderLimits) -> Self {
-        Self {
-            max_steps: Arc::new(AtomicU64::new(limits.max_steps)),
-            max_output_bytes: Arc::new(AtomicUsize::new(limits.max_output_bytes)),
-            max_depth: Arc::new(AtomicUsize::new(limits.max_depth)),
-        }
+        Self(Arc::new(TemplateLimitAtomics {
+            max_steps: AtomicU64::new(limits.max_steps),
+            max_output_bytes: AtomicUsize::new(limits.max_output_bytes),
+            max_depth: AtomicUsize::new(limits.max_depth),
+        }))
     }
 
     pub(crate) fn get(&self) -> RenderLimits {
         RenderLimits {
-            max_steps: self.max_steps.load(Ordering::Relaxed),
-            max_output_bytes: self.max_output_bytes.load(Ordering::Relaxed),
-            max_depth: self.max_depth.load(Ordering::Relaxed),
+            max_steps: self.0.max_steps.load(Ordering::Relaxed),
+            max_output_bytes: self.0.max_output_bytes.load(Ordering::Relaxed),
+            max_depth: self.0.max_depth.load(Ordering::Relaxed),
         }
     }
 
     pub(crate) fn store(&self, limits: RenderLimits) {
-        self.max_steps.store(limits.max_steps, Ordering::Relaxed);
-        self.max_output_bytes
+        self.0.max_steps.store(limits.max_steps, Ordering::Relaxed);
+        self.0
+            .max_output_bytes
             .store(limits.max_output_bytes, Ordering::Relaxed);
-        self.max_depth.store(limits.max_depth, Ordering::Relaxed);
+        self.0.max_depth.store(limits.max_depth, Ordering::Relaxed);
     }
 }
 
@@ -368,11 +372,11 @@ fn write_node(
                     }
                     None => {
                         // Reversed: the leftmost child pops first.
-                        let children: Vec<tl::NodeHandle> =
-                            tag.children().top().iter().copied().collect();
-                        for child in children.into_iter().rev() {
+                        let base = stack.len();
+                        for &child in tag.children().top().iter() {
                             stack.push((child, depth + 1));
                         }
+                        stack[base..].reverse();
                     }
                 }
             }
@@ -412,66 +416,6 @@ pub(crate) fn is_remote(path: &AssetPath<'_>) -> bool {
 /// ui %}` and `{% from "x" import button %}` bring in macro libraries).
 const REFERENCE_TAGS: [&str; 4] = ["include", "extends", "import", "from"];
 
-/// The index just past the `{% endraw %}` group closing the raw block
-/// whose opener ends at `after`; `None` when there is none.
-fn tera_raw_end(source: &str, after: usize) -> Option<usize> {
-    // Plain scan: raw content is verbatim (no strings to respect — a
-    // quote inside used to swallow the endraw and drop every later
-    // include, review_0003 G13).
-    let mut cursor = after;
-    while let Some(next) = source[cursor..].find("{%") {
-        let open = cursor + next;
-        let Some(close_rel) = source[open + 2..].find("%}") else {
-            return None;
-        };
-        let close = open + 2 + close_rel;
-        // If another `{%` sits between `open` and `close` (e.g. `{% {% endraw %}`),
-        // only the last one before `close` can be `{% endraw %}` (earlier ones
-        // contain `{%`). Jumping straight to `close + 2` keeps the scan O(N).
-        let tag_open = source[open..close]
-            .rfind("{%")
-            .map_or(open, |rel| open + rel);
-        let body = source[tag_open + 2..close]
-            .trim()
-            .trim_matches(['-', '+'])
-            .trim();
-        if body == "endraw" {
-            return Some(close + 2);
-        }
-        cursor = close + 2;
-    }
-    None
-}
-
-/// The index just past the closer (`%}` for a tag, `}}` for an
-/// expression) of the Tera span at `source` (which starts with its
-/// two-byte opener); quoted strings inside are skipped.
-fn tera_span_end(source: &str, closer: [u8; 2]) -> Option<usize> {
-    let bytes = source.as_bytes();
-    let mut cursor = 2;
-    while cursor < bytes.len() {
-        match bytes[cursor] {
-            b'"' | b'\'' => {
-                let quote = bytes[cursor];
-                cursor += 1;
-                while cursor < bytes.len() && bytes[cursor] != quote {
-                    cursor += if bytes[cursor] == b'\\' { 2 } else { 1 };
-                }
-                cursor += 1;
-            }
-            first
-                if first == closer[0]
-                    && cursor + 1 < bytes.len()
-                    && bytes[cursor + 1] == closer[1] =>
-            {
-                return Some(cursor + 2);
-            }
-            _ => cursor += 1,
-        }
-    }
-    None
-}
-
 /// Finds the templates `source` (the template at `path`) includes or
 /// extends — `{% include "x.html" %}`, `{% extends "base.html" %}`, with
 /// either quote — resolves each relative to `path`'s directory (like a
@@ -487,9 +431,11 @@ pub(crate) fn resolve_references(
     source: &str,
     allow_unapproved: bool,
 ) -> Result<(String, Vec<AssetPath<'static>>), BevyError> {
+    use crate::tpl::lexer::{find_closer, find_endraw, find_opener};
+
+    let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len());
     let mut references = Vec::new();
-    let mut rest = source;
     // Markdown code (code spans, fenced and indented blocks) protects its
     // content: a code sample showing `{% include %}` syntax isn't a
     // reference. pulldown decides what is code (review_0003 G13/G17,
@@ -501,118 +447,79 @@ pub(crate) fn resolve_references(
         Vec::new()
     };
     let mut code_index = 0;
-    // The three stop positions, cached in absolute coordinates: `rest` is
-    // always a suffix of `source`, and re-finding a needle that was
-    // already located (or one that never occurs) is what made this loop
-    // quadratic — 40k `{{ x }}` lines scanned 320 KB twenty times over
-    // (review_0003 G14). A cached position is valid until the cursor
-    // passes it; a `None` stays `None` (the needle is absent from every
-    // suffix too).
-    let mut tag_at = rest.find("{%");
-    let mut expression_at = rest.find("{{");
-    let mut comment_at = rest.find("{#");
-    while !rest.is_empty() {
-        let base = source.len() - rest.len();
-        let refresh = |cached: &mut Option<usize>, needle: &str| {
-            if cached.is_some_and(|at| at < base) {
-                *cached = rest.find(needle).map(|at| base + at);
-            }
-        };
-        refresh(&mut tag_at, "{%");
-        refresh(&mut expression_at, "{{");
-        refresh(&mut comment_at, "{#");
-        let tag_start = tag_at.map(|at| at - base);
-        let expression_start = expression_at.map(|at| at - base);
-        let comment_start = comment_at.map(|at| at - base);
-        // The earliest of: a comment (its examples are commented out, not
-        // references), or a Tera tag/expression — copied as a unit (its
-        // quoted strings can contain `{#`, `{%` or `{{`), with a
-        // reference tag resolved and a raw block verbatim.
-        let start = [tag_start, expression_start, comment_start]
-            .into_iter()
-            .flatten()
-            .min();
-        let Some(start) = start else {
-            out.push_str(rest);
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let Some(rel) = find_opener(&bytes[pos..]) else {
+            out.push_str(&source[pos..]);
             return Ok((out, references));
         };
+        let open = pos + rel;
         // A stop inside code: copied verbatim through the code's end.
-        while code
-            .get(code_index)
-            .is_some_and(|range| range.end <= base + start)
-        {
+        while code.get(code_index).is_some_and(|range| range.end <= open) {
             code_index += 1;
         }
-        if let Some(range) = code
-            .get(code_index)
-            .filter(|range| range.start <= base + start)
-        {
-            let end = range.end - base;
-            out.push_str(&rest[..end]);
-            rest = &rest[end..];
+        if let Some(range) = code.get(code_index).filter(|range| range.start <= open) {
+            out.push_str(&source[pos..range.end]);
+            pos = range.end;
             continue;
         }
-        if Some(start) == comment_start {
+        out.push_str(&source[pos..open]);
+        let kind = bytes[open + 1];
+        if kind == b'#' {
             // A `{# … #}` comment: copied verbatim, its contents skipped.
-            let Some(end) = rest[start + 2..].find("#}") else {
-                out.push_str(rest);
+            let Some(end) = find_closer(bytes, open + 2, b'#', false) else {
+                out.push_str(&source[open..]);
                 return Ok((out, references));
             };
-            let end = start + 2 + end + 2;
-            out.push_str(&rest[..end]);
-            rest = &rest[end..];
+            out.push_str(&source[open..end + 2]);
+            pos = end + 2;
             continue;
         }
-        // A Tera tag or expression; the text before it is copied as is.
-        out.push_str(&rest[..start]);
-        if Some(start) == expression_start {
-            // A `{{ … }}` expression: copied verbatim (its strings can
-            // contain anything).
-            let Some(span_len) = tera_span_end(&rest[start..], *b"}}") else {
-                out.push_str(&rest[start..start + 2]);
-                rest = &rest[start + 2..];
-                continue;
-            };
-            out.push_str(&rest[start..start + span_len]);
-            rest = &rest[start + span_len..];
-            continue;
-        }
-        let Some(tag_len) = tera_span_end(&rest[start..], *b"%}") else {
-            // A lone `{%` without its closer: text; keep scanning after it.
-            out.push_str(&rest[start..start + 2]);
-            rest = &rest[start + 2..];
+        let closer = if kind == b'{' { b'}' } else { b'%' };
+        let Some(end) = find_closer(bytes, open + 2, closer, true) else {
+            // Unclosed `{{` / `{%`: copy opener and keep scanning after it.
+            out.push_str(&source[open..open + 2]);
+            pos = open + 2;
             continue;
         };
-        let tag = &rest[start..start + tag_len];
+        let span_end = end + 2;
+        if kind == b'{' {
+            // A `{{ … }}` expression: copied verbatim (its strings can
+            // contain anything).
+            out.push_str(&source[open..span_end]);
+            pos = span_end;
+            continue;
+        }
+        let tag = &source[open..span_end];
         let body = tag[2..tag.len() - 2]
             .trim()
-            .trim_start_matches(['-', '+'])
+            .trim_start_matches('-')
             .trim_start();
-        let keyword = REFERENCE_TAGS.into_iter().find(|keyword| {
-            body.strip_prefix(keyword)
-                .is_some_and(|after| after.starts_with(char::is_whitespace))
-        });
-        let literal = keyword.and_then(|keyword| {
-            let after = body[keyword.len()..].trim_start();
-            let quote = after.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-            let end = after[1..].find(quote)?;
-            Some((after, &after[1..1 + end], quote))
-        });
+        let literal = REFERENCE_TAGS
+            .into_iter()
+            .find(|keyword| {
+                body.strip_prefix(keyword)
+                    .is_some_and(|after| after.starts_with(char::is_whitespace))
+            })
+            .and_then(|keyword| {
+                let after = body[keyword.len()..].trim_start();
+                let quote = after.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+                let close_q = after[1..].find(quote)?;
+                Some((after, &after[1..1 + close_q], quote))
+            });
         let Some((after, literal, quote)) = literal else {
-            let raw_word = body.split_whitespace().next().unwrap_or("");
-            let keyword_word = raw_word.trim_matches(['-', '+']);
-            if keyword_word == "raw" {
+            if body.trim_end_matches('-').trim() == "raw" {
                 // `{% raw %} … {% endraw %}`: verbatim through the endraw
                 // group (whitespace-control variants included).
-                let Some(end) = tera_raw_end(rest, start + tag_len) else {
-                    out.push_str(&rest[start..]);
+                let Some((_, after_endraw, _)) = find_endraw(source, span_end) else {
+                    out.push_str(&source[open..]);
                     return Ok((out, references));
                 };
-                out.push_str(&rest[start..end]);
-                rest = &rest[end..];
+                out.push_str(&source[open..after_endraw]);
+                pos = after_endraw;
             } else {
                 out.push_str(tag);
-                rest = &rest[start + tag_len..];
+                pos = span_end;
             }
             continue;
         };
@@ -636,13 +543,16 @@ pub(crate) fn resolve_references(
         out.push(quote);
         out.push_str(&resolved.to_string());
         out.push_str(&tag[quote_offset + 1 + literal.len()..]);
-        rest = &rest[start + tag_len..];
+        pos = span_end;
         references.push(resolved);
     }
-    out.push_str(rest);
     Ok((out, references))
 }
 
+/// Loads HTML and Markdown templates (`.html`/`.htm`/`.md`/`.markdown`):
+/// each Markdown file converts to HTML once at load
+/// ([`md::to_html_template`](crate::md::to_html_template)), so
+/// [`HtmlTemplate::render`] is template-only.
 /// `allow_unapproved`: the app's `AssetPlugin::unapproved_path_mode` is
 /// `Allow` (read by `BevyMarkupPlugin::build`; bug_0087).
 #[derive(Default, TypePath)]
@@ -672,42 +582,7 @@ impl AssetLoader for HtmlTemplateLoader {
     }
 
     fn extensions(&self) -> &[&str] {
-        &["html", "htm"]
-    }
-}
-
-/// Loads Markdown templates: the same template machinery (includes, extends,
-/// one template set per template); each file's Markdown converts to HTML at
-/// load ([`md::to_html_template`](crate::md::to_html_template)), so
-/// [`HtmlTemplate::render`] is template-only.
-#[derive(Default, TypePath)]
-pub(crate) struct MarkdownTemplateLoader {
-    pub(crate) allow_unapproved: bool,
-    pub(crate) limits: SharedTemplateLimits,
-}
-
-impl AssetLoader for MarkdownTemplateLoader {
-    type Asset = HtmlTemplate;
-    type Settings = ();
-    type Error = BevyError;
-
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _settings: &(),
-        load_context: &mut LoadContext<'_>,
-    ) -> Result<HtmlTemplate, BevyError> {
-        load_template(
-            reader,
-            self.allow_unapproved,
-            self.limits.get(),
-            load_context,
-        )
-        .await
-    }
-
-    fn extensions(&self) -> &[&str] {
-        &["md", "markdown"]
+        &["html", "htm", "md", "markdown"]
     }
 }
 
@@ -734,7 +609,8 @@ async fn load_template(
     let mut edges: HashMap<String, Vec<String>> = HashMap::default();
     let mut pending = vec![(root, source)];
     while let Some((path, source)) = pending.pop() {
-        if !seen.insert(path.to_string()) {
+        let path_str = path.to_string();
+        if !seen.insert(path_str.clone()) {
             continue;
         }
         let (source, references) = resolve_references(&path, &source, allow_unapproved)?;
@@ -743,13 +619,13 @@ async fn load_template(
         // per-frame path is template-only. Per file: an `.html` partial
         // included from a `.md` page stays HTML, and a `.md` partial
         // included from an `.html` page converts.
-        let source = if md::is_markdown(&path.to_string()) {
+        let source = if md::is_markdown(&path_str) {
             md::to_html_template(&source)
         } else {
             source
         };
         edges.insert(
-            path.to_string(),
+            path_str.clone(),
             references.iter().map(ToString::to_string).collect(),
         );
         for reference in references {
@@ -758,7 +634,7 @@ async fn load_template(
                 pending.push((reference, String::from_utf8(bytes)?));
             }
         }
-        templates.push((path.to_string(), source));
+        templates.push((path_str, source));
     }
     // A template that includes, extends or imports itself, directly or
     // not, fails its load: it could only recurse until the depth limit.

@@ -335,16 +335,8 @@ pub fn render_set(
     for &(_, tpl) in &chain[..chain.len() - 1] {
         for node in &tpl.body {
             match node {
-                Node::Import { path, alias } => {
-                    ev.scopes[0].imports.push((alias.as_str(), path.as_str()));
-                }
-                Node::FromImport { path, names } => {
-                    for (orig, alias) in names {
-                        ev.scopes[0]
-                            .imported_macros
-                            .push((alias.as_str(), (path.as_str(), orig.as_str())));
-                    }
-                }
+                Node::Import { path, alias } => ev.register_import(path, alias, false)?,
+                Node::FromImport { path, names } => ev.register_from_import(path, names, false)?,
                 _ => {}
             }
         }
@@ -379,6 +371,62 @@ impl<'a> Evaluator<'a> {
             )));
         }
         self.steps_left -= 1;
+        Ok(())
+    }
+
+    fn get_template(
+        &self,
+        path: &str,
+        role: &str,
+    ) -> Result<&'a super::CompiledTemplate, TemplateError> {
+        self.set
+            .templates
+            .get(path)
+            .ok_or_else(|| TemplateError::missing(format!("{role} template `{path}` not found")))
+    }
+
+    fn register_import(
+        &mut self,
+        path: &'a str,
+        alias: &'a str,
+        validate: bool,
+    ) -> Result<(), TemplateError> {
+        if validate {
+            self.get_template(path, "imported")?;
+        }
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .imports
+            .push((alias, path));
+        Ok(())
+    }
+
+    fn register_from_import(
+        &mut self,
+        path: &'a str,
+        names: &'a [(String, String)],
+        validate: bool,
+    ) -> Result<(), TemplateError> {
+        let target = if validate {
+            Some(self.get_template(path, "imported")?)
+        } else {
+            None
+        };
+        for (orig, alias) in names {
+            if let Some(target) = target
+                && !target.macros.contains_key(orig)
+            {
+                return Err(TemplateError::missing(format!(
+                    "macro `{orig}` not found in `{path}`"
+                )));
+            }
+            self.scopes
+                .last_mut()
+                .unwrap()
+                .imported_macros
+                .push((alias.as_str(), (path, orig.as_str())));
+        }
         Ok(())
     }
 
@@ -425,11 +473,12 @@ impl<'a> Evaluator<'a> {
                 }
                 self.out.push_char('}')
             }
-            Node::EmitMacroCall {
+            Node::MacroCall {
                 namespace,
                 name,
                 args,
-            } => self.invoke_macro(tpl_name, namespace.as_deref(), name, args, None),
+                body,
+            } => self.invoke_macro(tpl_name, namespace.as_deref(), name, args, body.as_deref()),
             Node::EmitCaller => {
                 self.step()?;
                 let Some(caller) = self.callers.pop() else {
@@ -494,9 +543,7 @@ impl<'a> Evaluator<'a> {
                         self.limits.max_depth
                     )));
                 }
-                let included = self.set.templates.get(path).ok_or_else(|| {
-                    TemplateError::missing(format!("included template `{path}` not found"))
-                })?;
+                let included = self.get_template(path, "included")?;
                 self.depth += 1;
                 self.scopes.push(ScopeFrame::default());
                 let res = self.eval_nodes(path.as_str(), &included.body);
@@ -504,53 +551,29 @@ impl<'a> Evaluator<'a> {
                 self.depth -= 1;
                 res
             }
-            Node::Block { name, body } => {
+            Node::Block(name) => {
                 self.step()?;
                 if let Some(&(ov_tpl, ov_body)) = self.block_overrides.get(name.as_str()) {
                     self.eval_nodes(ov_tpl, ov_body)
-                } else {
+                } else if let Some(body) = self
+                    .set
+                    .templates
+                    .get(tpl_name)
+                    .and_then(|t| t.blocks.get(name.as_str()))
+                {
                     self.eval_nodes(tpl_name, body)
+                } else {
+                    Ok(())
                 }
             }
             Node::Import { path, alias } => {
                 self.step()?;
-                if !self.set.templates.contains_key(path) {
-                    return Err(TemplateError::missing(format!(
-                        "imported template `{path}` not found"
-                    )));
-                }
-                self.scopes
-                    .last_mut()
-                    .unwrap()
-                    .imports
-                    .push((alias.as_str(), path.as_str()));
-                Ok(())
+                self.register_import(path, alias, true)
             }
             Node::FromImport { path, names } => {
                 self.step()?;
-                let target = self.set.templates.get(path).ok_or_else(|| {
-                    TemplateError::missing(format!("imported template `{path}` not found"))
-                })?;
-                for (orig, alias) in names {
-                    if !target.macros.contains_key(orig) {
-                        return Err(TemplateError::missing(format!(
-                            "macro `{orig}` not found in `{path}`"
-                        )));
-                    }
-                    self.scopes
-                        .last_mut()
-                        .unwrap()
-                        .imported_macros
-                        .push((alias.as_str(), (path.as_str(), orig.as_str())));
-                }
-                Ok(())
+                self.register_from_import(path, names, true)
             }
-            Node::Call {
-                namespace,
-                name,
-                args,
-                body,
-            } => self.invoke_macro(tpl_name, namespace.as_deref(), name, args, Some(body)),
             Node::Break => {
                 self.step()?;
                 self.loop_flow = LoopFlow::Break;
@@ -585,42 +608,31 @@ impl<'a> Evaluator<'a> {
                 let ValRef::Int(e) = self.eval_expr(end)? else {
                     return Err(TemplateError::invalid("`range()` end must be an integer"));
                 };
-                if e <= s {
-                    return self.eval_nodes(tpl_name, else_body);
-                }
-                let count = (e as i128 - s as i128) as u64;
-                if count > self.steps_left {
-                    return Err(TemplateError::limit(format!(
-                        "template exceeded max_steps ({})",
-                        self.limits.max_steps
-                    )));
-                }
-                let len = usize::try_from(count).unwrap_or(usize::MAX);
-                self.run_loop(len, tpl_name, body, |idx, bindings| {
+                let len = if e <= s {
+                    0
+                } else {
+                    let count = (e as i128 - s as i128) as u64;
+                    if count > self.steps_left {
+                        return Err(TemplateError::limit(format!(
+                            "template exceeded max_steps ({})",
+                            self.limits.max_steps
+                        )));
+                    }
+                    usize::try_from(count).unwrap_or(usize::MAX)
+                };
+                self.run_loop(len, tpl_name, body, else_body, |idx, bindings| {
                     bindings.push((vars[0].as_str(), ValRef::Int(s + idx as i64)));
                     Ok(())
                 })
             }
             ForIter::StaticList(items) => {
-                if items.is_empty() {
-                    return self.eval_nodes(tpl_name, else_body);
-                }
-                self.run_for_slice(tpl_name, vars, items, body)
+                self.run_for_slice(tpl_name, vars, items, body, else_body)
             }
             ForIter::Expr(expr) => match self.eval_expr(expr)? {
-                ValRef::List(items) => {
-                    if items.is_empty() {
-                        self.eval_nodes(tpl_name, else_body)
-                    } else {
-                        self.run_for_slice(tpl_name, vars, items, body)
-                    }
-                }
+                ValRef::List(items) => self.run_for_slice(tpl_name, vars, items, body, else_body),
                 ValRef::Map(map) => {
-                    if map.is_empty() {
-                        return self.eval_nodes(tpl_name, else_body);
-                    }
                     let mut it = map.iter();
-                    self.run_loop(map.len(), tpl_name, body, |_, bindings| {
+                    self.run_loop(map.len(), tpl_name, body, else_body, |_, bindings| {
                         let (k, v) = it.next().unwrap();
                         bindings.push((vars[0].as_str(), ValRef::Str(k.as_str())));
                         if vars.len() == 2 {
@@ -644,8 +656,9 @@ impl<'a> Evaluator<'a> {
         vars: &'a [String],
         items: &'a [TemplateValue],
         body: &'a [Node],
+        else_body: &'a [Node],
     ) -> Result<(), TemplateError> {
-        self.run_loop(items.len(), tpl_name, body, |idx, bindings| {
+        self.run_loop(items.len(), tpl_name, body, else_body, |idx, bindings| {
             let item = &items[idx];
             if vars.len() == 2 {
                 let TemplateValue::List(pair) = item else {
@@ -674,8 +687,12 @@ impl<'a> Evaluator<'a> {
         len: usize,
         tpl_name: &'a str,
         body: &'a [Node],
+        else_body: &'a [Node],
         mut bind: impl FnMut(usize, &mut Vec<(&'a str, ValRef<'a>)>) -> Result<(), TemplateError>,
     ) -> Result<(), TemplateError> {
+        if len == 0 {
+            return self.eval_nodes(tpl_name, else_body);
+        }
         self.scopes.push(ScopeFrame::default());
         let res = (|| -> Result<(), TemplateError> {
             for idx in 0..len {
@@ -706,53 +723,43 @@ impl<'a> Evaluator<'a> {
         namespace: Option<&str>,
         macro_name: &str,
     ) -> Result<(&'a str, &'a MacroDef), TemplateError> {
-        if let Some(ns) = namespace {
+        if namespace.is_none()
+            && let Some(def) = self
+                .set
+                .templates
+                .get(caller_tpl)
+                .and_then(|t| t.macros.get(macro_name))
+        {
+            return Ok((caller_tpl, def));
+        }
+        let (target, orig) = if let Some(ns) = namespace {
             let target = self
                 .scopes
                 .iter()
                 .rev()
                 .find_map(|f| f.imports.iter().rev().find(|(a, _)| *a == ns).map(|(_, p)| *p))
-                .ok_or_else(|| TemplateError::undefined(format!("unknown template namespace `{ns}`")))?;
-            let tpl = self
-                .set
-                .templates
-                .get(target)
-                .ok_or_else(|| TemplateError::missing(format!("imported template `{target}` not found")))?;
-            let def = tpl
-                .macros
-                .get(macro_name)
-                .ok_or_else(|| TemplateError::undefined(format!("macro `{ns}.{macro_name}` not found")))?;
-            return Ok((target, def));
-        }
-        if let Some(def) = self
-            .set
-            .templates
-            .get(caller_tpl)
-            .and_then(|t| t.macros.get(macro_name))
-        {
-            return Ok((caller_tpl, def));
-        }
-        let (target, orig) = self
-            .scopes
-            .iter()
-            .rev()
-            .find_map(|f| {
-                f.imported_macros
-                    .iter()
-                    .rev()
-                    .find(|(a, _)| *a == macro_name)
-                    .map(|(_, pair)| *pair)
-            })
-            .ok_or_else(|| TemplateError::undefined(format!("unknown macro `{macro_name}`")))?;
-        let tpl = self
-            .set
-            .templates
-            .get(target)
-            .ok_or_else(|| TemplateError::missing(format!("imported template `{target}` not found")))?;
-        let def = tpl
-            .macros
-            .get(orig)
-            .ok_or_else(|| TemplateError::undefined(format!("macro `{orig}` not found")))?;
+                .ok_or_else(|| {
+                    TemplateError::undefined(format!("unknown template namespace `{ns}`"))
+                })?;
+            (target, macro_name)
+        } else {
+            self.scopes
+                .iter()
+                .rev()
+                .find_map(|f| {
+                    f.imported_macros
+                        .iter()
+                        .rev()
+                        .find(|(a, _)| *a == macro_name)
+                        .map(|(_, pair)| *pair)
+                })
+                .ok_or_else(|| TemplateError::undefined(format!("unknown macro `{macro_name}`")))?
+        };
+        let tpl = self.get_template(target, "imported")?;
+        let def = tpl.macros.get(orig).ok_or_else(|| match namespace {
+            Some(ns) => TemplateError::undefined(format!("macro `{ns}.{orig}` not found")),
+            None => TemplateError::undefined(format!("macro `{orig}` not found")),
+        })?;
         Ok((target, def))
     }
 
@@ -1004,7 +1011,13 @@ impl<'a> Evaluator<'a> {
                 '\t' => self.out.push_str("\\t")?,
                 '\x08' => self.out.push_str("\\b")?,
                 '\x0c' => self.out.push_str("\\f")?,
-                c if (c as u32) < 0x20 => self.out.push_str(&format!("\\u{:04x}", c as u32))?,
+                c if (c as u32) < 0x20 => {
+                    const HEX: &[u8; 16] = b"0123456789abcdef";
+                    let n = c as usize;
+                    let esc = [b'\\', b'u', b'0', b'0', HEX[(n >> 4) & 0xf], HEX[n & 0xf]];
+                    self.out
+                        .push_str(std::str::from_utf8(&esc).expect("ascii"))?;
+                }
                 '&' if html_escape => self.out.push_str("&amp;")?,
                 '<' if html_escape => self.out.push_str("&lt;")?,
                 '>' if html_escape => self.out.push_str("&gt;")?,

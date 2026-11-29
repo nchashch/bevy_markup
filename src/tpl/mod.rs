@@ -43,39 +43,31 @@ pub enum TemplateErrorKind {
 }
 
 impl TemplateError {
-    pub fn syntax(msg: impl Into<String>) -> Self {
+    fn new(kind: TemplateErrorKind, msg: impl Into<String>) -> Self {
         Self {
-            kind: TemplateErrorKind::Syntax,
+            kind,
             message: msg.into(),
         }
+    }
+
+    pub fn syntax(msg: impl Into<String>) -> Self {
+        Self::new(TemplateErrorKind::Syntax, msg)
     }
 
     pub fn limit(msg: impl Into<String>) -> Self {
-        Self {
-            kind: TemplateErrorKind::LimitExceeded,
-            message: msg.into(),
-        }
+        Self::new(TemplateErrorKind::LimitExceeded, msg)
     }
 
     pub fn undefined(msg: impl Into<String>) -> Self {
-        Self {
-            kind: TemplateErrorKind::Undefined,
-            message: msg.into(),
-        }
+        Self::new(TemplateErrorKind::Undefined, msg)
     }
 
     pub fn invalid(msg: impl Into<String>) -> Self {
-        Self {
-            kind: TemplateErrorKind::InvalidOperation,
-            message: msg.into(),
-        }
+        Self::new(TemplateErrorKind::InvalidOperation, msg)
     }
 
     pub fn missing(msg: impl Into<String>) -> Self {
-        Self {
-            kind: TemplateErrorKind::MissingTemplate,
-            message: msg.into(),
-        }
+        Self::new(TemplateErrorKind::MissingTemplate, msg)
     }
 }
 
@@ -131,7 +123,9 @@ impl TemplateSet {
                             return true;
                         }
                     }
-                    parser::Node::Block { body, .. } | parser::Node::Call { body, .. } => {
+                    parser::Node::MacroCall {
+                        body: Some(body), ..
+                    } => {
                         if has_fluent(body) {
                             return true;
                         }
@@ -142,7 +136,9 @@ impl TemplateSet {
             false
         }
         self.templates.values().any(|tpl| {
-            has_fluent(&tpl.body) || tpl.macros.values().any(|m| has_fluent(&m.body))
+            has_fluent(&tpl.body)
+                || tpl.blocks.values().any(|body| has_fluent(body))
+                || tpl.macros.values().any(|m| has_fluent(&m.body))
         })
     }
 

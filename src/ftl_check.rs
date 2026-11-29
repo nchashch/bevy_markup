@@ -124,8 +124,8 @@ enum Inline {
 }
 
 /// A parsed entry, for the differential test against fluent-syntax.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum Entry {
     Message(String),
     Term(String),
@@ -142,6 +142,7 @@ pub(crate) struct Parser<'a> {
     ptr: usize,
     length: usize,
     depth: usize,
+    #[cfg(test)]
     pub(crate) entries: Vec<Entry>,
 }
 
@@ -158,6 +159,7 @@ impl<'a> Parser<'a> {
             ptr: 0,
             length: source.len(),
             depth: 0,
+            #[cfg(test)]
             entries: Vec::new(),
         }
     }
@@ -170,6 +172,7 @@ impl<'a> Parser<'a> {
         self.byte(self.ptr)
     }
 
+    #[cfg(test)]
     fn text(&self, start: usize, end: usize) -> String {
         String::from_utf8_lossy(&self.source[start.min(self.length)..end.min(self.length)])
             .into_owned()
@@ -192,12 +195,14 @@ impl<'a> Parser<'a> {
     pub(crate) fn parse(&mut self) -> Step<()> {
         self.skip_blank_block();
         while self.ptr < self.length {
+            #[cfg(test)]
             let entry_start = self.ptr;
             match self.get_entry_runtime() {
                 Ok(()) => {}
                 Err(Stop::Error) => {
                     self.depth = 0;
                     self.skip_to_next_entry_start();
+                    #[cfg(test)]
                     self.entries.push(Entry::Junk(entry_start, self.ptr));
                 }
                 Err(refusal) => return Err(refusal),
@@ -211,19 +216,21 @@ impl<'a> Parser<'a> {
         match self.current() {
             Some(b'#') => self.skip_comment(),
             Some(b'-') => {
-                let id = self.get_term()?;
-                self.entries.push(Entry::Term(id));
+                let _id = self.get_term()?;
+                #[cfg(test)]
+                self.entries.push(Entry::Term(self.text(_id.0, _id.1)));
             }
             _ => {
-                let id = self.get_message()?;
-                self.entries.push(Entry::Message(id));
+                let _id = self.get_message()?;
+                #[cfg(test)]
+                self.entries.push(Entry::Message(self.text(_id.0, _id.1)));
             }
         }
         Ok(())
     }
 
-    fn get_message(&mut self) -> Step<String> {
-        let (start, end) = self.get_identifier()?;
+    fn get_message(&mut self) -> Step<(usize, usize)> {
+        let id = self.get_identifier()?;
         self.skip_blank_inline();
         self.expect_byte(b'=')?;
         let pattern = self.get_pattern()?;
@@ -232,23 +239,19 @@ impl<'a> Parser<'a> {
         if !pattern && attributes == 0 {
             fail!();
         }
-        Ok(self.text(start, end))
+        Ok(id)
     }
 
-    fn get_term(&mut self) -> Step<String> {
+    fn get_term(&mut self) -> Step<(usize, usize)> {
         self.expect_byte(b'-')?;
-        let (start, end) = self.get_identifier()?;
+        let id = self.get_identifier()?;
         self.skip_blank_inline();
         self.expect_byte(b'=')?;
         self.skip_blank_inline();
         let value = self.get_pattern()?;
         self.skip_blank_block();
         self.get_attributes()?;
-        if value {
-            Ok(self.text(start, end))
-        } else {
-            fail!()
-        }
+        if value { Ok(id) } else { fail!() }
     }
 
     /// The number of attributes. A failed attribute ends the list where it
@@ -386,9 +389,8 @@ impl<'a> Parser<'a> {
                 role = Role::Continuation;
             } else {
                 let slice_start = self.ptr;
-                let mut indent = 0;
                 if role == Role::LineStart {
-                    indent = self.skip_blank_inline();
+                    let indent = self.skip_blank_inline();
                     match self.current() {
                         Some(b) if indent == 0 => {
                             if b != b'\r' && b != b'\n' {
@@ -405,7 +407,6 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let (start, end, non_blank, termination) = self.get_text_slice()?;
-                let _ = indent;
                 if start != end && non_blank {
                     has_value = true;
                 }
@@ -661,8 +662,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn skip_blank_block(&mut self) -> usize {
-        let mut count = 0;
+    fn skip_blank_block(&mut self) {
         loop {
             let start = self.ptr;
             self.skip_blank_inline();
@@ -670,9 +670,7 @@ impl<'a> Parser<'a> {
                 self.ptr = start;
                 break;
             }
-            count += 1;
         }
-        count
     }
 
     fn skip_blank(&mut self) {

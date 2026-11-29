@@ -648,3 +648,16 @@ proptest::proptest! {
         proptest::prop_assert!(html.contains(&format!(r#"<strong class="markdown">{word}</strong>"#)), "{:?} -> {:?}", src, html);
     }
 }
+
+/// Regression: a raw HTML block containing `{% raw %}`/`{% endraw %}` keeps its
+/// HTML tags unescaped while still tracking raw-block depth for subsequent code.
+#[test]
+fn raw_html_block_with_raw_tag_keeps_html_unescaped() {
+    let md = "<div>{% raw %}{{ literal }}{% endraw %}</div>\n\n`{{ eval_me }}`";
+    let html = to_html_template(md);
+    assert!(
+        html.contains("<div>{% raw %}{{ literal }}{% endraw %}</div>"),
+        "HTML tags inside raw HTML block were escaped: {html}"
+    );
+    assert!(!html.contains("&lt;div&gt;"), "escaped <div>: {html}");
+}

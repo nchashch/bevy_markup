@@ -61,11 +61,12 @@ pub enum Node {
     },
     /// `{{ json(k=expr, ...) }}` — streams compact JSON directly to output.
     EmitJsonObject(Vec<(String, Expr)>),
-    /// `{{ macro(args...) }}` or `{{ ns.macro(args...) }}`.
-    EmitMacroCall {
+    /// `{{ [ns.]macro(args...) }}` (`body: None`) or `{% call [ns.]macro(args...) %}...{% endcall %}`.
+    MacroCall {
         namespace: Option<String>,
         name: String,
         args: Vec<CallArg>,
+        body: Option<Vec<Node>>,
     },
     /// `{{ caller() }}` inside a `{% macro %}` called via `{% call %}`.
     EmitCaller,
@@ -86,10 +87,9 @@ pub enum Node {
         else_body: Vec<Node>,
     },
     Include(String),
-    Block {
-        name: String,
-        body: Vec<Node>,
-    },
+    /// `{% block name %}...{% endblock %}` — its default body lives in
+    /// [`CompiledTemplate::blocks`].
+    Block(String),
     Import {
         path: String,
         alias: String,
@@ -97,12 +97,6 @@ pub enum Node {
     FromImport {
         path: String,
         names: Vec<(String, String)>,
-    },
-    Call {
-        namespace: Option<String>,
-        name: String,
-        args: Vec<CallArg>,
-        body: Vec<Node>,
     },
     Break,
     Continue,
@@ -231,6 +225,16 @@ struct TemplateParser<'a> {
     macros: HashMap<String, MacroDef>,
 }
 
+fn take_node(name: &str, used: &mut usize, max: usize) -> Result<(), TemplateError> {
+    if *used >= max {
+        return Err(TemplateError::limit(format!(
+            "{name}: template exceeds MAX_AST_NODES ({max})"
+        )));
+    }
+    *used += 1;
+    Ok(())
+}
+
 impl<'a> TemplateParser<'a> {
     fn syntax(&self, msg: impl std::fmt::Display) -> TemplateError {
         TemplateError::syntax(format!("{}: {msg}", self.name))
@@ -241,14 +245,24 @@ impl<'a> TemplateParser<'a> {
     }
 
     fn take_node(&mut self) -> Result<(), TemplateError> {
-        if self.nodes_used >= self.limits.max_ast_nodes {
-            return Err(self.limit(format!(
-                "template exceeds MAX_AST_NODES ({})",
-                self.limits.max_ast_nodes
-            )));
-        }
-        self.nodes_used += 1;
-        Ok(())
+        take_node(self.name, &mut self.nodes_used, self.limits.max_ast_nodes)
+    }
+
+    fn expr_parser<'t>(&mut self, tokens: &'t [Token]) -> ExprParser<'t, '_>
+    where
+        'a: 't,
+    {
+        ExprParser::new(self.name, tokens, self.limits, &mut self.nodes_used)
+    }
+
+    fn parse_closed_body(
+        &mut self,
+        depth: usize,
+        end_kw: &str,
+    ) -> Result<Vec<Node>, TemplateError> {
+        let body = self.parse_nodes(depth + 1, &[end_kw])?;
+        self.pos += 1;
+        Ok(body)
     }
 
     fn next_tag_tokens(&mut self) -> &'a [Token] {
@@ -306,7 +320,7 @@ impl<'a> TemplateParser<'a> {
         if matches!(tokens, [Token::Ident(id), Token::LParen, Token::RParen] if id == "caller") {
             return Ok(Node::EmitCaller);
         }
-        let mut ep = ExprParser::new(self.name, tokens, self.limits, &mut self.nodes_used);
+        let mut ep = self.expr_parser(tokens);
 
         // `{{ json(k=v, ...) }}`
         if matches!(tokens, [Token::Ident(id), Token::LParen, ..] if id == "json") {
@@ -340,10 +354,11 @@ impl<'a> TemplateParser<'a> {
             ep.pos = call_start;
             let args = ep.parse_call_args()?;
             ep.expect_end()?;
-            return Ok(Node::EmitMacroCall {
+            return Ok(Node::MacroCall {
                 namespace,
                 name,
                 args,
+                body: None,
             });
         }
 
@@ -394,8 +409,7 @@ impl<'a> TemplateParser<'a> {
                             if next.len() > 1 {
                                 return Err(self.syntax("unexpected tokens after `else`"));
                             }
-                            else_body = self.parse_nodes(depth + 1, &["endif"])?;
-                            self.pos += 1;
+                            else_body = self.parse_closed_body(depth, "endif")?;
                             break;
                         }
                         "endif" => break,
@@ -413,9 +427,7 @@ impl<'a> TemplateParser<'a> {
                 let body = self.parse_nodes(depth + 1, &["else", "endfor"])?;
                 let next = self.next_tag_tokens();
                 let else_body = if matches!(&next[0], Token::Ident(s) if s == "else") {
-                    let b = self.parse_nodes(depth + 1, &["endfor"])?;
-                    self.pos += 1;
-                    b
+                    self.parse_closed_body(depth, "endfor")?
                 } else {
                     Vec::new()
                 };
@@ -461,13 +473,9 @@ impl<'a> TemplateParser<'a> {
                 let [Token::Ident(name)] = rest else {
                     return Err(self.syntax("`block` requires a single identifier name"));
                 };
-                let body = self.parse_nodes(depth + 1, &["endblock"])?;
-                self.pos += 1;
-                self.blocks.insert(name.clone(), body.clone());
-                Ok(Some(Node::Block {
-                    name: name.clone(),
-                    body,
-                }))
+                let body = self.parse_closed_body(depth, "endblock")?;
+                self.blocks.insert(name.clone(), body);
+                Ok(Some(Node::Block(name.clone())))
             }
             "import" => {
                 self.take_node()?;
@@ -487,8 +495,7 @@ impl<'a> TemplateParser<'a> {
             "macro" => {
                 self.take_node()?;
                 let (name, params) = self.parse_macro_header(rest)?;
-                let body = self.parse_nodes(depth + 1, &["endmacro"])?;
-                self.pos += 1;
+                let body = self.parse_closed_body(depth, "endmacro")?;
                 self.macros.insert(name, MacroDef { params, body });
                 Ok(None)
             }
@@ -497,26 +504,24 @@ impl<'a> TemplateParser<'a> {
                 let Some((namespace, name, arg_start)) = detect_macro_call(rest) else {
                     return Err(self.syntax("expected `{% call [ns.]macro(...) %}`"));
                 };
-                let mut ep = ExprParser::new(self.name, rest, self.limits, &mut self.nodes_used);
+                let mut ep = self.expr_parser(rest);
                 ep.pos = arg_start;
                 let args = ep.parse_call_args()?;
                 ep.expect_end()?;
-                let body = self.parse_nodes(depth + 1, &["endcall"])?;
-                self.pos += 1;
-                Ok(Some(Node::Call {
+                let body = self.parse_closed_body(depth, "endcall")?;
+                Ok(Some(Node::MacroCall {
                     namespace,
                     name,
                     args,
-                    body,
+                    body: Some(body),
                 }))
             }
             "t" => {
                 self.take_node()?;
-                let mut ep = ExprParser::new(self.name, rest, self.limits, &mut self.nodes_used);
+                let mut ep = self.expr_parser(rest);
                 let key = ep.parse_expr(0)?;
                 let args = ep.parse_named_args(false)?;
-                let fallback = self.parse_nodes(depth + 1, &["endt"])?;
-                self.pos += 1;
+                let fallback = self.parse_closed_body(depth, "endt")?;
                 Ok(Some(Node::Fluent {
                     key,
                     args,
@@ -530,7 +535,7 @@ impl<'a> TemplateParser<'a> {
         }
     }
 
-    fn parse_from_import(&mut self, rest: &[Token]) -> Result<Option<Node>, TemplateError> {
+    fn parse_from_import(&mut self, rest: &'a [Token]) -> Result<Option<Node>, TemplateError> {
         self.take_node()?;
         let [Token::Str(path), Token::Ident(imp), tail @ ..] = rest else {
             return Err(self.syntax("expected `{% from \"path\" import name ... %}`"));
@@ -538,27 +543,18 @@ impl<'a> TemplateParser<'a> {
         if imp != "import" || tail.is_empty() {
             return Err(self.syntax("expected `{% from \"path\" import name ... %}`"));
         }
+        let mut ep = self.expr_parser(tail);
         let mut names = Vec::new();
-        let mut i = 0;
-        while i < tail.len() {
-            let Token::Ident(orig) = &tail[i] else {
-                return Err(self.syntax("expected macro name in `from ... import`"));
-            };
-            i += 1;
-            let alias = if matches!(tail.get(i), Some(Token::Ident(a)) if a == "as") {
-                let Some(Token::Ident(alias)) = tail.get(i + 1) else {
-                    return Err(self.syntax("expected alias after `as`"));
-                };
-                i += 2;
-                alias.clone()
+        while ep.pos < tail.len() {
+            let orig = ep.expect_ident("macro name in `from ... import`")?;
+            let alias = if ep.eat_kw("as") {
+                ep.expect_ident("alias after `as`")?
             } else {
                 orig.clone()
             };
-            names.push((orig.clone(), alias));
-            if matches!(tail.get(i), Some(Token::Comma)) {
-                i += 1;
-            } else if i < tail.len() {
-                return Err(self.syntax("expected `,` in `from ... import`"));
+            names.push((orig, alias));
+            if !ep.eat(&Token::Comma) && ep.pos < tail.len() {
+                return Err(ep.syntax("expected `,` in `from ... import`"));
             }
         }
         Ok(Some(Node::FromImport {
@@ -567,41 +563,36 @@ impl<'a> TemplateParser<'a> {
         }))
     }
 
-    fn parse_single_expr(&mut self, tokens: &[Token]) -> Result<Expr, TemplateError> {
-        let mut ep = ExprParser::new(self.name, tokens, self.limits, &mut self.nodes_used);
+    fn parse_single_expr(&mut self, tokens: &'a [Token]) -> Result<Expr, TemplateError> {
+        let mut ep = self.expr_parser(tokens);
         let expr = ep.parse_expr(0)?;
         ep.expect_end()?;
         Ok(expr)
     }
 
-    fn parse_for_header(&mut self, tokens: &[Token]) -> Result<(Vec<String>, ForIter), TemplateError> {
-        let mut i = 0;
+    fn parse_for_header(
+        &mut self,
+        tokens: &'a [Token],
+    ) -> Result<(Vec<String>, ForIter), TemplateError> {
+        let mut ep = self.expr_parser(tokens);
         let mut vars = Vec::new();
         loop {
-            let Some(Token::Ident(v)) = tokens.get(i) else {
-                return Err(self.syntax("expected loop variable name after `for`"));
-            };
-            vars.push(v.clone());
-            i += 1;
-            if matches!(tokens.get(i), Some(Token::Comma)) {
-                i += 1;
-            } else {
+            vars.push(ep.expect_ident("loop variable name after `for`")?);
+            if !ep.eat(&Token::Comma) {
                 break;
             }
         }
         if vars.len() > 2 {
-            return Err(self.syntax("`for` supports at most 2 loop variables"));
+            return Err(ep.syntax("`for` supports at most 2 loop variables"));
         }
-        if !matches!(tokens.get(i), Some(Token::Ident(kw)) if kw == "in") {
-            return Err(self.syntax("expected `in` in `for` tag"));
+        if !ep.eat_kw("in") {
+            return Err(ep.syntax("expected `in` in `for` tag"));
         }
-        let rest = &tokens[i + 1..];
-        if rest.is_empty() {
-            return Err(self.syntax("missing iterable after `in`"));
+        if ep.pos >= tokens.len() {
+            return Err(ep.syntax("missing iterable after `in`"));
         }
-        if matches!(rest, [Token::Ident(id), Token::LParen, ..] if id == "range") {
-            let mut ep = ExprParser::new(self.name, rest, self.limits, &mut self.nodes_used);
-            ep.pos = 2;
+        if matches!(&tokens[ep.pos..], [Token::Ident(id), Token::LParen, ..] if id == "range") {
+            ep.pos += 2;
             let first = ep.parse_expr(0)?;
             let (start, end) = if ep.eat(&Token::Comma) {
                 (Some(first), ep.parse_expr(0)?)
@@ -612,48 +603,42 @@ impl<'a> TemplateParser<'a> {
             ep.expect_end()?;
             return Ok((vars, ForIter::Range { start, end }));
         }
-        if matches!(rest.first(), Some(Token::LBracket)) {
-            let mut idx = 0;
-            let items = parse_static_list(self.name, rest, &mut idx, 0)?;
-            if idx != rest.len() {
-                return Err(self.syntax("unexpected tokens after static list in `for`"));
-            }
+        if ep.peek_is(&Token::LBracket) {
+            let items = ep.parse_static_list(0)?;
+            ep.expect_end()?;
             return Ok((vars, ForIter::StaticList(items)));
         }
-        Ok((vars, ForIter::Expr(self.parse_single_expr(rest)?)))
+        let expr = ep.parse_expr(0)?;
+        ep.expect_end()?;
+        Ok((vars, ForIter::Expr(expr)))
     }
 
-    fn parse_macro_header(&mut self, tokens: &[Token]) -> Result<(String, Vec<MacroParam>), TemplateError> {
+    fn parse_macro_header(
+        &mut self,
+        tokens: &'a [Token],
+    ) -> Result<(String, Vec<MacroParam>), TemplateError> {
         let [Token::Ident(name), Token::LParen, rest @ ..] = tokens else {
             return Err(self.syntax("expected `macro name(params...)`"));
         };
-        let mut i = 0;
+        let mut ep = self.expr_parser(rest);
         let mut params = Vec::new();
-        while !matches!(rest.get(i), Some(Token::RParen) | None) {
-            let Token::Ident(param) = &rest[i] else {
-                return Err(self.syntax(format!("expected parameter name in macro `{name}`")));
-            };
-            i += 1;
-            let default = if matches!(rest.get(i), Some(Token::Eq)) {
-                let (lit, next) = parse_literal_token(self.name, rest, i + 1)?;
-                i = next;
-                Some(lit)
+        while !matches!(ep.peek(), Some(Token::RParen) | None) {
+            let param = ep.expect_ident(&format!("parameter name in macro `{name}`"))?;
+            let default = if ep.eat(&Token::Eq) {
+                Some(ep.parse_literal("macro default values must be constant scalars")?)
             } else {
                 None
             };
             params.push(MacroParam {
-                name: param.clone(),
+                name: param,
                 default,
             });
-            if matches!(rest.get(i), Some(Token::Comma)) {
-                i += 1;
-            } else {
+            if !ep.eat(&Token::Comma) {
                 break;
             }
         }
-        if !matches!(rest.get(i), Some(Token::RParen)) || i + 1 != rest.len() {
-            return Err(self.syntax(format!("expected `)` at end of macro `{name}` header")));
-        }
+        ep.expect(&Token::RParen, &format!("`)` at end of macro `{name}` header"))?;
+        ep.expect_end()?;
         Ok((name.clone(), params))
     }
 }
@@ -671,87 +656,6 @@ fn detect_macro_call(tokens: &[Token]) -> Option<(Option<String>, String, usize)
         }
         _ => None,
     }
-}
-
-fn parse_literal_token(
-    name: &str,
-    tokens: &[Token],
-    pos: usize,
-) -> Result<(Literal, usize), TemplateError> {
-    match tokens.get(pos) {
-        Some(Token::Str(s)) => Ok((Literal::Str(s.clone()), pos + 1)),
-        Some(Token::Int(n)) => Ok((Literal::Int(*n), pos + 1)),
-        Some(Token::Float(f)) => Ok((Literal::Float(*f), pos + 1)),
-        Some(Token::Minus) => match tokens.get(pos + 1) {
-            Some(Token::Int(n)) => Ok((Literal::Int(n.saturating_neg()), pos + 2)),
-            Some(Token::Float(f)) => Ok((Literal::Float(-*f), pos + 2)),
-            _ => Err(TemplateError::syntax(format!(
-                "{name}: expected number after `-` in literal"
-            ))),
-        },
-        Some(Token::Ident(id)) if id == "true" => Ok((Literal::Bool(true), pos + 1)),
-        Some(Token::Ident(id)) if id == "false" => Ok((Literal::Bool(false), pos + 1)),
-        Some(Token::Ident(id)) if id == "none" || id == "null" => Ok((Literal::Null, pos + 1)),
-        _ => Err(TemplateError::syntax(format!(
-            "{name}: macro default values must be constant scalars"
-        ))),
-    }
-}
-
-/// Parses a literal-only list for `for` headers (`["a", "b"]` or depth-2 nested).
-fn parse_static_list(
-    name: &str,
-    tokens: &[Token],
-    pos: &mut usize,
-    depth: usize,
-) -> Result<Vec<TemplateValue>, TemplateError> {
-    if depth > 2 {
-        return Err(TemplateError::syntax(format!(
-            "{name}: static list in `for` nests too deeply"
-        )));
-    }
-    if !matches!(tokens.get(*pos), Some(Token::LBracket)) {
-        return Err(TemplateError::syntax(format!(
-            "{name}: expected `[` in static list"
-        )));
-    }
-    *pos += 1;
-    let mut items = Vec::new();
-    while !matches!(tokens.get(*pos), Some(Token::RBracket)) {
-        if items.len() >= 256 {
-            return Err(TemplateError::limit(format!(
-                "{name}: static list in `for` exceeds 256 items"
-            )));
-        }
-        if matches!(tokens.get(*pos), Some(Token::LBracket)) {
-            items.push(TemplateValue::List(parse_static_list(
-                name,
-                tokens,
-                pos,
-                depth + 1,
-            )?));
-        } else {
-            let (lit, next) = parse_literal_token(name, tokens, *pos).map_err(|_| {
-                TemplateError::syntax(format!(
-                    "{name}: `for` list literals may only contain constant scalars (pass dynamic lists via `TemplateContext`)"
-                ))
-            })?;
-            *pos = next;
-            items.push(lit.into_value());
-        }
-        if matches!(tokens.get(*pos), Some(Token::Comma)) {
-            *pos += 1;
-        } else {
-            break;
-        }
-    }
-    if !matches!(tokens.get(*pos), Some(Token::RBracket)) {
-        return Err(TemplateError::syntax(format!(
-            "{name}: unclosed `[` in static list"
-        )));
-    }
-    *pos += 1;
-    Ok(items)
 }
 
 /// Binding precedence for binary operators (higher binds tighter).
@@ -807,14 +711,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
     }
 
     fn take_node(&mut self) -> Result<(), TemplateError> {
-        if *self.nodes_used >= self.limits.max_ast_nodes {
-            return Err(self.limit(format!(
-                "template exceeds MAX_AST_NODES ({})",
-                self.limits.max_ast_nodes
-            )));
-        }
-        *self.nodes_used += 1;
-        Ok(())
+        take_node(self.name, self.nodes_used, self.limits.max_ast_nodes)
     }
 
     fn check_depth(&self, depth: usize) -> Result<(), TemplateError> {
@@ -842,6 +739,67 @@ impl<'a, 'b> ExprParser<'a, 'b> {
         } else {
             false
         }
+    }
+
+    fn eat_kw(&mut self, kw: &str) -> bool {
+        if matches!(self.peek(), Some(Token::Ident(s)) if s == kw) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_literal(&mut self, err_msg: &str) -> Result<Literal, TemplateError> {
+        let lit = match self.peek() {
+            Some(Token::Str(s)) => Literal::Str(s.clone()),
+            Some(Token::Int(n)) => Literal::Int(*n),
+            Some(Token::Float(f)) => Literal::Float(*f),
+            Some(Token::Minus) => match self.tokens.get(self.pos + 1) {
+                Some(Token::Int(n)) => {
+                    self.pos += 2;
+                    return Ok(Literal::Int(n.saturating_neg()));
+                }
+                Some(Token::Float(f)) => {
+                    self.pos += 2;
+                    return Ok(Literal::Float(-*f));
+                }
+                _ => return Err(self.syntax("expected number after `-` in literal")),
+            },
+            Some(Token::Ident(id)) if id == "true" => Literal::Bool(true),
+            Some(Token::Ident(id)) if id == "false" => Literal::Bool(false),
+            Some(Token::Ident(id)) if id == "none" || id == "null" => Literal::Null,
+            _ => return Err(self.syntax(err_msg)),
+        };
+        self.pos += 1;
+        Ok(lit)
+    }
+
+    /// Parses a literal-only list for `for` headers (`["a", "b"]` or depth-2 nested).
+    fn parse_static_list(&mut self, depth: usize) -> Result<Vec<TemplateValue>, TemplateError> {
+        if depth > 2 {
+            return Err(self.syntax("static list in `for` nests too deeply"));
+        }
+        self.expect(&Token::LBracket, "`[` in static list")?;
+        let mut items = Vec::new();
+        while !self.peek_is(&Token::RBracket) {
+            if items.len() >= 256 {
+                return Err(self.limit("static list in `for` exceeds 256 items"));
+            }
+            if self.peek_is(&Token::LBracket) {
+                items.push(TemplateValue::List(self.parse_static_list(depth + 1)?));
+            } else {
+                let lit = self.parse_literal(
+                    "`for` list literals may only contain constant scalars (pass dynamic lists via `TemplateContext`)",
+                )?;
+                items.push(lit.into_value());
+            }
+            if !self.eat(&Token::Comma) {
+                break;
+            }
+        }
+        self.expect(&Token::RBracket, "`]` in static list")?;
+        Ok(items)
     }
 
     fn expect(&mut self, expected: &Token, what: &str) -> Result<(), TemplateError> {
