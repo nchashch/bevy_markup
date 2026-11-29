@@ -30,8 +30,9 @@ use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use serde::Serialize;
 
-use crate::l10n::LocalizedText;
+use crate::l10n::{ActiveLocale, LocaleBundle, LocalizedText};
 use crate::template::{HtmlDocument, HtmlTemplate, error_chain};
+use crate::tpl::{TemplateValue, to_template_value};
 
 /// A Bevy UI subtree rendered from an HTML template.
 ///
@@ -73,15 +74,15 @@ impl From<Handle<HtmlTemplate>> for HtmlUi {
 /// rebuild, attached components kept), so there's no need to diff values
 /// before writing them.
 ///
-/// Values are MiniJinja [`Value`](minijinja::Value)s: anything
-/// `Serialize` goes in (`insert`, `with`), and `get` hands back a value
-/// with `as_str()`, `as_i64()`, `is_true()` and friends.
+/// Values are [`TemplateValue`]s: anything `Serialize` goes in (`insert`,
+/// `with`), and `get` hands back a value with `as_str()`, `as_i64()`,
+/// `is_true()` and friends.
 #[derive(Component, Default, Clone, Debug, PartialEq)]
-pub struct TemplateContext(pub std::collections::BTreeMap<String, minijinja::Value>);
+pub struct TemplateContext(pub std::collections::BTreeMap<String, TemplateValue>);
 
 /// A `Serialize` value as a template value.
-pub(crate) fn to_value<T: Serialize + ?Sized>(value: &T) -> minijinja::Value {
-    minijinja::Value::from(minijinja::value::Serde(value))
+pub(crate) fn to_value<T: Serialize + ?Sized>(value: &T) -> TemplateValue {
+    to_template_value(value)
 }
 
 impl TemplateContext {
@@ -92,16 +93,10 @@ impl TemplateContext {
     /// A context from any `Serialize` map-like value (a struct, a map, a
     /// `serde_json::Value` object); anything else gives an empty context.
     pub fn from_serialize<T: Serialize + ?Sized>(value: &T) -> Self {
-        let value = to_value(value);
-        let mut map = std::collections::BTreeMap::new();
-        if let Ok(keys) = value.try_iter() {
-            for key in keys {
-                if let (Some(name), Ok(item)) = (key.as_str(), value.get_item(&key)) {
-                    map.insert(name.to_owned(), item);
-                }
-            }
+        match to_value(value) {
+            TemplateValue::Map(map) => Self(map),
+            _ => Self::default(),
         }
-        Self(map)
     }
 
     /// Sets `key` to `value`.
@@ -116,23 +111,18 @@ impl TemplateContext {
     }
 
     /// The value of `key`.
-    pub fn get(&self, key: &str) -> Option<&minijinja::Value> {
+    pub fn get(&self, key: &str) -> Option<&TemplateValue> {
         self.0.get(key)
     }
 
     /// Removes `key`, returning its value.
-    pub fn remove(&mut self, key: &str) -> Option<minijinja::Value> {
+    pub fn remove(&mut self, key: &str) -> Option<TemplateValue> {
         self.0.remove(key)
     }
 
     /// Whether `key` is set.
     pub fn contains_key(&self, key: &str) -> bool {
         self.0.contains_key(key)
-    }
-
-    /// The context as the value templates render with.
-    pub(crate) fn as_value(&self) -> minijinja::Value {
-        minijinja::Value::from(&self.0)
     }
 }
 
@@ -316,7 +306,10 @@ impl HtmlElements<'_, '_> {
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn render_templates(
     mut events: MessageReader<AssetEvent<HtmlTemplate>>,
+    mut locale_events: MessageReader<AssetEvent<LocaleBundle>>,
     templates: Res<Assets<HtmlTemplate>>,
+    locale: Res<ActiveLocale>,
+    bundles: Res<Assets<LocaleBundle>>,
     server: Res<AssetServer>,
     mut views: Query<(Ref<HtmlUi>, Ref<TemplateContext>, &mut RenderedHtml)>,
 ) {
@@ -328,14 +321,36 @@ pub(crate) fn render_templates(
         })
         .collect();
 
-    for (html, context, mut rendered) in &mut views {
-        if !html.is_changed() && !context.is_changed() && !reloaded.contains(&html.0.id()) {
-            continue;
+    let active_bundle = locale.0.as_ref().and_then(|handle| bundles.get(handle));
+    let locale_ready = match &locale.0 {
+        Some(handle) => locale_events.read().fold(false, |ready, event| {
+            ready
+                || match event {
+                    AssetEvent::LoadedWithDependencies { id } | AssetEvent::Modified { id } => {
+                        *id == handle.id()
+                    }
+                    _ => false,
+                }
+        }),
+        None => {
+            locale_events.clear();
+            false
         }
+    };
+    let locale_changed = locale.is_changed() || locale_ready;
+
+    for (html, context, mut rendered) in &mut views {
         let Some(template) = templates.get(&html.0) else {
-            // A template whose load failed (a Tera syntax error): record
-            // it as a failed render — the error paragraph builds and the
-            // UI converges, like a failed render's — instead of staying
+            if !matches!(&*rendered, RenderedHtml::Pending)
+                && !html.is_changed()
+                && !context.is_changed()
+                && !reloaded.contains(&html.0.id())
+            {
+                continue;
+            }
+            // A template whose load failed (a syntax error): record it as a
+            // failed render — the error paragraph builds and the UI
+            // converges, like a failed render's — instead of staying
             // `Pending` forever (a blank UI that never settles).
             if !matches!(server.load_state(html.0.id()), LoadState::Failed(_)) {
                 continue;
@@ -346,10 +361,19 @@ pub(crate) fn render_templates(
             }
             continue;
         };
+        let needs_render = html.is_changed()
+            || context.is_changed()
+            || reloaded.contains(&html.0.id())
+            || (locale_changed && template.uses_fluent());
+        if !needs_render {
+            continue;
+        }
         // An identical render changes nothing: leave `RenderedHtml`
         // untouched (no change tick, so no rebuild). Apps can then write
         // their `TemplateContext` freely, e.g. every frame.
-        let source = match template.render_source(&context) {
+        let source = match template
+            .render_source_with_locale(&context, active_bundle.map(|b| b as &dyn crate::tpl::FluentLookup))
+        {
             Ok(source) => source,
             Err(err) => {
                 let message = error_chain(&err);
@@ -360,7 +384,7 @@ pub(crate) fn render_templates(
                 continue;
             }
         };
-        // A `.md` template converted at load (ADR 0020): the Tera output is
+        // A `.md` template converted at load (ADR 0020): the template output is
         // the HTML the pipeline parses, so the identical-render check still
         // rebuilds only when the rendered HTML actually changes.
         if matches!(&*rendered, RenderedHtml::Ready(document) if document.source() == source) {

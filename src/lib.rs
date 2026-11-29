@@ -264,9 +264,10 @@ pub mod svg;
 mod svg_bounds;
 pub mod template;
 pub mod tooltips;
+pub mod tpl;
 
 /// Dependencies whose types appear in this crate's API.
-pub use {fluent, minijinja, tl};
+pub use {fluent, tl};
 
 /// Everything needed to build HTML UIs: `use bevy_markup::prelude::*;`.
 pub mod prelude {
@@ -296,6 +297,7 @@ pub mod prelude {
     pub use crate::svg::SvgLoaderSettings;
     pub use crate::template::{HtmlTemplate, HtmlTemplateLimits};
     pub use crate::tooltips::{HtmlTooltip, HtmlTooltips};
+    pub use crate::tpl::TemplateValue;
     pub use crate::{BevyMarkupPlugin, HtmlUiSystems};
 }
 
@@ -345,27 +347,27 @@ impl Plugin for BevyMarkupPlugin {
             .get_added_plugins::<AssetPlugin>()
             .first()
             .is_some_and(|assets| matches!(assets.unapproved_path_mode, UnapprovedPathMode::Allow));
-        // ADR 0049: the loaders compile templates with the app's fuel
-        // budget (`HtmlTemplateLimits`, copied at init, finish, PreStartup,
-        // and each PreUpdate so Startup loads see configured limits too,
-        // bug_0259).
+        // ADR 0053: the loaders compile templates with the app's limits
+        // (`HtmlTemplateLimits`, copied at init, finish, PreStartup, and each
+        // PreUpdate so Startup loads see configured limits too, bug_0259).
         app.init_resource::<template::HtmlTemplateLimits>();
-        let initial_fuel = app.world().resource::<template::HtmlTemplateLimits>().fuel;
-        let fuel = template::TemplateFuel(std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
-            initial_fuel,
-        )));
+        let initial_limits = app
+            .world()
+            .resource::<template::HtmlTemplateLimits>()
+            .to_render_limits();
+        let shared_limits = template::SharedTemplateLimits::new(initial_limits);
         app.init_asset::<template::HtmlTemplate>()
             .register_asset_loader(template::HtmlTemplateLoader {
                 allow_unapproved,
-                fuel: fuel.clone(),
+                limits: shared_limits.clone(),
             })
             .register_asset_loader(template::MarkdownTemplateLoader {
                 allow_unapproved,
-                fuel: fuel.clone(),
+                limits: shared_limits.clone(),
             })
-            .insert_resource(fuel)
-            .add_systems(PreStartup, template::sync_template_fuel)
-            .add_systems(PreUpdate, template::sync_template_fuel)
+            .insert_resource(shared_limits)
+            .add_systems(PreStartup, template::sync_template_limits)
+            .add_systems(PreUpdate, template::sync_template_limits)
             .init_asset::<style::Stylesheet>()
             .init_asset_loader::<style::StylesheetLoader>()
             .init_asset::<nine_slice::NineSlice>()
@@ -524,7 +526,7 @@ impl Plugin for BevyMarkupPlugin {
     fn finish(&self, app: &mut App) {
         // Sync `HtmlTemplateLimits` after all app `.insert_resource(...)`
         // calls so `Startup` template loads see it (bug_0259).
-        template::sync_template_fuel_now(app.world());
+        template::sync_template_limits_now(app.world());
         // In `finish`, after every plugin's `build`: an app that adds
         // Bevy's `DirectionalNavigationPlugin` itself (anywhere in its own
         // build) is detected here, so the auto-add doesn't hit Bevy's

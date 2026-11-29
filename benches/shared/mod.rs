@@ -139,40 +139,29 @@ pub(crate) fn context(n: i64) -> TemplateContext {
     TemplateContext::new().with("n", &n)
 }
 
-/// `source` compiled as `page.html` (autoescaped, as the loader does),
-/// with `fuel` per render (`None`: unlimited, to measure fuel's cost).
-pub(crate) fn compiled(
-    source: &str,
-    fuel: Option<u64>,
-) -> bevy_markup::minijinja::Environment<'static> {
-    let mut env = bevy_markup::template::new_environment(
-        bevy_markup::template::HtmlTemplateLimits::default().fuel,
-    );
-    env.set_fuel(fuel);
-    env.add_template_owned("page.html", source.to_owned())
-        .unwrap();
-    env
+/// `source` compiled as `page.html` (autoescaped, as the loader does).
+pub(crate) fn compiled(source: &str) -> bevy_markup::tpl::TemplateSet {
+    let mut set = bevy_markup::tpl::TemplateSet::new();
+    set.add("page.html", source).unwrap();
+    set
 }
 
-/// One render of a compiled `page.html`.
+/// One render of a compiled `page.html` with `limits`.
 pub(crate) fn render(
-    env: &bevy_markup::minijinja::Environment<'static>,
+    set: &bevy_markup::tpl::TemplateSet,
     context: &TemplateContext,
+    limits: bevy_markup::tpl::RenderLimits,
 ) -> String {
-    env.get_template("page.html")
-        .unwrap()
-        .render(bevy_markup::minijinja::Value::from(&context.0))
+    set.render("page.html", &context.0, None, limits, true)
         .unwrap()
 }
 
 /// Compile and render at once (the old Tera `one_off`).
 pub(crate) fn one_off(source: &str, context: &TemplateContext) -> String {
     render(
-        &compiled(
-            source,
-            Some(bevy_markup::template::HtmlTemplateLimits::default().fuel),
-        ),
+        &compiled(source),
         context,
+        bevy_markup::tpl::RenderLimits::default(),
     )
 }
 

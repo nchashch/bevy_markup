@@ -210,7 +210,12 @@ mod tests {
         let context = app.world().get::<TemplateContext>(ui).unwrap();
         assert_eq!(
             context.get("picks").unwrap(),
-            &bevy_markup::minijinja::Value::from(vec![true, false, false, false])
+            &TemplateValue::from(vec![
+                TemplateValue::Bool(true),
+                TemplateValue::Bool(false),
+                TemplateValue::Bool(false),
+                TemplateValue::Bool(false),
+            ])
         );
 
         click(&mut app, "pick-portrait");
@@ -219,7 +224,12 @@ mod tests {
         let context = app.world().get::<TemplateContext>(ui).unwrap();
         assert_eq!(
             context.get("picks").unwrap(),
-            &bevy_markup::minijinja::Value::from(vec![false, false, false, false])
+            &TemplateValue::from(vec![
+                TemplateValue::Bool(false),
+                TemplateValue::Bool(false),
+                TemplateValue::Bool(false),
+                TemplateValue::Bool(false),
+            ])
         );
 
         click(&mut app, "pick-stats");

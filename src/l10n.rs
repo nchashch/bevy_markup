@@ -808,6 +808,82 @@ fn escape_html(text: &str) -> String {
     out
 }
 
+/// First-class Fluent lookup for template rendering (`{{ t(...) }}` and
+/// `{% t ... %}...{% endt %}`, ADR 0053): passes typed arguments directly to
+/// Fluent without a JSON round-trip, escaping string arguments while leaving
+/// translator markup unescaped.
+impl crate::tpl::FluentLookup for LocaleBundle {
+    fn format(&self, id: &str, args: &[(&str, crate::tpl::FluentArg<'_>)]) -> Option<String> {
+        let format_raw = |inert: bool| -> Option<String> {
+            let message = self.0.bundle.get_message(id)?;
+            let pattern = message.value()?;
+            let mut fluent_args = FluentArgs::new();
+            for &(key, value) in args {
+                match value {
+                    crate::tpl::FluentArg::Str(s) => {
+                        if inert {
+                            fluent_args.set(key, escape_html(&inert_markdown(s)));
+                        } else {
+                            fluent_args.set(key, escape_html(s));
+                        }
+                    }
+                    crate::tpl::FluentArg::Int(n) => fluent_args.set(key, n),
+                    crate::tpl::FluentArg::Float(n) => {
+                        if !n.is_finite() {
+                            return None;
+                        }
+                        fluent_args.set(key, n);
+                    }
+                    crate::tpl::FluentArg::Bool(b) => {
+                        fluent_args.set(key, if b { "true" } else { "false" });
+                    }
+                }
+            }
+            let mut errors = Vec::new();
+            let text = self.0.bundle.format_pattern(
+                pattern,
+                (!args.is_empty()).then_some(&fluent_args),
+                &mut errors,
+            );
+            if !errors.is_empty() {
+                return None;
+            }
+            Some(
+                text.chars()
+                    .filter(|c| !matches!(c, '\u{2068}' | '\u{2069}'))
+                    .collect(),
+            )
+        };
+
+        let Some(markdown) = self.0.markdown.as_ref() else {
+            return format_raw(false);
+        };
+        let html = match markdown.messages.get(id) {
+            Some(entry) => {
+                let text = format_raw(false)?;
+                substitute(entry, &text)
+                    .or_else(|| format_raw(true).map(|t| restore_inert(&md::to_html(&t))))?
+            }
+            None => {
+                let text = format_raw(true)?;
+                restore_inert(&md::to_html(&text))
+            }
+        };
+        // Unwrap a single wrapping `<p>…</p>` so `{% t %}` works inline inside
+        // `<p>`, `<span>`, `<button>`, etc., while multi-paragraph Markdown
+        // keeps its `<p>` tags.
+        let trimmed = html.trim();
+        if let Some(inner) = trimmed
+            .strip_prefix("<p>")
+            .and_then(|s| s.strip_suffix("</p>"))
+            && !inner.contains("</p>")
+        {
+            return Some(inner.to_owned());
+        }
+        Some(html)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

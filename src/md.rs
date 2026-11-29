@@ -208,9 +208,8 @@ fn block_tag(line: &str) -> Option<BlockTag<'_>> {
         .split(|c: char| c.is_whitespace() || c == '(')
         .next()?;
     match keyword {
-        "if" | "for" | "block" | "filter" | "raw" | "macro" | "call" | "with" | "autoescape" => {
-            Some(BlockTag::Open(BlockKey::Tera(keyword)))
-        }
+        "if" | "for" | "block" | "filter" | "raw" | "macro" | "call" | "with" | "autoescape"
+        | "t" => Some(BlockTag::Open(BlockKey::Tera(keyword))),
         "set" if !inner.contains('=') => Some(BlockTag::Open(BlockKey::Tera("set"))),
         "elif" | "else" => Some(BlockTag::Middle),
         _ => {
@@ -226,6 +225,7 @@ fn block_tag(line: &str) -> Option<BlockTag<'_>> {
                     | "call"
                     | "with"
                     | "autoescape"
+                    | "t"
             )
             .then_some(BlockTag::Close(BlockKey::Tera(closed)))
         }
@@ -1549,22 +1549,15 @@ fn bug_0263_minijinja_block_tags_dedent() {
         "{html}"
     );
 
-    let with_and_autoescape = "\
-{% with label = 'Ada' %}
-    **{{ label }}**
-{% endwith %}
-{% autoescape true %}
+    let fluent_block = "\
+{% t \"missing-key\" who=text %}
     **{{ text }}**
-{% endautoescape %}
+{% endt %}
 ";
-    let html = render(with_and_autoescape, r#"{"text":"Safe"}"#);
+    let html = render(fluent_block, r#"{"text":"Safe"}"#);
     assert!(
         !html.contains("<pre"),
-        "with/autoescape turned into code block: {html}"
-    );
-    assert!(
-        html.contains(r#"<strong class="markdown">Ada</strong>"#),
-        "{html}"
+        "fluent block turned into code block: {html}"
     );
     assert!(
         html.contains(r#"<strong class="markdown">Safe</strong>"#),
@@ -1574,19 +1567,17 @@ fn bug_0263_minijinja_block_tags_dedent() {
 
 #[cfg(test)]
 proptest::proptest! {
-    /// bug_0263: any indented MiniJinja block tag body dedents as Markdown,
+    /// bug_0263: any indented template block tag body dedents as Markdown,
     /// never as an indented `<pre><code>` block.
     #[test]
     fn bug_0263_indented_minijinja_blocks_never_become_code_blocks(
         tag in proptest::sample::select(vec![
             ("macro m()", "endmacro"),
             ("call m()", "endcall"),
-            ("with x = 1", "endwith"),
-            ("autoescape true", "endautoescape"),
+            ("t \"k\"", "endt"),
             ("if true", "endif"),
             ("for x in items", "endfor"),
             ("block b", "endblock"),
-            ("filter upper", "endfilter"),
         ]),
         indent in 4usize..=12,
         word in "[a-zA-Z]{2,8}",

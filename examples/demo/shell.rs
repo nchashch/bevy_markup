@@ -68,7 +68,7 @@ struct Item {
 /// Tera variables for the content templates.
 fn demo_context() -> TemplateContext {
     TemplateContext::new()
-        .with("player", "ada <the brave>")
+        .with("player", "Ada <the brave>")
         .with("hp", &7)
         .with("max_hp", &10)
         .with(
@@ -87,6 +87,11 @@ fn demo_context() -> TemplateContext {
                     count: 0,
                 },
             ],
+        )
+        .with("places", &["galleries", "cistern", "chasm", "stair"])
+        .with(
+            "events",
+            &["march", "rest", "found", "storm", "map", "camp"],
         )
 }
 

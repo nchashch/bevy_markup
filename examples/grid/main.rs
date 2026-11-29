@@ -126,7 +126,8 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>, mut fonts: ResM
         TemplateContext::new()
             .with("layout", "wide")
             .with("active_tab", "items")
-            .with("selected", &format!("slot-{}", ITEMS[0].0))
+            .with("selected_kind", "slot")
+            .with("selected_id", ITEMS[0].0)
             .with("items", &items)
             .with(
                 "gear",
@@ -223,27 +224,33 @@ fn toggle_layout(context: &mut TemplateContext) {
 }
 
 /// The details panel follows focus: a focused cell (`slot-<id>`,
-/// `gear-<slot>`, `quest-<id>`) becomes `selected`.
+/// `gear-<slot>`, `quest-<id>`) updates `selected_kind` and `selected_id`.
 fn show_focused_slot(
     focus: Res<InputFocus>,
     elements: Query<&HtmlElement>,
     mut contexts: Query<&mut TemplateContext>,
 ) {
-    let Some(id) = focus
+    let Some((kind, selected_id)) = focus
         .get()
         .and_then(|entity| elements.get(entity).ok())
         .and_then(|element| element.id.as_deref())
-        .filter(|id| {
+        .and_then(|id| {
             ["slot-", "gear-", "quest-"]
                 .iter()
-                .any(|p| id.starts_with(p))
+                .find_map(|prefix| {
+                    id.strip_prefix(prefix)
+                        .map(|rest| (&prefix[..prefix.len() - 1], rest))
+                })
         })
     else {
         return;
     };
     for mut context in &mut contexts {
-        if context.get("selected").and_then(|v| v.as_str()) != Some(id) {
-            context.insert("selected", id);
+        if context.get("selected_kind").and_then(|v| v.as_str()) != Some(kind)
+            || context.get("selected_id").and_then(|v| v.as_str()) != Some(selected_id)
+        {
+            context.insert("selected_kind", kind);
+            context.insert("selected_id", selected_id);
         }
     }
 }

@@ -1389,7 +1389,6 @@ dependencies = [
  "htmlize",
  "icu_casemap",
  "icu_segmenter",
- "minijinja",
  "proptest",
  "proptest-stateful",
  "pulldown-cmark",
@@ -4721,17 +4720,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 
 [[package]]
-name = "minijinja"
-version = "3.1.0"
-source = "git+https://github.com/nchashch/minijinja?branch=bevy_markup%2F3.1.0#fbbefc56a0f9cbbe96e7cf2240ff1980614623a6"
-dependencies = [
- "itoa",
- "serde",
- "v_htmlescape",
- "zmij",
-]
-
-[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7723,12 +7711,6 @@ dependencies = [
  "serde_core",
  "wasm-bindgen",
 ]
-
-[[package]]
-name = "v_htmlescape"
-version = "0.15.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e8257fbc510f0a46eb602c10215901938b5c2a7d5e70fc11483b1d3c9b5b18c"
 
 [[package]]
 name = "valuable"

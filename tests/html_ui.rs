@@ -776,7 +776,7 @@ fn tera_escaped_values_still_localize() {
             &[
                 (
                     "page.html",
-                    r#"<p data-l10n-id="sel" data-l10n-args='{{ {"n": 2, "who": who} | json }}'>FALLBACK</p><p data-l10n-id="hi" data-l10n-args='{{ {"who": who} | json }}'>FALLBACK</p>"#,
+                    r#"<p data-l10n-id="sel" data-l10n-args='{{ json(n=2, who=who) }}'>FALLBACK</p><p data-l10n-id="hi" data-l10n-args='{{ json(who=who) }}'>FALLBACK</p>"#,
                 ),
                 (
                     "locales/en-US/main.ftl.ron",
@@ -813,7 +813,7 @@ fn map_literal_args_cannot_be_injected() {
         &[
             (
                 "page.html",
-                r#"<p data-l10n-id="greet" data-l10n-args='{{ {"name": player} | json }}'>x</p>"#,
+                r#"<p data-l10n-id="greet" data-l10n-args='{{ json(name=player) }}'>x</p>"#,
             ),
             (
                 "locales/en-US/main.ftl.ron",
@@ -11746,42 +11746,32 @@ mod review_0009 {
     use super::*;
     use bevy::asset::LoadState;
 
-    /// Review 0009's template bombs (once refused at load by `tera_check`)
-    /// run out of fuel at render (ADR 0049): the UI shows the failure,
-    /// quickly, without the memory the bomb asks for. `unique` over a
-    /// large range was quadratic in Tera (UPSTREAM U46); MiniJinja's isn't,
-    /// so that one renders.
+    /// Review 0009's template bombs fail at load (syntax refused by ADR 0053)
+    /// and a huge loop hits `max_steps` at render: the UI shows the failure,
+    /// quickly, without the memory the bomb asks for.
     #[test]
-    fn hostile_templates_run_out_of_fuel() {
+    fn hostile_templates_are_refused_or_bounded() {
         let key = "k".repeat(100_000);
         let bombs = [
             "{% set ns = namespace(s='x') %}{% for i in range(50) %}{% set ns.s = ns.s ~ ns.s %}{% continue %}{% endfor %}{{ ns.s | length }}".to_owned(),
             format!("{{% set m = {{'{key}': 1}} %}}{{% for k, v in m | items %}}{{% set s = k %}}{}{{{{ s | length }}}}{{% endfor %}}", "{% set s = s ~ s %}".repeat(12)),
+            "{% for i in range(1000000) %}x{% endfor %}".to_owned(),
         ];
         for (i, source) in bombs.iter().enumerate() {
             let start = std::time::Instant::now();
             let mut ui = TestUi::new(&format!("review9-template-{i}"), &[("page.html", source)])
                 .spawn("page.html", TemplateContext::new(), Node::default());
             let dump = ui.settle().dump();
-            assert!(dump.contains("fuel"), "case {i} runs out of fuel:\n{dump}");
+            assert!(
+                dump.contains("failed to load") || dump.contains("max_steps"),
+                "case {i} must fail safely:\n{dump}"
+            );
             assert!(
                 start.elapsed().as_secs() < 30,
                 "case {i} took {:?}",
                 start.elapsed()
             );
         }
-        let mut ui = TestUi::new(
-            "review9-template-unique",
-            &[("page.html", "<p>{{ range(40000) | unique | length }}</p>")],
-        )
-        .spawn("page.html", TemplateContext::new(), Node::default());
-        ui.settle().assert_dump(
-            r#"
-html-ui
-  p
-    "40000" default 16px #ffffff
-"#,
-        );
     }
 
     #[test]
@@ -11975,11 +11965,17 @@ fn bug_0259_template_limits_apply_to_startup_loads() {
         .init_asset::<Font>()
         .init_resource::<bevy::picking::hover::HoverMap>();
         if insert_before_plugin {
-            app.insert_resource(HtmlTemplateLimits { fuel: 100 });
+            app.insert_resource(HtmlTemplateLimits {
+                max_steps: 100,
+                ..Default::default()
+            });
             app.add_plugins(BevyMarkupPlugin);
         } else {
             app.add_plugins(BevyMarkupPlugin);
-            app.insert_resource(HtmlTemplateLimits { fuel: 100 });
+            app.insert_resource(HtmlTemplateLimits {
+                max_steps: 100,
+                ..Default::default()
+            });
         }
         app.add_systems(
             Startup,
@@ -12012,8 +12008,8 @@ fn bug_0259_template_limits_apply_to_startup_loads() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(
-            matches!(settled, Some(Err(ref msg)) if msg.contains("fuel")),
-            "insert_before_plugin={insert_before_plugin}: expected out-of-fuel failure on Startup load, got {settled:?}"
+            matches!(settled, Some(Err(ref msg)) if msg.contains("max_steps")),
+            "insert_before_plugin={insert_before_plugin}: expected max_steps failure on Startup load, got {settled:?}"
         );
     }
 
@@ -12053,4 +12049,86 @@ fn bug_0261_mixed_unit_negative_calc_clamps_at_layout() {
         Val::Px(-190.0),
         "signed margin-left must remain negative"
     );
+}
+
+/// ADR 0053: first-class Fluent (`{{ t(...) }}` and `{% t ... %}...{% endt %}`)
+/// resolves during `Render` against `ActiveLocale` with typed arguments
+/// (numbers trigger plural rules, strings are HTML-escaped, translator inline
+/// markup renders as real spans), falls back when no locale or message exists,
+/// and re-renders live when `ActiveLocale` switches languages.
+#[test]
+fn first_class_fluent_renders_and_switches_locale_live() {
+    let page = r#"
+<p id="inline">{% t "hp" hp=hp who=who %}Fallback {{ who }}: {{ hp }}{% endt %}</p>
+<p id="plural">{{ t("coins", count=coins) }}</p>
+<p id="missing">{% t "no-such-key" %}Default text{% endt %}</p>
+"#;
+    let en_ftl = "\
+hp = <b>{ $who }</b> has { $hp } HP
+coins =
+    { $count ->
+        [one] 1 coin
+       *[other] { $count } coins
+    }
+";
+    let de_ftl = "\
+hp = <b>{ $who }</b> hat { $hp } LP
+coins =
+    { $count ->
+        [one] 1 Münze
+       *[other] { $count } Münzen
+    }
+";
+    let mut ui = TestUi::new(
+        "first-class-fluent",
+        &[
+            ("page.html", page),
+            (
+                "locales/en/main.ftl.ron",
+                r#"(locale: "en-US", resources: ["ui.ftl"])"#,
+            ),
+            ("locales/en/ui.ftl", en_ftl),
+            (
+                "locales/de/main.ftl.ron",
+                r#"(locale: "de", resources: ["ui.ftl"])"#,
+            ),
+            ("locales/de/ui.ftl", de_ftl),
+        ],
+    )
+    .spawn(
+        "page.html",
+        TemplateContext::new()
+            .with("who", "Ada <the brave>")
+            .with("hp", &7)
+            .with("coins", &1),
+        Node::default(),
+    );
+
+    // No ActiveLocale yet: fallback renders, string arg is HTML-escaped.
+    let dump_none = ui.settle().dump();
+    assert!(dump_none.contains("Fallback Ada <the brave>: 7"), "{dump_none}");
+    assert!(dump_none.contains("Default text"), "{dump_none}");
+
+    // Load and activate English: translator `<b>` renders as bold, string arg
+    // `<the brave>` stays literal text (not an HTML tag!), plural selects [one].
+    let en = ui.load::<LocaleBundle>("locales/en/main.ftl.ron");
+    let de = ui.load::<LocaleBundle>("locales/de/main.ftl.ron");
+    ui.world_mut().insert_resource(ActiveLocale::new(en));
+    let dump_en = ui.settle().dump();
+    assert!(dump_en.contains("Ada <the brave>"), "{dump_en}");
+    assert!(dump_en.contains("has 7 HP"), "{dump_en}");
+    assert!(dump_en.contains("1 coin"), "{dump_en}");
+    assert!(dump_en.contains("Default text"), "{dump_en}");
+
+    // Switch to German and update coins to 5: live re-render with German plural.
+    let root = ui.root();
+    ui.world_mut().insert_resource(ActiveLocale::new(de));
+    ui.world_mut()
+        .entity_mut(root)
+        .get_mut::<TemplateContext>()
+        .unwrap()
+        .insert("coins", &5);
+    let dump_de = ui.settle().dump();
+    assert!(dump_de.contains("hat 7 LP"), "{dump_de}");
+    assert!(dump_de.contains("5 Münzen"), "{dump_de}");
 }

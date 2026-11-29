@@ -553,40 +553,30 @@ fn context_vars_hash(
 /// string: this runs per tracked name, per UI, per frame (it cloned a
 /// `String` each time, review_0003 G22). Distinct `css_value` results hash
 /// apart; the hash only signals change.
-fn hash_css_value(value: &minijinja::Value, hasher: &mut impl std::hash::Hasher) {
-    use minijinja::value::ValueKind;
+fn hash_css_value(value: &crate::tpl::TemplateValue, hasher: &mut impl std::hash::Hasher) {
+    use crate::tpl::TemplateValue;
     use std::hash::Hash;
-    if let Some(text) = value.as_str() {
-        (1u8, text).hash(hasher);
-    } else if let Some(number) = value.as_i64() {
-        (2u8, number).hash(hasher);
-    } else if let (ValueKind::Number, Ok(number)) = (value.kind(), f64::try_from(value.clone())) {
-        (4u8, number.to_bits()).hash(hasher);
-    } else if value.kind() == ValueKind::Bool {
-        (5u8, value.is_true()).hash(hasher);
-    } else {
+    match value {
+        TemplateValue::Str(text) => (1u8, text.as_str()).hash(hasher),
+        TemplateValue::Int(number) => (2u8, *number).hash(hasher),
+        TemplateValue::Float(number) => (4u8, number.to_bits()).hash(hasher),
+        TemplateValue::Bool(flag) => (5u8, *flag).hash(hasher),
         // Arrays, objects, `null`: unresolvable, like a missing value.
-        0u8.hash(hasher);
+        TemplateValue::Null | TemplateValue::List(_) | TemplateValue::Map(_) => 0u8.hash(hasher),
     }
 }
 
 /// A `TemplateContext` value as a CSS `var()` replacement: strings as
 /// written, numbers and bools as their CSS spelling, anything else (arrays,
 /// objects, `null`) unresolvable.
-fn css_value(value: &minijinja::Value) -> Option<String> {
-    use minijinja::value::ValueKind;
-    if let Some(text) = value.as_str() {
-        return Some(text.to_owned());
-    }
-    if let Some(number) = value.as_i64() {
-        return Some(number.to_string());
-    }
-    match value.kind() {
-        ValueKind::Number => f64::try_from(value.clone())
-            .ok()
-            .map(|number| format!("{number}")),
-        ValueKind::Bool => Some(value.is_true().to_string()),
-        _ => None,
+fn css_value(value: &crate::tpl::TemplateValue) -> Option<String> {
+    use crate::tpl::TemplateValue;
+    match value {
+        TemplateValue::Str(text) => Some(text.clone()),
+        TemplateValue::Int(number) => Some(number.to_string()),
+        TemplateValue::Float(number) => Some(format!("{number}")),
+        TemplateValue::Bool(flag) => Some(flag.to_string()),
+        TemplateValue::Null | TemplateValue::List(_) | TemplateValue::Map(_) => None,
     }
 }
 

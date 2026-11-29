@@ -14,14 +14,16 @@
    state) places the thumb (`style` top/height in %) and hides the track
    (`.hidden`) while the target doesn't overflow; the app handles drag and
    track presses. #}
+{% macro scrollbar(target, sb, on) -%}
+<div class="scrollbar{% if not sb.show or not on %} hidden{% endif %}" is="scrollbar" data-target="{{ target }}">
+  <div class="thumb{% if sb.dragging %} dragging{% endif %}" style="top: {{ sb.top }}%; height: {{ sb.height }}%"></div>
+</div>
+{%- endmacro %}
 <section class="columns">
   <section class="column">
     <section class="panel fill">
       <div id="slot-inventory" class="viewport" is="content-slot" tabindex="0"></div>
-      {% set sb = scrollbars["slot-inventory"] %}
-      <div class="scrollbar{% if not sb.show or not scrollbars_on %} hidden{% endif %}" is="scrollbar" data-target="slot-inventory">
-        <div class="thumb{% if sb.dragging %} dragging{% endif %}" style="top: {{ sb.top }}%; height: {{ sb.height }}%"></div>
-      </div>
+      {{ scrollbar("slot-inventory", scrollbars["slot-inventory"], scrollbars_on) }}
     </section>
   </section>
   {# The middle column: its panels scroll as a whole (`.side-scroll`,
@@ -61,19 +63,13 @@
         </div>
       </section>
     </section>
-    {% set sb = scrollbars["side-column"] %}
-    <div class="scrollbar{% if not sb.show or not scrollbars_on %} hidden{% endif %}" is="scrollbar" data-target="side-column">
-      <div class="thumb{% if sb.dragging %} dragging{% endif %}" style="top: {{ sb.top }}%; height: {{ sb.height }}%"></div>
-    </div>
+    {{ scrollbar("side-column", scrollbars["side-column"], scrollbars_on) }}
   </section>
   {% for slot in outline_slots %}
   <section class="column">
     <section class="panel fill">
       <div class="viewport" id="{{ slot }}" is="content-slot" tabindex="0"></div>
-      {% set sb = scrollbars[slot] %}
-      <div class="scrollbar{% if not sb.show or not scrollbars_on %} hidden{% endif %}" is="scrollbar" data-target="{{ slot }}">
-        <div class="thumb{% if sb.dragging %} dragging{% endif %}" style="top: {{ sb.top }}%; height: {{ sb.height }}%"></div>
-      </div>
+      {{ scrollbar(slot, scrollbars[slot], scrollbars_on) }}
     </section>
   </section>
   {% endfor %}

@@ -71,7 +71,7 @@ const DEMO_THEMES: &[&str] = &[
 /// `examples/demo/shell.rs` `demo_context()`.
 fn demo_contexts() -> Vec<Value> {
     vec![json!({
-        "player": "ada <the brave>",
+        "player": "Ada <the brave>",
         "hp": 7,
         "max_hp": 10,
         "items": [
@@ -79,6 +79,8 @@ fn demo_contexts() -> Vec<Value> {
             { "name": "rope", "count": 1 },
             { "name": "key", "count": 0 },
         ],
+        "places": ["galleries", "cistern", "chasm", "stair"],
+        "events": ["march", "rest", "found", "storm", "map", "camp"],
     })]
 }
 
@@ -362,16 +364,19 @@ fn grid_contexts() -> Vec<Value> {
     // Every screen with a selection on it (the gear one empty, the quests
     // one failed: their own detail lines), in both page layouts.
     [
-        ("wide", "items", "slot-map"),
-        ("narrow", "items", "slot-herb"),
-        ("wide", "gear", "gear-back"),
-        ("narrow", "gear", "gear-main-hand"),
-        ("wide", "quests", "quest-bridge"),
-        ("narrow", "quests", "quest-rope"),
+        ("wide", "items", "slot", "map"),
+        ("narrow", "items", "slot", "herb"),
+        ("wide", "gear", "gear", "back"),
+        ("narrow", "gear", "gear", "main-hand"),
+        ("wide", "quests", "quest", "bridge"),
+        ("narrow", "quests", "quest", "rope"),
     ]
-    .map(|(layout, tab, selected)| {
-        json!({ "layout": layout, "items": items, "weight": "18.5 kg", "gold": 240,
-                    "gear": gear, "quests": quests, "active_tab": tab, "selected": selected })
+    .map(|(layout, tab, selected_kind, selected_id)| {
+        json!({
+            "layout": layout, "items": items, "weight": "18.5 kg", "gold": 240,
+            "gear": gear, "quests": quests, "active_tab": tab,
+            "selected_kind": selected_kind, "selected_id": selected_id,
+        })
     })
     .to_vec()
 }
@@ -1141,12 +1146,9 @@ fn locale_check_reports_missing_extra_and_mismatched_messages() {
 /// path (so `.html` autoescapes), together with every template it includes
 /// or extends.
 fn compile(assets: &Path, template: &str) -> Result<(), String> {
-    let mut env = bevy_markup::template::new_environment(
-        bevy_markup::template::HtmlTemplateLimits::default().fuel,
-    );
+    let mut set = bevy_markup::tpl::TemplateSet::new();
     for (name, source) in template_set(assets, template)? {
-        env.add_template_owned(name, source)
-            .map_err(|err| error_chain(&err))?;
+        set.add(name, &source).map_err(|err| error_chain(&err))?;
     }
     Ok(())
 }

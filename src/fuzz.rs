@@ -43,22 +43,24 @@ fn fake_frame() -> Image {
 /// its parse must not panic either.
 pub fn render_html(source: &str, context_json: &str) -> Result<String, String> {
     let name = "fuzz/template.html";
-    // The loader's pre-scan, so the harness compiles what an app would
-    // (bug_0182: without it, long operator chains overflowed the 2 MB
-    // replay threads of debug builds inside Tera's compiler).
-    crate::template::check_tera_operators(name, source)?;
-    // A sixteenth of the default fuel (ADR 0049): the bound is the same
-    // kind, the fuzzer's iterations stay fast.
-    let fuel = crate::template::HtmlTemplateLimits::default().fuel / 16;
-    let mut env = crate::template::new_environment(fuel);
-    env.add_template_owned(name, source.to_owned())
-        .map_err(|err| err.to_string())?;
+    // Tighter limits for fuzzing iterations (ADR 0053): same bounds, fast
+    // per-iteration budget.
+    let defaults = crate::template::HtmlTemplateLimits::default();
+    let limits = crate::tpl::RenderLimits {
+        max_steps: (defaults.max_steps / 16).max(1),
+        max_output_bytes: 1 << 20,
+        max_depth: defaults.max_depth,
+    };
+    let mut set = crate::tpl::TemplateSet::new();
+    set.add(name, source).map_err(|err| err.to_string())?;
     let value: serde_json::Value =
         serde_json::from_str(context_json).map_err(|err| err.to_string())?;
     let context = crate::html::TemplateContext::from_serialize(&value);
     let template = HtmlTemplate {
-        env,
+        set,
         name: name.to_owned(),
+        limits,
+        autoescape: true,
     };
     let document = template.render(&context).map_err(|err| err.to_string())?;
     let outline = document.outline(&LocalizedText::default());
@@ -67,13 +69,14 @@ pub fn render_html(source: &str, context_json: &str) -> Result<String, String> {
     // The `.md` path: the load-time Markdown conversion (`to_html_template`,
     // ADR 0020) runs on the same bytes, then the converted template renders.
     let md_source = crate::md::to_html_template(source);
-    crate::template::check_tera_operators(md_name, &md_source)?;
-    let mut env = crate::template::new_environment(fuel);
-    env.add_template_owned(md_name, md_source)
+    let mut set = crate::tpl::TemplateSet::new();
+    set.add(md_name, &md_source)
         .map_err(|err| err.to_string())?;
     let template = HtmlTemplate {
-        env,
+        set,
         name: md_name.to_owned(),
+        limits,
+        autoescape: true,
     };
     let document = template.render(&context).map_err(|err| err.to_string())?;
     let _ = document.outline(&LocalizedText::default());

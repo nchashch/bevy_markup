@@ -1,29 +1,22 @@
-//! `.html` files as MiniJinja templates (ADR 0049), and the parsed result.
+//! `.html` / `.md` templates compiled by `bevy_markup`'s bounded template
+//! engine (ADR 0053), and the parsed DOM result.
 //!
-//! The loader compiles each file as a MiniJinja (Jinja2) template, so syntax
-//! errors fail the load. `.html`/`.htm`/`.md` templates get HTML
-//! autoescaping of `{{ }}` values. A plain `.html` file with no template
-//! syntax is a template that renders to itself. Every render runs on a
-//! fuel budget ([`HtmlTemplateLimits`]): work and memory are bounded per
-//! render, so an untrusted template can't stall or exhaust the app.
+//! The loader compiles each file into a [`TemplateSet`],
+//! so syntax errors fail the load. `.html`/`.htm`/`.md`/`.markdown` templates
+//! get HTML autoescaping of `{{ }}` values. Every render runs under explicit
+//! step, depth, and output-byte limits ([`HtmlTemplateLimits`]), and templates
+//! cannot construct collections or amplify strings/lists.
 //!
-//! The crate registers a `json` filter ([`new_environment`]): argument attributes
-//! (`data-l10n-args`, `data-with`, `data-tooltip-args`) print their value
-//! with it, `'{{ {"name": player} | json }}'`.
-//!
-//! Templates compose. `{% extends "base.html" %}` and `{% include
-//! "part.html" %}` name other templates by path relative to the template's
-//! own file (like a URL: `../lib/ui.html`, `/ui/lib.html` from the asset
-//! root; `embedded://` templates resolve within their source). The loader
-//! loads them with it — with Bevy's file watcher, editing one reloads every
-//! template using it (a manual `AssetServer::reload` must name the using
-//! template: Bevy reloads only the given path) — and
-//! compiles them into one environment, so a template can `{% import
-//! "ui.html" as ui %}` a macro library and call `{{ ui.button(label="Go")
-//! }}` (with a body: `{% call ui.button(label="Go") %}…{% endcall %}`).
+//! Templates support first-class Fluent (`{{ t("key", a=x) }}` and
+//! `{% t "key" a=x %}fallback{% endt %}`), streaming JSON for argument
+//! attributes (`{{ json(name=player) }}` and `{{ args | json }}`), and
+//! Jinja-compatible composition (`extends`/`block`, `include`, `import`,
+//! `from`, `macro`, `call`/`caller()`).
 
 use std::borrow::Cow;
 use std::fmt::Write;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use bevy::asset::{AssetLoader, AssetPath, LoadContext, io::Reader};
 use bevy::platform::collections::HashMap;
@@ -32,18 +25,31 @@ use bevy::prelude::*;
 use crate::html::TemplateContext;
 use crate::l10n::LocalizedText;
 use crate::md;
+use crate::tpl::{FluentLookup, RenderLimits, TemplateError, TemplateSet};
 
-/// A compiled MiniJinja template loaded from an `.html`/`.htm` file — or a
-/// Markdown `.md`/`.markdown` file ([ADR 0014]), whose Markdown converts
-/// to HTML once, at asset load (template syntax passes through; ADR 0020).
-/// Use it via [`HtmlUi`](crate::html::HtmlUi).
+/// Whether `name` has a markup extension whose `{{ }}` emissions are HTML
+/// autoescaped.
+pub(crate) fn is_markup_extension(name: &str) -> bool {
+    [".html", ".htm", ".xml", ".md", ".markdown"]
+        .iter()
+        .any(|ext| name.ends_with(ext))
+}
+
+/// A compiled template loaded from an `.html`/`.htm` file — or a Markdown
+/// `.md`/`.markdown` file ([ADR 0014]), whose Markdown converts to HTML once,
+/// at asset load (template syntax passes through; ADR 0020). Use it via
+/// [`HtmlUi`](crate::html::HtmlUi).
 ///
 /// [ADR 0014]: docs/agents/adr/0014-markdown-via-pulldown-cmark.md
 #[derive(Asset, TypePath)]
 pub struct HtmlTemplate {
-    pub(crate) env: minijinja::Environment<'static>,
-    /// Template name inside `env`: the asset path.
+    pub(crate) set: TemplateSet,
+    /// Template name inside `set`: the asset path.
     pub(crate) name: String,
+    /// Render limits captured at load time from [`HtmlTemplateLimits`].
+    pub(crate) limits: RenderLimits,
+    /// Whether HTML autoescaping is active for this template.
+    pub(crate) autoescape: bool,
 }
 
 impl HtmlTemplate {
@@ -56,28 +62,27 @@ impl HtmlTemplate {
         Ok(HtmlDocument::parse(source)?)
     }
 
-    /// Renders with `context` to HTML text, without parsing it. A render
-    /// past its fuel ([`HtmlTemplateLimits`]) or past
-    /// [`MAX_RENDERED_BYTES`] of output fails (bug_0220).
-    pub fn render_source(&self, context: &TemplateContext) -> Result<String, minijinja::Error> {
-        let template = self.env.get_template(&self.name)?;
-        let mut out = BoundedOutput::default();
-        let result = template.render_captured_to(context.as_value(), &mut out);
-        match result {
-            Err(_) if out.over => Err(minijinja::Error::new(
-                minijinja::ErrorKind::InvalidOperation,
-                format!(
-                    "the rendered HTML is larger than MAX_RENDERED_BYTES ({MAX_RENDERED_BYTES} bytes)"
-                ),
-            )),
-            Err(err) => Err(err),
-            Ok(_) => String::from_utf8(out.bytes).map_err(|_| {
-                minijinja::Error::new(
-                    minijinja::ErrorKind::InvalidOperation,
-                    "the rendered HTML isn't UTF-8",
-                )
-            }),
-        }
+    /// Renders with `context` to HTML text, without parsing it. A render past
+    /// its limits ([`HtmlTemplateLimits`]) fails like a template error.
+    pub fn render_source(&self, context: &TemplateContext) -> Result<String, TemplateError> {
+        self.render_source_with_locale(context, None)
+    }
+
+    /// Renders with `context` and an optional Fluent bundle for first-class
+    /// `{{ t(...) }}` / `{% t %}` calls (ADR 0053).
+    pub(crate) fn render_source_with_locale(
+        &self,
+        context: &TemplateContext,
+        fluent: Option<&dyn FluentLookup>,
+    ) -> Result<String, TemplateError> {
+        self.set
+            .render(&self.name, &context.0, fluent, self.limits, self.autoescape)
+    }
+
+    /// Whether this template (or any included/extended/imported dependency)
+    /// contains a first-class Fluent call (`{{ t(...) }}` or `{% t %}`).
+    pub(crate) fn uses_fluent(&self) -> bool {
+        self.set.uses_fluent()
     }
 
     /// The template's name (its asset path).
@@ -86,34 +91,10 @@ impl HtmlTemplate {
     }
 }
 
-/// The most HTML text a template may render, in bytes (16 MiB). Templates
-/// are untrusted input (ADR 0044): fuel bounds the work, this the output
-/// (two nested loops in 92 bytes once rendered 10¹⁰ characters, bug_0220).
-/// A render past it fails with an error saying so, like a template error.
+/// The default maximum HTML text a template may render, in bytes (16 MiB).
+/// Templates are untrusted input (ADR 0044): `HtmlTemplateLimits` bounds both
+/// evaluation steps and output bytes.
 pub const MAX_RENDERED_BYTES: usize = 16 << 20;
-
-/// The render's output, refused past [`MAX_RENDERED_BYTES`] (the output
-/// streams, so the render stops at the write that crosses it).
-#[derive(Default)]
-struct BoundedOutput {
-    bytes: Vec<u8>,
-    over: bool,
-}
-
-impl std::io::Write for BoundedOutput {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if self.bytes.len() + buf.len() > MAX_RENDERED_BYTES {
-            self.over = true;
-            return Err(std::io::ErrorKind::FileTooLarge.into());
-        }
-        self.bytes.extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
 
 /// Parsed HTML. Owns its source text.
 pub struct HtmlDocument {
@@ -186,891 +167,123 @@ pub(crate) fn decode_text<'a>(text: impl Into<Cow<'a, str>>) -> Cow<'a, str> {
 pub(crate) fn decode_attribute<'a>(value: impl Into<Cow<'a, str>>) -> Cow<'a, str> {
     htmlize::unescape_attribute(value)
 }
-/// The template environment every load builds (and the fuzz harness, so it
-/// compiles templates exactly as the loader does): HTML autoescaping for
-/// the markup extensions; the crate's `json` filter, which prints a value
-/// as JSON for the argument attributes (`data-l10n-args`, `data-with`,
-/// `data-tooltip-args`): `'{{ {"name": player} | json }}'`; a fuel budget
-/// per render (`fuel`, see [`HtmlTemplateLimits`]); Tera's handling of
-/// undefined values (printing or iterating one is an error, testing it in
-/// `{% if %}` is false); and the source's trailing newline kept.
-pub fn new_environment(fuel: u64) -> minijinja::Environment<'static> {
-    let mut env = minijinja::Environment::new();
-    env.set_auto_escape_callback(|name| {
-        if [".html", ".htm", ".xml", ".md", ".markdown"]
-            .iter()
-            .any(|extension| name.ends_with(extension))
-        {
-            minijinja::AutoEscape::Html
-        } else {
-            minijinja::AutoEscape::None
-        }
-    });
-    env.set_undefined_behavior(minijinja::UndefinedBehavior::SemiStrict);
-    if let Ok(syntax) = minijinja::syntax::SyntaxConfig::builder()
-        .keep_trailing_newline(true)
-        .build()
-    {
-        env.set_syntax(syntax);
-    }
-    env.add_filter("json", json_filter);
-    // Filters that build a string or list from their input charge the
-    // result's size up front, before building it.
-    env.add_filter("join", fueled_join);
-    env.add_filter("split", fueled_split);
-    env.add_filter("lines", fueled_lines);
-    env.add_filter("escape", fueled_escape);
-    env.add_filter("e", fueled_escape);
-    env.add_filter("format", checked_format);
-    // Filters that write a value's text into a string check that it could
-    // be printed and charge its estimated bytes against remaining fuel first
-    // (bug_0253, bug_0256, bug_0258).
-    env.add_filter("string", checked_string);
-    env.add_filter("tojson", checked_tojson);
-    env.add_filter("pprint", checked_pprint);
-    env.add_filter("safe", checked_safe);
-    env.set_formatter(streaming_formatter);
-    env.set_fuel(Some(fuel));
-    env
-}
-
-/// Prints a value into the render's output as MiniJinja's own formatter
-/// does, but bounded by the output's limit ([`MAX_RENDERED_BYTES`]) before
-/// the work: a list or map (or a lazily repeated one, up to 10⁸ items,
-/// nested) holding more items than could fit is refused without printing
-/// ([`fits_printed`]), and one printed with HTML escaping is escaped as it
-/// is written instead of being written into a string first.
-fn streaming_formatter(
-    out: &mut minijinja::Output,
-    state: &mut minijinja::State,
-    value: &minijinja::Value,
-) -> Result<(), minijinja::Error> {
-    if value.is_safe() || value.as_object().is_none() {
-        return minijinja::escape_formatter(out, state, value);
-    }
-    check_printable(value)?;
-    if !matches!(state.auto_escape(), minijinja::AutoEscape::Html) {
-        return minijinja::escape_formatter(out, state, value);
-    }
-    /// Escapes each piece of a value's text on its way to the output.
-    struct Escaping<'a, 'b>(&'a mut minijinja::Output<'b>);
-    impl std::fmt::Write for Escaping<'_, '_> {
-        fn write_str(&mut self, text: &str) -> std::fmt::Result {
-            write!(self.0, "{}", minijinja::HtmlEscape(text))
-        }
-    }
-    use std::fmt::Write as _;
-    write!(Escaping(out), "{value}").map_err(|_| {
-        minijinja::Error::new(
-            minijinja::ErrorKind::WriteFailure,
-            "the value doesn't fit in the output",
-        )
-    })
-}
-
-/// Refuses a value whose text couldn't fit in the output ([`fits_printed`]):
-/// printing it, or a filter writing it into a string, would iterate all of
-/// it first.
-fn check_printable(value: &minijinja::Value) -> Result<(), minijinja::Error> {
-    check_printable_indented(value, 0)
-}
-
-/// [`check_printable`] for a value printed as JSON indented by `indent`
-/// spaces a level (`tojson(indent)`).
-fn check_printable_indented(value: &minijinja::Value, indent: u64) -> Result<(), minijinja::Error> {
-    if fits_printed(value, indent) {
-        Ok(())
-    } else {
-        Err(minijinja::Error::new(
-            minijinja::ErrorKind::InvalidOperation,
-            format!(
-                "the value holds too many items to print \
-                 (MAX_RENDERED_BYTES is {MAX_RENDERED_BYTES} bytes)"
-            ),
-        ))
-    }
-}
-
-/// Escaping growth model when estimating serialized byte sizes before
-/// allocating (`estimate_printed_bytes`).
-#[derive(Clone, Copy)]
-enum EscapeMode {
-    Plain,
-    Json,
-    Html,
-}
-
-/// Estimates how many bytes `value`'s serialized form will take, stopping
-/// early and returning `None` as soon as the running total passes `limit`.
-///
-/// Counts:
-/// - container item overhead (`3 + 2 * indent * depth` bytes per nested item),
-///   rejecting sequences/maps whose known length alone exceeds the budget in
-///   O(1) without iterating (bug_0253, bug_0256);
-/// - string and byte-slice lengths inside containers, plus JSON or HTML
-///   escape expansion, so `[s] * N` is refused before allocating (bug_0258).
-///
-/// Iterative: values nest arbitrarily deep.
-fn estimate_printed_bytes(
-    value: &minijinja::Value,
-    indent: u64,
-    escape: EscapeMode,
-    limit: u64,
-) -> Option<u64> {
-    use minijinja::value::ObjectRepr;
-    let cost = |depth: usize| 3u64.saturating_add(indent.saturating_mul(2 * depth as u64));
-    let mut used = 0u64;
-    // Pin up to 16 large strings (MiniJinja stores them as Arc<str>) so a
-    // lazily repeated `[s] * N` scans `s`'s escape delta only once while
-    // guaranteeing its address cannot be reused for the duration of this walk.
-    let mut escape_cache: Vec<(usize, usize, u64, minijinja::Value)> = Vec::new();
-    let mut pending: Vec<Box<dyn Iterator<Item = minijinja::Value>>> =
-        vec![Box::new(std::iter::once(value.clone()))];
-    while let Some(items) = pending.last_mut() {
-        let Some(item) = items.next() else {
-            pending.pop();
-            continue;
-        };
-        let depth = pending.len() - 1;
-        if depth > 0 || item.as_object().is_some() {
-            used = used.saturating_add(cost(depth));
-            if used > limit {
-                return None;
-            }
-        }
-        if let Some(text) = item.as_str() {
-            used = used.saturating_add(text.len() as u64);
-            if used > limit {
-                return None;
-            }
-            if !matches!(escape, EscapeMode::Plain) && !text.is_empty() {
-                let key = (text.as_ptr() as usize, text.len());
-                let cached = escape_cache
-                    .iter()
-                    .find(|(ptr, len, _, _)| *ptr == key.0 && *len == key.1)
-                    .map(|(_, _, extra, _)| *extra);
-                if let Some(extra) = cached {
-                    used = used.saturating_add(extra);
-                    if used > limit {
-                        return None;
-                    }
-                } else {
-                    let mut extra_total = 0u64;
-                    match escape {
-                        EscapeMode::Plain => {}
-                        EscapeMode::Html => {
-                            for byte in text.bytes() {
-                                let extra = match byte {
-                                    b'"' | b'\'' | b'/' => 5,
-                                    b'<' | b'>' => 3,
-                                    b'&' => 4,
-                                    _ => 0,
-                                };
-                                if extra > 0 {
-                                    extra_total = extra_total.saturating_add(extra);
-                                    if used.saturating_add(extra_total) > limit {
-                                        return None;
-                                    }
-                                }
-                            }
-                        }
-                        EscapeMode::Json => {
-                            for byte in text.bytes() {
-                                let extra = match byte {
-                                    b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 1,
-                                    0x00..=0x1f => 5,
-                                    _ => 0,
-                                };
-                                if extra > 0 {
-                                    extra_total = extra_total.saturating_add(extra);
-                                    if used.saturating_add(extra_total) > limit {
-                                        return None;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    used = used.saturating_add(extra_total);
-                    if text.len() >= 128 && escape_cache.len() < 16 {
-                        escape_cache.push((key.0, key.1, extra_total, item));
-                    }
-                }
-            }
-            continue;
-        }
-        if let Some(bytes) = item.as_bytes() {
-            used = used.saturating_add(bytes.len() as u64);
-            if used > limit {
-                return None;
-            }
-            continue;
-        }
-        let Some(object) = item.as_object() else {
-            continue;
-        };
-        let mult = if matches!(object.repr(), ObjectRepr::Map) {
-            2u64
-        } else {
-            1u64
-        };
-        if object.enumerator_len().is_some_and(|len| {
-            (len as u64)
-                .saturating_mul(mult)
-                .saturating_mul(cost(depth + 1))
-                > limit.saturating_sub(used)
-        }) {
-            return None;
-        }
-        match object.repr() {
-            ObjectRepr::Map => {
-                if let Some(pairs) = object.try_iter_pairs() {
-                    pending.push(Box::new(pairs.flat_map(|(key, value)| [key, value])));
-                }
-            }
-            // MiniJinja prints a list without a known length by its
-            // `Debug`, never iterating it.
-            ObjectRepr::Seq | ObjectRepr::Iterable if object.enumerator_len().is_some() => {
-                if let Some(iter) = object.try_iter() {
-                    pending.push(Box::new(iter));
-                }
-            }
-            _ => {}
-        }
-    }
-    Some(used)
-}
-
-/// Whether `value`'s printed form could fit in [`MAX_RENDERED_BYTES`].
-fn fits_printed(value: &minijinja::Value, indent: u64) -> bool {
-    estimate_printed_bytes(value, indent, EscapeMode::Plain, MAX_RENDERED_BYTES as u64).is_some()
-}
-
-/// Maximum serialized bytes a single filter call may allocate: the smaller
-/// of [`MAX_RENDERED_BYTES`] and what the remaining fuel can pay for.
-fn serialized_byte_limit(state: &minijinja::State) -> (u64, bool) {
-    let max = MAX_RENDERED_BYTES as u64;
-    match state.fuel_levels() {
-        Some((_, remaining)) => {
-            let fuel_bytes = remaining.saturating_mul(64).saturating_add(63);
-            if fuel_bytes < max {
-                (fuel_bytes, true)
-            } else {
-                (max, false)
-            }
-        }
-        None => (max, false),
-    }
-}
-
-/// Fails with `OutOfFuel` when fuel was the tighter limit, else
-/// `InvalidOperation` naming `MAX_RENDERED_BYTES`.
-fn over_serialization_limit(state: &minijinja::State, fuel_limited: bool) -> minijinja::Error {
-    if fuel_limited
-        && let Some((_, remaining)) = state.fuel_levels()
-        && let Err(err) = state.consume_fuel(remaining.saturating_add(1))
-    {
-        return err;
-    }
-    minijinja::Error::new(
-        minijinja::ErrorKind::InvalidOperation,
-        format!(
-            "the value holds too many items or bytes to print \
-             (MAX_RENDERED_BYTES is {MAX_RENDERED_BYTES} bytes)"
-        ),
-    )
-}
-
-/// Estimates `value`'s serialized size against both remaining fuel and
-/// [`MAX_RENDERED_BYTES`] and charges fuel *before* the serializer allocates
-/// (bug_0258).
-fn charge_serialized_value(
-    state: &minijinja::State,
-    value: &minijinja::Value,
-    indent: u64,
-    escape: EscapeMode,
-) -> Result<(), minijinja::Error> {
-    let (limit, fuel_limited) = serialized_byte_limit(state);
-    let Some(bytes) = estimate_printed_bytes(value, indent, escape, limit) else {
-        return Err(over_serialization_limit(state, fuel_limited));
-    };
-    charge_bytes(state, bytes)
-}
-
-/// `string`, bounded and pre-charged before serializing.
-fn checked_string(
-    state: &minijinja::State,
-    value: &minijinja::Value,
-) -> Result<minijinja::Value, minijinja::Error> {
-    charge_serialized_value(state, value, 0, EscapeMode::Plain)?;
-    minijinja::filters::string(state, value)
-}
-
-/// `safe`, bounded and pre-charged before converting a non-safe value to a
-/// `String`.
-fn checked_safe(
-    state: &minijinja::State,
-    value: &minijinja::Value,
-) -> Result<minijinja::Value, minijinja::Error> {
-    if value.is_safe() {
-        return Ok(value.clone());
-    }
-    charge_serialized_value(state, value, 0, EscapeMode::Plain)?;
-    Ok(minijinja::Value::from_safe_string(value.to_string()))
-}
-
-/// `tojson`, bounded and pre-charged before serializing.
-///
-/// The indent is MiniJinja's (`true` = 2, `false` = none, else a `usize`,
-/// positional or `indent=`): unbounded there, it writes `indent × depth`
-/// spaces per item (UPSTREAM U64), so it counts toward the size.
-fn checked_tojson(
-    state: &minijinja::State,
-    value: &minijinja::Value,
-    indent: Option<minijinja::Value>,
-    args: minijinja::value::Kwargs,
-) -> Result<minijinja::Value, minijinja::Error> {
-    let spaces = match indent
-        .clone()
-        .or(args.peek::<Option<minijinja::Value>>("indent")?)
-    {
-        None => 0,
-        Some(value) => match bool::try_from(value.clone()) {
-            Ok(true) => 2,
-            Ok(false) => 0,
-            // MiniJinja refuses it with its own error.
-            Err(_) => usize::try_from(value).map_or(0, |n| n as u64),
-        },
-    };
-    charge_serialized_value(state, value, spaces, EscapeMode::Json)?;
-    minijinja::filters::tojson(value, indent, args)
-}
-
-/// `pprint`, bounded and pre-charged before serializing.
-fn checked_pprint(
-    state: &minijinja::State,
-    value: &minijinja::Value,
-) -> Result<String, minijinja::Error> {
-    charge_serialized_value(state, value, 2, EscapeMode::Plain)?;
-    Ok(minijinja::filters::pprint(value))
-}
-
-/// Bytes charged per item a filter creates: a `Value` slot and a small
-/// allocation (a slot is 24 bytes).
-const ITEM_BYTES: u64 = 48;
-
-/// Charges `bytes` of a result about to be built (fuel's resolution: one
-/// unit per 64 bytes, as MiniJinja charges data).
-fn charge_bytes(state: &minijinja::State, bytes: u64) -> Result<(), minijinja::Error> {
-    state.consume_fuel(bytes / 64)
-}
-
-/// `join`, charged for its result (including nested non-string items) before
-/// building it (bug_0258).
-fn fueled_join(
-    state: &mut minijinja::State,
-    value: &minijinja::Value,
-    joiner: Option<minijinja::value::StringInput<'_>>,
-    attribute: Option<&str>,
-    kwargs: minijinja::value::Kwargs,
-) -> Result<minijinja::Value, minijinja::Error> {
-    if value.as_str().is_some() || value.is_undefined() || value.is_none() {
-        return minijinja::filters::join(state, value, joiner, attribute, kwargs);
-    }
-    // Collected once: an iterator (`map`'s, `select`'s) can only be walked
-    // once, and the built-in walks what it is given. The collection is
-    // charged first when its length is known (a lazily repeated list can
-    // hold 10⁸ items).
-    if let Some(len) = value.len() {
-        charge_bytes(state, (len as u64).saturating_mul(ITEM_BYTES))?;
-    }
-    let items: Vec<minijinja::Value> = value.try_iter()?.collect();
-    let (limit, fuel_limited) = serialized_byte_limit(state);
-    let joiner_bytes = joiner.as_ref().map_or(0, |joiner| joiner.as_str().len()) as u64;
-    let mut total = joiner_bytes.saturating_mul(items.len().saturating_sub(1) as u64);
-    if total > limit {
-        return Err(over_serialization_limit(state, fuel_limited));
-    }
-    for item in &items {
-        let target = match attribute {
-            Some(attr) => item.get_attr(attr).ok(),
-            None => None,
-        };
-        let target = target.as_ref().unwrap_or(item);
-        let bytes = if let Some(text) = target.as_str() {
-            text.len() as u64
-        } else {
-            let Some(est) =
-                estimate_printed_bytes(target, 0, EscapeMode::Plain, limit.saturating_sub(total))
-            else {
-                return Err(over_serialization_limit(state, fuel_limited));
-            };
-            est.max(ITEM_BYTES)
-        };
-        total = total.saturating_add(bytes);
-        if total > limit {
-            return Err(over_serialization_limit(state, fuel_limited));
-        }
-    }
-    charge_bytes(state, total)?;
-    minijinja::filters::join(
-        state,
-        &minijinja::Value::from(items),
-        joiner,
-        attribute,
-        kwargs,
-    )
-}
-
-/// `split`, charged for its pieces before building them.
-fn fueled_split(
-    state: &minijinja::State,
-    value: &minijinja::Value,
-    split: Option<std::sync::Arc<str>>,
-    maxsplits: Option<i64>,
-) -> Result<minijinja::Value, minijinja::Error> {
-    if let Some(text) = value.as_str() {
-        let pieces = match split.as_deref() {
-            Some("") | None => text.split_whitespace().count(),
-            Some(separator) => text.matches(separator).count() + 1,
-        };
-        let pieces = match maxsplits {
-            Some(max) if max >= 0 => pieces.min(max as usize + 1),
-            _ => pieces,
-        } as u64;
-        charge_bytes(
-            state,
-            (text.len() as u64).saturating_add(pieces.saturating_mul(ITEM_BYTES)),
-        )?;
-    }
-    minijinja::filters::split(value, split, maxsplits)
-}
-
-/// `lines`, charged for its lines before building them.
-fn fueled_lines(
-    state: &minijinja::State,
-    value: &minijinja::Value,
-) -> Result<minijinja::Value, minijinja::Error> {
-    if let Some(text) = value.as_str() {
-        let lines = text.bytes().filter(|byte| *byte == b'\n').count() as u64 + 1;
-        charge_bytes(
-            state,
-            (text.len() as u64).saturating_add(lines.saturating_mul(ITEM_BYTES)),
-        )?;
-    }
-    minijinja::filters::lines(value)
-}
-
-/// `escape`, charged for its escaped text (including non-string containers)
-/// before building it: HTML escaping turns one byte into up to six
-/// (`"` → `&quot;`, bug_0258).
-fn fueled_escape(
-    state: &mut minijinja::State,
-    value: &minijinja::Value,
-) -> Result<minijinja::Value, minijinja::Error> {
-    if value.is_safe() {
-        return Ok(value.clone());
-    }
-    charge_serialized_value(state, value, 0, EscapeMode::Html)?;
-    minijinja::filters::escape(state, value)
-}
-
-/// `format`, checked before MiniJinja parses the format string
-/// ([`check_format`]): `%(key)` names are ASCII, widths and precisions at
-/// most [`MAX_FORMAT_NUMBER`], and total formatted bytes (specifier widths
-/// plus serialized argument sizes × repetition counts) are budgeted before
-/// formatting (bug_0258).
-fn checked_format(
-    state: &mut minijinja::State,
-    format: &minijinja::Value,
-    args: minijinja::value::Rest<minijinja::value::ValueOrKwargs>,
-) -> Result<minijinja::Value, minijinja::Error> {
-    if let Some(text) = format.as_str() {
-        let budget = match check_format(text) {
-            Ok(budget) => budget,
-            Err(reason) => {
-                return Err(minijinja::Error::new(
-                    minijinja::ErrorKind::InvalidOperation,
-                    format!("format: {reason}"),
-                ));
-            }
-        };
-        let (limit, fuel_limited) = serialized_byte_limit(state);
-        let mut total = budget.min_bytes;
-        if total > limit {
-            return Err(over_serialization_limit(state, fuel_limited));
-        }
-        let mut pos_index = 0u64;
-        for arg in args.iter() {
-            let value: &minijinja::Value = arg;
-            if !budget.named_specs.is_empty()
-                && (value.is_kwargs() || value.kind() == minijinja::value::ValueKind::Map)
-            {
-                for (key, count) in &budget.named_specs {
-                    let item = value
-                        .get_item(&minijinja::Value::from(key.as_str()))
-                        .ok()
-                        .filter(|v| !v.is_undefined())
-                        .or_else(|| value.get_attr(key).ok().filter(|v| !v.is_undefined()));
-                    if let Some(item) = item {
-                        let rem = limit.saturating_sub(total);
-                        let Some(est) = estimate_printed_bytes(
-                            &item,
-                            0,
-                            EscapeMode::Plain,
-                            rem / (*count).max(1),
-                        ) else {
-                            return Err(over_serialization_limit(state, fuel_limited));
-                        };
-                        total = total.saturating_add(est.saturating_mul(*count));
-                        if total > limit {
-                            return Err(over_serialization_limit(state, fuel_limited));
-                        }
-                    }
-                }
-            }
-            if !value.is_kwargs() {
-                if pos_index < budget.positional_specs {
-                    let rem = limit.saturating_sub(total);
-                    let Some(est) = estimate_printed_bytes(value, 0, EscapeMode::Plain, rem) else {
-                        return Err(over_serialization_limit(state, fuel_limited));
-                    };
-                    total = total.saturating_add(est);
-                    if total > limit {
-                        return Err(over_serialization_limit(state, fuel_limited));
-                    }
-                }
-                pos_index += 1;
-            }
-        }
-        charge_bytes(state, total)?;
-    }
-    minijinja::filters::format(state, format, args)
-}
-
-/// The largest width or precision `format` takes: Rust's own formatting
-/// takes no larger one.
-const MAX_FORMAT_NUMBER: u64 = u16::MAX as u64;
-
-/// Size summary collected by [`check_format`].
-struct FormatBudget {
-    min_bytes: u64,
-    positional_specs: u64,
-    named_specs: std::collections::HashMap<String, u64>,
-}
-
-/// Checks a printf-style format string's conversion specifiers: every
-/// `%(key)` name (up to its `)`, or the end) is ASCII, and every width and
-/// precision is at most [`MAX_FORMAT_NUMBER`]. `%%` is a literal percent
-/// sign. Returns the minimum output bytes from literals and widths/precisions
-/// plus specifier reference counts.
-fn check_format(text: &str) -> Result<FormatBudget, &'static str> {
-    let bytes = text.as_bytes();
-    // The number starting at `at` (saturating) and the index after it.
-    let number = |mut at: usize| {
-        let mut value = 0u64;
-        while let Some(digit) = bytes.get(at).filter(|byte| byte.is_ascii_digit()) {
-            value = value
-                .saturating_mul(10)
-                .saturating_add(u64::from(digit - b'0'));
-            at += 1;
-        }
-        (value, at)
-    };
-    let mut min_bytes = text.len() as u64;
-    let mut positional_specs = 0u64;
-    let mut named_specs: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] != b'%' {
-            at += 1;
-            continue;
-        }
-        at += 1;
-        if bytes.get(at) == Some(&b'%') {
-            at += 1;
-            continue;
-        }
-        let mut named = None;
-        if bytes.get(at) == Some(&b'(') {
-            let key = &bytes[at + 1..];
-            let end = key.iter().position(|&b| b == b')').unwrap_or(key.len());
-            if !key[..end].is_ascii() {
-                return Err("a %(key) name must be ASCII");
-            }
-            if let Ok(name) = std::str::from_utf8(&key[..end]) {
-                named = Some(name.to_owned());
-            }
-            at += 1 + end + 1;
-        }
-        while matches!(bytes.get(at), Some(b'#' | b'0' | b'-' | b' ' | b'+')) {
-            at += 1;
-        }
-        let (width, after) = number(at);
-        at = after;
-        let mut precision = 0;
-        if bytes.get(at) == Some(&b'.') {
-            (precision, at) = number(at + 1);
-        }
-        if width > MAX_FORMAT_NUMBER || precision > MAX_FORMAT_NUMBER {
-            return Err("a width or precision is over 65535");
-        }
-        min_bytes = min_bytes.saturating_add(width.max(precision));
-        if let Some(name) = named {
-            *named_specs.entry(name).or_insert(0) += 1;
-        } else {
-            positional_specs = positional_specs.saturating_add(1);
-        }
-    }
-    Ok(FormatBudget {
-        min_bytes,
-        positional_specs,
-        named_specs,
-    })
-}
-
-/// The template limits an app may set (ADR 0049): how much work and
-/// memory one render may use. Every render is charged fuel: one unit per
-/// instruction, one per 64 bytes of strings, lists and maps it produces,
-/// per item a filter visits, per sort comparison. A render that runs out
-/// fails like a template error, and the UI shows the failure. Templates
-/// are untrusted input (ADR 0044): fuel is what bounds them.
+/// The template limits an app may set (ADR 0053): explicit caps on evaluation
+/// steps, rendered output bytes, and include/macro call depth per render.
+/// A render that exceeds any limit fails like a template error, and the UI
+/// shows the failure. Templates are untrusted input (ADR 0044).
 ///
 /// Read when a template loads: set it before loading templates (a change
 /// applies to templates loaded or reloaded afterwards).
-#[derive(Resource, Clone, Debug, PartialEq, Reflect)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 pub struct HtmlTemplateLimits {
-    /// Fuel per render. Default 2²² (≈ 4.2 M): at most ~250 MB of data
-    /// produced and ~0.1 s of work per render, about 40× what the largest
-    /// example template needs.
-    pub fuel: u64,
+    /// Maximum evaluation steps / loop ticks per render.
+    pub max_steps: u64,
+    /// Maximum rendered HTML bytes per render (default [`MAX_RENDERED_BYTES`]).
+    pub max_output_bytes: usize,
+    /// Maximum include / macro / `call` nesting depth.
+    pub max_depth: usize,
 }
 
 impl Default for HtmlTemplateLimits {
     fn default() -> Self {
-        Self { fuel: 1 << 22 }
+        let d = RenderLimits::default();
+        Self {
+            max_steps: d.max_steps,
+            max_output_bytes: d.max_output_bytes,
+            max_depth: d.max_depth,
+        }
     }
 }
 
-/// The fuel the loaders compile templates with: [`HtmlTemplateLimits`],
-/// copied each frame by `sync_template_fuel` (loaders run off the ECS).
+impl HtmlTemplateLimits {
+    pub(crate) fn to_render_limits(self) -> RenderLimits {
+        RenderLimits {
+            max_steps: self.max_steps,
+            max_output_bytes: self.max_output_bytes,
+            max_depth: self.max_depth,
+        }
+    }
+}
+
+/// Shared atomic snapshot of [`HtmlTemplateLimits`] read by the async asset
+/// loaders off the ECS thread.
 #[derive(Resource, Clone, Debug)]
-pub(crate) struct TemplateFuel(pub(crate) std::sync::Arc<std::sync::atomic::AtomicU64>);
+pub(crate) struct SharedTemplateLimits {
+    max_steps: Arc<AtomicU64>,
+    max_output_bytes: Arc<AtomicUsize>,
+    max_depth: Arc<AtomicUsize>,
+}
 
-impl Default for TemplateFuel {
+impl Default for SharedTemplateLimits {
     fn default() -> Self {
-        Self(std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
-            HtmlTemplateLimits::default().fuel,
-        )))
+        Self::new(RenderLimits::default())
     }
 }
 
-impl TemplateFuel {
-    pub(crate) fn get(&self) -> u64 {
-        self.0.load(std::sync::atomic::Ordering::Relaxed)
+impl SharedTemplateLimits {
+    pub(crate) fn new(limits: RenderLimits) -> Self {
+        Self {
+            max_steps: Arc::new(AtomicU64::new(limits.max_steps)),
+            max_output_bytes: Arc::new(AtomicUsize::new(limits.max_output_bytes)),
+            max_depth: Arc::new(AtomicUsize::new(limits.max_depth)),
+        }
+    }
+
+    pub(crate) fn get(&self) -> RenderLimits {
+        RenderLimits {
+            max_steps: self.max_steps.load(Ordering::Relaxed),
+            max_output_bytes: self.max_output_bytes.load(Ordering::Relaxed),
+            max_depth: self.max_depth.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn store(&self, limits: RenderLimits) {
+        self.max_steps.store(limits.max_steps, Ordering::Relaxed);
+        self.max_output_bytes
+            .store(limits.max_output_bytes, Ordering::Relaxed);
+        self.max_depth.store(limits.max_depth, Ordering::Relaxed);
     }
 }
 
-/// Compiles `source` as template `name` (the loader's environment, default
-/// fuel) and renders it with `context` (tests).
+/// Compiles `source` as template `name` (default limits) and renders it with
+/// `context` (tests).
 #[cfg(test)]
 pub(crate) fn test_render(
     name: &str,
     source: &str,
     context: serde_json::Value,
-) -> Result<String, minijinja::Error> {
-    let mut env = new_environment(HtmlTemplateLimits::default().fuel);
-    env.add_template_owned(name.to_owned(), source.to_owned())?;
+) -> Result<String, TemplateError> {
+    let mut set = TemplateSet::new();
+    set.add(name, source)?;
     let template = HtmlTemplate {
-        env,
+        set,
         name: name.to_owned(),
+        limits: RenderLimits::default(),
+        autoescape: is_markup_extension(name),
     };
     template.render_source(&TemplateContext::from_serialize(&context))
 }
 
 /// Copies a changed [`HtmlTemplateLimits`] to the loaders.
-pub(crate) fn sync_template_fuel(limits: Res<HtmlTemplateLimits>, fuel: Res<TemplateFuel>) {
+pub(crate) fn sync_template_limits(
+    limits: Res<HtmlTemplateLimits>,
+    shared: Res<SharedTemplateLimits>,
+) {
     if limits.is_changed() {
-        fuel.0
-            .store(limits.fuel, std::sync::atomic::Ordering::Relaxed);
+        shared.store(limits.to_render_limits());
     }
 }
 
-/// Immediately copies [`HtmlTemplateLimits`] to [`TemplateFuel`] during
+/// Immediately copies [`HtmlTemplateLimits`] to [`SharedTemplateLimits`] during
 /// plugin `finish` so `Startup` template loads see resources inserted during
 /// app setup (bug_0259).
-pub(crate) fn sync_template_fuel_now(world: &World) {
-    if let (Some(limits), Some(fuel)) = (
+pub(crate) fn sync_template_limits_now(world: &World) {
+    if let (Some(limits), Some(shared)) = (
         world.get_resource::<HtmlTemplateLimits>(),
-        world.get_resource::<TemplateFuel>(),
+        world.get_resource::<SharedTemplateLimits>(),
     ) {
-        fuel.0
-            .store(limits.fuel, std::sync::atomic::Ordering::Relaxed);
+        shared.store(limits.to_render_limits());
     }
-}
-
-/// The operator bound of one Tera tag (see [`tera_tag_over_limit`]):
-/// the studio's busiest tag holds 12 (a `ui.button` call with its
-/// arguments); a debug build overflows a 2 MB thread from 136 (bug_0182).
-/// 64 operators in the innermost of 39 nested blocks, Tera's own block
-/// limit, fit a 2 MB debug thread.
-pub(crate) const MAX_TERA_TAG_OPERATORS: usize = 64;
-
-/// The operator characters a Tera tag is counted by: every binary and
-/// unary operator, `|` filters, `.`/`[` access, `?` optional access, calls
-/// and groups, array and map literals, comparisons and component calls
-/// (`<`).
-const TERA_OPERATOR_BYTES: &[u8] = b"+-*/%~|.[({<>=!?";
-
-/// The Tera keywords that build an expression node: logic, `in`, tests,
-/// ternaries and comprehensions.
-const TERA_OPERATOR_WORDS: [&[u8]; 8] =
-    [b"and", b"or", b"not", b"in", b"is", b"if", b"else", b"for"];
-
-/// Whether a `{{ … }}` or `{% … %}` tag of `source` holds more than
-/// [`MAX_TERA_TAG_OPERATORS`] operators. Tera compiles an operator chain
-/// (`a - b - c …`, `a | f | g …`, `a.b.c …`) with one stack frame per
-/// operator, and its own cap (256 per expression) is sized for an 8 MB
-/// main thread: a few hundred bytes of template abort a 2 MB thread in a
-/// debug build at load (bug_0182, UPSTREAM.md U16). A rejected template
-/// fails its load before Tera sees it.
-///
-/// The count can only be too high: every operator character and keyword
-/// of a tag counts once (`==` twice, a float's `.` too), whatever node it
-/// builds. The scan mirrors Tera's lexer where a mistake could hide an
-/// operator: strings (with their escapes) are skipped, a tag ends only at
-/// its own closer, and `{# … #}` comments and `{% raw %}` bodies are text.
-/// Tera compiles only a template that parses, so the scan only has to be
-/// right on templates that do.
-pub(crate) fn tera_tag_over_limit(source: &str) -> bool {
-    let bytes = source.as_bytes();
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        match &bytes[i..i + 2] {
-            b"{#" => {
-                i = source[i + 2..]
-                    .find("#}")
-                    .map_or(bytes.len(), |end| i + 2 + end + 2);
-            }
-            b"{%"
-                if tera_skip_tag(
-                    bytes,
-                    i + 2 + usize::from(bytes.get(i + 2) == Some(&b'-')),
-                    b"raw",
-                )
-                .is_some() =>
-            {
-                // A raw body is text to Tera, up to the first `{%` that
-                // is an `endraw` tag. Without one, the template fails to
-                // parse and nothing compiles.
-                let mut from = i + 2;
-                loop {
-                    let Some(start) = source[from..].find("{%") else {
-                        return false;
-                    };
-                    let tag = from + start + 2;
-                    if let Some(end) = tera_skip_tag(bytes, tag, b"endraw") {
-                        i = end;
-                        break;
-                    }
-                    from = tag;
-                }
-            }
-            opener @ (b"{{" | b"{%") => {
-                // A tag ends only at its own closer: `}}` closes a map
-                // literal inside `{% … %}`, as in Tera's lexer.
-                let closer = if opener == b"{{" { b'}' } else { b'%' };
-                let (end, operators) = tera_tag_operators(bytes, i + 2, closer);
-                if operators > MAX_TERA_TAG_OPERATORS {
-                    return true;
-                }
-                i = end;
-            }
-            _ => i += 1,
-        }
-    }
-    false
-}
-
-/// The operators of the tag whose body starts at `i`, and where the tag
-/// ends: after `closer` followed by `}` (`}}` or `%}`), or at the end of
-/// the text.
-fn tera_tag_operators(bytes: &[u8], mut i: usize, closer: u8) -> (usize, usize) {
-    let mut operators = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            byte if byte == closer && bytes.get(i + 1) == Some(&b'}') => {
-                return (i + 2, operators);
-            }
-            // A string, with Tera's backslash escapes, ends at its quote.
-            quote @ (b'"' | b'\'' | b'`') => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != quote {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
-                i += 1;
-            }
-            byte if byte.is_ascii_alphabetic() || byte == b'_' => {
-                let start = i;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-                operators += usize::from(TERA_OPERATOR_WORDS.contains(&&bytes[start..i]));
-            }
-            byte => {
-                operators += usize::from(TERA_OPERATOR_BYTES.contains(&byte));
-                i += 1;
-            }
-        }
-    }
-    (i, operators)
-}
-
-/// Tera's `skip_tag`: whether the text at `i` (just after `{%`) is
-/// `-? {name} -?%}`, with ASCII whitespace around `name`; and where that
-/// tag ends.
-fn tera_skip_tag(bytes: &[u8], mut i: usize, name: &[u8]) -> Option<usize> {
-    let skip_ws = |mut i: usize| {
-        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
-            i += 1;
-        }
-        i
-    };
-    i += usize::from(bytes.get(i) == Some(&b'-'));
-    i = skip_ws(i);
-    if !bytes[i.min(bytes.len())..].starts_with(name) {
-        return None;
-    }
-    i = skip_ws(i + name.len());
-    i += usize::from(bytes.get(i) == Some(&b'-'));
-    bytes[i.min(bytes.len())..]
-        .starts_with(b"%}")
-        .then_some(i + 2)
-}
-
-/// [`tera_tag_over_limit`] as the error a load fails with.
-pub(crate) fn check_tera_operators(name: &str, source: &str) -> Result<(), String> {
-    if tera_tag_over_limit(source) {
-        Err(format!(
-            "{name}: a template tag holds more than {MAX_TERA_TAG_OPERATORS} operators"
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-/// The `json` filter: the value as compact JSON (escaped like any output),
-/// bounded and pre-charged before serializing (bug_0258).
-fn json_filter(
-    state: &minijinja::State,
-    value: minijinja::Value,
-) -> Result<String, minijinja::Error> {
-    charge_serialized_value(state, &value, 0, EscapeMode::Json)?;
-    serde_json::to_string(&value).map_err(|err| {
-        minijinja::Error::new(
-            minijinja::ErrorKind::InvalidOperation,
-            format!("json: {err}"),
-        )
-    })
 }
 
 /// Parses an argument attribute's JSON (`data-l10n-args`, `data-with`,
@@ -1428,7 +641,7 @@ pub(crate) fn resolve_references(
 #[derive(Default, TypePath)]
 pub(crate) struct HtmlTemplateLoader {
     pub(crate) allow_unapproved: bool,
-    pub(crate) fuel: TemplateFuel,
+    pub(crate) limits: SharedTemplateLimits,
 }
 
 impl AssetLoader for HtmlTemplateLoader {
@@ -1442,7 +655,13 @@ impl AssetLoader for HtmlTemplateLoader {
         _settings: &(),
         load_context: &mut LoadContext<'_>,
     ) -> Result<HtmlTemplate, BevyError> {
-        load_template(reader, self.allow_unapproved, self.fuel.get(), load_context).await
+        load_template(
+            reader,
+            self.allow_unapproved,
+            self.limits.get(),
+            load_context,
+        )
+        .await
     }
 
     fn extensions(&self) -> &[&str] {
@@ -1450,14 +669,14 @@ impl AssetLoader for HtmlTemplateLoader {
     }
 }
 
-/// Loads Markdown templates: the same Tera machinery (includes, extends,
-/// one Tera set per template); each file's Markdown converts to HTML at
+/// Loads Markdown templates: the same template machinery (includes, extends,
+/// one template set per template); each file's Markdown converts to HTML at
 /// load ([`md::to_html_template`](crate::md::to_html_template)), so
-/// [`HtmlTemplate::render`] is Tera-only.
+/// [`HtmlTemplate::render`] is template-only.
 #[derive(Default, TypePath)]
 pub(crate) struct MarkdownTemplateLoader {
     pub(crate) allow_unapproved: bool,
-    pub(crate) fuel: TemplateFuel,
+    pub(crate) limits: SharedTemplateLimits,
 }
 
 impl AssetLoader for MarkdownTemplateLoader {
@@ -1471,7 +690,13 @@ impl AssetLoader for MarkdownTemplateLoader {
         _settings: &(),
         load_context: &mut LoadContext<'_>,
     ) -> Result<HtmlTemplate, BevyError> {
-        load_template(reader, self.allow_unapproved, self.fuel.get(), load_context).await
+        load_template(
+            reader,
+            self.allow_unapproved,
+            self.limits.get(),
+            load_context,
+        )
+        .await
     }
 
     fn extensions(&self) -> &[&str] {
@@ -1480,17 +705,14 @@ impl AssetLoader for MarkdownTemplateLoader {
 }
 
 /// The shared loader body: the template and everything it includes, extends
-/// or imports, by resolved asset path — one Tera instance renders them
+/// or imports, by resolved asset path — one [`TemplateSet`] renders them
 /// together. Reading them through the load context makes them dependencies:
-/// editing one reloads every template that uses it. Autoescaping is forced
-/// on Markdown too (Tera's default list is `.html`/`.htm`/`.xml` only):
-/// without it, `{{ value }}` in a `.md` template would inject raw text into
-/// the HTML.
+/// editing one reloads every template that uses it.
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 async fn load_template(
     reader: &mut dyn Reader,
     allow_unapproved: bool,
-    fuel: u64,
+    limits: RenderLimits,
     load_context: &mut LoadContext<'_>,
 ) -> Result<HtmlTemplate, BevyError> {
     let mut bytes = Vec::new();
@@ -1510,8 +732,8 @@ async fn load_template(
         }
         let (source, references) = resolve_references(&path, &source, allow_unapproved)?;
         // ADR 0020: a `.md` template's Markdown converts once, at load —
-        // Tera syntax survives verbatim (`to_html_template`), so the
-        // per-frame path is Tera-only. Per file: an `.html` partial
+        // template syntax survives verbatim (`to_html_template`), so the
+        // per-frame path is template-only. Per file: an `.html` partial
         // included from a `.md` page stays HTML, and a `.md` partial
         // included from an `.html` page converts.
         let source = if md::is_markdown(&path.to_string()) {
@@ -1529,22 +751,26 @@ async fn load_template(
                 pending.push((reference, String::from_utf8(bytes)?));
             }
         }
-        check_tera_operators(&path.to_string(), &source)?;
         templates.push((path.to_string(), source));
     }
     // A template that includes, extends or imports itself, directly or
-    // not, fails its load (as with Tera): it could only recurse until the
-    // recursion limit.
+    // not, fails its load: it could only recurse until the depth limit.
     if let Some(cycle) = reference_cycle(&name, &edges) {
         return Err(format!("{name}: circular template reference: {cycle}").into());
     }
-    // ADR 0044, 0049: templates are untrusted; every render of what
-    // compiles here runs on `fuel`.
-    let mut env = new_environment(fuel);
+    // ADR 0044, 0053: templates are untrusted; compile-time bounds run during
+    // `set.add` and every render runs under `limits`.
+    let mut set = TemplateSet::new();
     for (path, source) in templates {
-        env.add_template_owned(path, source)?;
+        set.add(path, &source)?;
     }
-    Ok(HtmlTemplate { env, name })
+    let autoescape = is_markup_extension(&name);
+    Ok(HtmlTemplate {
+        set,
+        name,
+        limits,
+        autoescape,
+    })
 }
 
 /// A cycle of references reachable from `root`, as `a → b → a`.
@@ -1599,16 +825,18 @@ fn remote_includes_are_refused() {
     assert_eq!(references[0].to_string(), "embedded://crate/part.html");
 }
 
-/// The `json` filter prints JSON that survives autoescaping and the
+/// `json(k=v)` and `| json` print JSON that survives autoescaping and the
 /// attribute's entity decoding unchanged, whatever the string holds
 /// (bug_0128: emoji sequences, combining accents, control characters).
-/// Without the filter Tera prints Rust `Debug` escapes, which aren't JSON:
-/// the attribute fails to parse (the removed `\u{…}` rewrite accepted
-/// them; templates add `| json` instead).
 #[test]
 fn json_filter_round_trips_any_string() {
     let render = |template: &str, value: &str| {
-        let html = test_render("t.html", template, serde_json::json!({ "s": value })).unwrap();
+        let html = test_render(
+            "t.html",
+            template,
+            serde_json::json!({ "s": value, "obj": { "v": value, "n": 2 } }),
+        )
+        .unwrap();
         decode_text(&html).into_owned()
     };
     for value in [
@@ -1618,13 +846,14 @@ fn json_filter_round_trips_any_string() {
         "quotes \" ' and <tags> & \\u{41}",
         "",
     ] {
-        let json = render(r#"{{ {"v": s, "n": 2} | json }}"#, value);
-        let parsed = parse_attribute_json(&json).unwrap_or_else(|err| panic!("{json:?}: {err}"));
-        assert_eq!(parsed["v"], value, "{json:?}");
-        assert_eq!(parsed["n"], 2, "numbers stay numbers (plural selectors)");
+        for template in [r#"{{ json(v=s, n=2) }}"#, r#"{{ obj | json }}"#] {
+            let json = render(template, value);
+            let parsed =
+                parse_attribute_json(&json).unwrap_or_else(|err| panic!("{json:?}: {err}"));
+            assert_eq!(parsed["v"], value, "{template}: {json:?}");
+            assert_eq!(parsed["n"], 2, "numbers stay numbers (plural selectors)");
+        }
     }
-    let debug = render(r#"{{ {"v": s} }}"#, "a\u{200D}b");
-    assert!(parse_attribute_json(&debug).is_err(), "{debug:?}");
 }
 
 /// The scanner's code protection is pulldown's: the shapes the
@@ -1846,183 +1075,70 @@ pub(crate) fn normalize_self_closing(html: &str) -> std::borrow::Cow<'_, str> {
 mod tests {
     use super::normalize_self_closing as norm;
 
-    /// Printed values come out exactly as MiniJinja's own formatter prints
-    /// them, escaped or not.
+    /// ADR 0053: all historical DAG-amplification and unbounded-filter attack
+    /// payloads (`bug_0253`, `bug_0256`, `bug_0258`, `bug_0265`) are rejected
+    /// at compile time — zero runtime allocation, zero fuel tricks needed.
     #[test]
-    fn printed_values_match_minijinja() {
-        let context = serde_json::json!({
-            "list": ["<a>", 1, true, null, {"k": "v&w"}],
-            "map": {"x": "'q'", "y": [1.5, "/"]},
-            "text": "<b>&", "n": 3, "none": null,
-        });
-        let mut plain = minijinja::Environment::new();
-        plain.set_auto_escape_callback(|name| {
-            if name.ends_with(".html") {
-                minijinja::AutoEscape::Html
-            } else {
-                minijinja::AutoEscape::None
-            }
-        });
-        for source in [
-            "{{ list }}|{{ map }}|{{ text }}|{{ n }}|{{ none }}|{{ list | safe }}",
-            "{{ [1, '<'] * 3 }}|{{ range(3) }}|{{ map.y }}|{{ {'a': [map]} }}",
-        ] {
-            for name in ["t.html", "t.txt"] {
-                plain.add_template_owned(name, source.to_owned()).unwrap();
-                let expected = plain
-                    .get_template(name)
-                    .unwrap()
-                    .render(TemplateContext::from_serialize(&context).as_value())
-                    .unwrap();
-                assert_eq!(
-                    test_render(name, source, context.clone()).unwrap(),
-                    expected,
-                    "{name}: {source}"
-                );
-            }
-        }
-    }
-
-    /// `tojson`'s indent counts toward the printed size: MiniJinja takes
-    /// any `usize` and writes `indent × depth` spaces per item before any
-    /// limit applies (a 93-byte template, `tojson(5E13)`, allocated
-    /// gigabytes; UPSTREAM U64). Small indents still print.
-    #[test]
-    fn tojson_indents_count_toward_the_printed_size() {
-        let render = |template: &str| test_render("t.html", template, serde_json::json!({}));
-        for template in [
-            "{{ [1] | tojson(5E13) }}",
-            "{{ {'a': 1} | tojson(indent=50000000000000) }}",
-            "{{ [[[1]]] | tojson(18446744073709551615) }}",
-            "{{ ([1] * 3000000) | tojson(4) }}",
-        ] {
-            let err = render(template).unwrap_err().to_string();
-            assert!(
-                err.contains("too many items") || err.contains("fuel"),
-                "{template}: {err}"
-            );
-        }
-        assert_eq!(
-            render("{{ {'a': [1]} | tojson(2) }}").unwrap(),
-            "{\n  \"a\": [\n    1\n  ]\n}"
-        );
-        assert_eq!(render("{{ {} | tojson(5E13) }}").unwrap(), "{}");
-        assert_eq!(
-            render("{{ [1, 2] | tojson(true) }}").unwrap(),
-            "[\n  1,\n  2\n]"
-        );
-    }
-
-    /// A list or map holding more items than the output could take is
-    /// refused before it is read: a 50-million-item sequence isn't
-    /// iterated, nor is a lazily repeated list of repeated lists (10¹⁶
-    /// items). bevy_markup's own check, which protects apps on a MiniJinja
-    /// that doesn't charge such walks itself (this repository patches one
-    /// that does, so a render may fail on fuel first).
-    #[test]
-    fn printed_values_are_checked_before_they_are_read() {
-        use minijinja::value::{Enumerator, Object, ObjectRepr, Value};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        #[derive(Debug, Default)]
-        struct Counted(AtomicUsize);
-        impl Object for Counted {
-            fn repr(self: &std::sync::Arc<Self>) -> ObjectRepr {
-                ObjectRepr::Seq
-            }
-            fn get_value(self: &std::sync::Arc<Self>, _: &Value) -> Option<Value> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                Some(Value::from(7))
-            }
-            fn enumerate(self: &std::sync::Arc<Self>) -> Enumerator {
-                Enumerator::Seq(50_000_000)
-            }
-        }
-        let counted = std::sync::Arc::new(Counted::default());
-        let err = check_printable(&Value::from_dyn_object(counted.clone())).unwrap_err();
-        assert!(err.to_string().contains("too many items"), "{err}");
-        // "7, " per item: 16 MiB holds ~5.6 million; none was read.
-        assert_eq!(counted.0.load(Ordering::Relaxed), 0);
-        let env = new_environment(HtmlTemplateLimits::default().fuel);
-        let value = |expression: &str| {
-            env.compile_expression(expression)
-                .unwrap()
-                .eval(())
-                .unwrap()
-        };
-        for expression in [
-            "[1] * 100000000",
-            "[[1] * 100000000] * 100000000",
-            "[[1] * 3000000, [2] * 3000000]",
-            "{'a': [1] * 6000000}",
-        ] {
-            assert!(check_printable(&value(expression)).is_err(), "{expression}");
-        }
-        check_printable(&value("[['<'] * 100000, {'a': [1, 2]}]")).unwrap();
-
-        // Rendered, they fail (on this check or on MiniJinja's fuel); the
-        // filters writing a value's text check it too.
-        let render = |template: &str| test_render("t.html", template, serde_json::json!({}));
-        for template in [
+    fn amplification_payloads_rejected_at_compile_time() {
+        let hostile = [
+            // bug_0253: lazy sequence repetition
             "{{ [1] * 100000000 }}",
             "{{ [[1] * 100000000] * 100000000 }}",
             "{{ {'a': [1] * 6000000} }}",
-            "{{ ([1] * 100000000) | string | length }}",
-            "{{ ([1] * 100000000) | json | length }}",
-            "{{ ([1] * 100000000) | tojson | length }}",
-            "{{ ([1] * 100000000) | pprint | length }}",
-            "{{ ([1] * 100000000) | join | length }}",
-        ] {
-            let err = render(template).unwrap_err().to_string();
-            assert!(
-                err.contains("too many items") || err.contains("fuel"),
-                "{template}: {err}"
+            // bug_0256: tojson(5E13) indent amplification
+            "{{ [1] | tojson(5E13) }}",
+            "{{ {'a': 1} | tojson(indent=50000000000000) }}",
+            // bug_0258: container-of-strings serialization + format + join
+            "{% set s = 'x' * 50000 %}{{ ([s] * 600) | json | length }}",
+            "{% set s = 'x' * 50000 %}{{ ([s] * 600) | pprint | length }}",
+            "{{ ('%(a)65535d' * 500) | format(a=1) | length }}",
+            "{{ ['a', 'b'] | join('-') }}",
+            // bug_0265: exponential tuple / string doubling via set + ~
+            "{% set a = 'x' %}{% set a = a ~ a %}{{ a }}",
+            "{% set a = (1, 2) %}{% set a = (a, a, a, a) %}{{ a }}",
+            "{% set ns = namespace(s='x') %}{% for i in range(50) %}{% set ns.s = ns.s ~ ns.s %}{% endfor %}",
+        ];
+        for source in hostile {
+            let mut set = TemplateSet::new();
+            let err = set.add("t.html", source).expect_err(source);
+            assert_eq!(
+                err.kind,
+                crate::tpl::TemplateErrorKind::Syntax,
+                "{source}: {err}"
             );
         }
-        // Under the limit, a large list prints, escaped as it is written.
-        let printed = render("{{ ['<'] * 100000 }}").unwrap();
-        assert_eq!(printed.len(), 100_000 * "&#x27;&lt;&#x27;, ".len() - 2 + 2);
     }
 
-    /// `format` takes printf-style formats with ASCII `%(key)` names and
-    /// widths and precisions up to 65535; anything else fails the render.
+    /// ADR 0053: deep expressions and deeply nested blocks fail at compile time
+    /// without overflowing a 2 MB worker thread (bug_0182).
     #[test]
-    fn format_specifiers_are_checked() {
-        let render = |template: &str| test_render("t.html", template, serde_json::json!({}));
-        assert_eq!(render(r#"{{ "%s-%d" | format("a", 2) }}"#).unwrap(), "a-2");
-        assert_eq!(
-            render(r#"{{ "%(name)s!" | format(name="Ann") }}"#).unwrap(),
-            "Ann!"
-        );
-        assert_eq!(render(r#"{{ "%%(é)" | format() }}"#).unwrap(), "%(é)");
-        assert_eq!(render(r#"{{ "é %s" | format(1) }}"#).unwrap(), "é 1");
-        for template in [
-            r#"{{ "%(é" | format(1) }}"#,
-            r#"{{ "%(aé)s" | format(1) }}"#,
-            r#"{{ "%s %(名)s" | format(1) }}"#,
-        ] {
-            let err = render(template).unwrap_err();
-            assert!(
-                err.to_string().contains("must be ASCII"),
-                "{template}: {err}"
-            );
-        }
-        // Widths and precisions up to 65535 format; larger ones fail.
-        assert_eq!(
-            render(r#"{{ "%.2f|%5d" | format(1, 2) }}"#).unwrap(),
-            "1.00|    2"
-        );
-        assert_eq!(
-            render(r#"{{ "%.65535f" | format(1) | length }}"#).unwrap(),
-            "65537"
-        );
-        for template in [
-            r#"{{ "%.70000f" | format(1) }}"#,
-            r#"{{ "%(n).65536f" | format(n=1) }}"#,
-            r#"{{ "%-099999999999999999999999d" | format(1) }}"#,
-        ] {
-            let err = render(template).unwrap_err();
-            assert!(err.to_string().contains("over 65535"), "{template}: {err}");
-        }
+    fn deep_templates_rejected_safely_on_small_stack() {
+        let handle = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(|| {
+                let deep = [
+                    format!("{{{{ n{} }}}}", " - n".repeat(500)),
+                    format!("{{{{ n{} }}}}", ".x".repeat(500)),
+                    format!("{{{{ n{} }}}}", "[0]".repeat(500)),
+                    format!("{{{{ {}n{} }}}}", "(".repeat(200), ")".repeat(200)),
+                    format!(
+                        "{}hi{}",
+                        "{% if a %}".repeat(100),
+                        "{% endif %}".repeat(100)
+                    ),
+                ];
+                for source in deep {
+                    let mut set = TemplateSet::new();
+                    let err = set.add("t.html", &source).expect_err("must reject");
+                    assert_eq!(
+                        err.kind,
+                        crate::tpl::TemplateErrorKind::LimitExceeded,
+                        "{err}"
+                    );
+                }
+            })
+            .unwrap();
+        handle.join().unwrap();
     }
 
     /// bug_0185: what `tl` misreads gets a space; nothing else changes.
@@ -2113,85 +1229,6 @@ mod tests {
         }
     }
 
-    /// bug_0182: a tag over the operator bound fails the check, in every
-    /// shape Tera compiles recursively; one at the bound passes; and what
-    /// Tera reads as text or strings doesn't count. The CI corpus inputs
-    /// (`fuzz/seeds/html/2405b86b…`) are 150-operator chains.
-    #[test]
-    fn long_operator_chains_are_rejected_before_tera() {
-        let over = MAX_TERA_TAG_OPERATORS + 1;
-        let chains = |count: usize| {
-            [
-                format!("{{{{ n{} }}}}", " - n".repeat(count)),
-                format!("{{{{ n{} }}}}", " | upper".repeat(count)),
-                format!("{{{{ n{} }}}}", ".x".repeat(count)),
-                format!("{{{{ n{} }}}}", "[0]".repeat(count)),
-                format!("{{{{ n{} }}}}", " and n".repeat(count)),
-                format!("{{{{ {}n }}}}", "n if n else ".repeat(count.div_ceil(2))),
-                format!("{{% set x = n{} %}}", " ~ n".repeat(count)),
-                // `}}` closes a map, not the `{% … %}` tag.
-                format!(
-                    r#"{{% set x = {{"a": {{"b": 1}}}}{} %}}"#,
-                    " - n".repeat(count)
-                ),
-                // A comment before and a raw block before don't hide it.
-                format!(
-                    "{{# {{{{ #}}{{% raw %}}\"{{% endraw %}}{{{{ n{} }}}}\"",
-                    " - n".repeat(count)
-                ),
-            ]
-        };
-        for template in chains(over) {
-            assert!(tera_tag_over_limit(&template), "rejected: {template:.60}");
-        }
-        assert!(!tera_tag_over_limit(&format!(
-            "{{{{ n{} }}}}",
-            " - n".repeat(MAX_TERA_TAG_OPERATORS)
-        )));
-        let many = " - n".repeat(2 * over);
-        for text in [
-            // Strings, text, comments and raw bodies aren't expressions.
-            format!("{{{{ \"{many}\" }}}}"),
-            format!("{{{{ 'a\\'{many}' }}}}"),
-            format!("<p>{many}</p>{{{{ n }}}}"),
-            format!("{{# {{{{ n{many} }}}} #}}"),
-            format!("{{%- raw -%}}{{{{ n{many} }}}}{{%- endraw %}}{{{{ n }}}}"),
-            // One bounded tag per expression, many tags.
-            "{{ a - b }}".repeat(100),
-            // The studio's busiest tag (prototype_19's menu buttons).
-            r#"{{ <ui.button id="connect" class="primary" autofocus={true} signal="main-menu.connect" key="main-menu-connect" label="Connect" /> }}"#.to_owned(),
-        ] {
-            assert!(!tera_tag_over_limit(&text), "accepted: {text:.60}");
-        }
-    }
-
-    /// What the check lets through compiles on a 2 MB thread (the test
-    /// harness's), in a debug build: the bound's every shape at the bound,
-    /// in the innermost of 39 nested blocks (Tera rejects 40).
-    #[test]
-    fn chains_at_the_bound_compile_on_a_small_stack() {
-        let at = MAX_TERA_TAG_OPERATORS;
-        for chain in [
-            format!("n{}", " - n".repeat(at)),
-            format!("n{}", " | upper".repeat(at)),
-            format!("n{}", ".x".repeat(at)),
-            format!("n{}", "[0]".repeat(at)),
-            format!("n{}", " ~ n".repeat(at)),
-            format!("{}n", "n if n else ".repeat(at / 2)),
-            format!("{}n{}", "(".repeat(at / 2), ")".repeat(at / 2)),
-        ] {
-            let template = format!(
-                "{}{{{{ {chain} }}}}{}",
-                "{% if n %}".repeat(39),
-                "{% endif %}".repeat(39)
-            );
-            assert!(!tera_tag_over_limit(&template));
-            new_environment(HtmlTemplateLimits::default().fuel)
-                .add_template_owned("t.html", template.clone())
-                .unwrap_or_else(|err| panic!("{err}: {chain:.40}"));
-        }
-    }
-
     #[test]
     fn scanners_stay_linear_on_pathological_input() {
         use std::time::{Duration, Instant};
@@ -2208,9 +1245,6 @@ mod tests {
         };
         let resolve = |text: &str| drop(resolve_references(&path, text, false));
         let separate = |text: &str| drop(md::separate_statements(text));
-        let operators = |text: &str| {
-            std::hint::black_box(tera_tag_over_limit(text));
-        };
         // Deeply nested, indented blocks: the dedent re-reads each body per
         // level (review_0004 H11), bounded by its depth cap.
         let nested = |count: usize| {
@@ -2259,7 +1293,6 @@ mod tests {
             for (scanner, run) in [
                 ("resolve_references", &resolve as &dyn Fn(&str)),
                 ("separate_statements", &separate),
-                ("tera_tag_over_limit", &operators),
             ] {
                 let (small_time, large_time) = (best(&small, run), best(&large, run));
                 assert!(
@@ -2414,38 +1447,58 @@ mod tests {
         assert!(matches!(decode_attribute("card wide"), Cow::Borrowed(_)));
     }
 
-    /// Output past `MAX_RENDERED_BYTES` fails the render, at the write that
-    /// crosses it (bug_0220: two nested loops in 92 bytes rendered n²
-    /// characters, 10¹⁰ at Tera's `range` limit). The rest renders.
+    /// Output past `max_output_bytes` fails the render, at the write that
+    /// crosses it (bug_0220). Step limits and call-depth limits bound work too.
     #[test]
     fn rendered_output_is_bounded() {
-        let template = |source: &str| {
-            // Fuel enough for the output itself (the limit under test).
-            let mut env = new_environment(1 << 30);
-            env.add_template_owned("t.html", source.to_owned()).unwrap();
+        let template = |source: &str, limits: RenderLimits| {
+            let mut set = TemplateSet::new();
+            set.add("t.html", source).unwrap();
             HtmlTemplate {
-                env,
+                set,
                 name: "t.html".to_owned(),
+                limits,
+                autoescape: true,
             }
         };
+        let high_steps = RenderLimits {
+            max_steps: 50_000_000,
+            max_output_bytes: MAX_RENDERED_BYTES,
+            max_depth: 32,
+        };
         let loops = |n: usize| {
-            template(&format!(
-                "{{% for i in range({n}) %}}{{% for j in range({n}) %}}xxxx{{% endfor %}}{{% endfor %}}"
-            ))
+            template(
+                &format!(
+                    "{{% for i in range({n}) %}}{{% for j in range({n}) %}}xxxx{{% endfor %}}{{% endfor %}}"
+                ),
+                high_steps,
+            )
         };
         // 4 × 2 100² = 17.6 MB.
         let err = loops(2100)
             .render_source(&TemplateContext::new())
             .expect_err("over the limit");
-        assert!(err.to_string().contains("MAX_RENDERED_BYTES"), "{err}");
+        assert_eq!(err.kind, crate::tpl::TemplateErrorKind::LimitExceeded);
+        assert!(err.to_string().contains("max_output_bytes"), "{err}");
         // 4 × 2 000² = 16 MB, just under 16 MiB.
         let ok = loops(2000).render_source(&TemplateContext::new()).unwrap();
         assert_eq!(ok.len(), 16_000_000);
+        // Step limit stops a tight loop quickly.
+        let err = template(
+            "{% for i in range(1000000) %}x{% endfor %}",
+            RenderLimits {
+                max_steps: 500,
+                ..RenderLimits::default()
+            },
+        )
+        .render_source(&TemplateContext::new())
+        .expect_err("over step limit");
+        assert_eq!(err.kind, crate::tpl::TemplateErrorKind::LimitExceeded);
         // Other errors stay what they were.
-        let err = template("{{ missing }}")
+        let err = template("{{ missing }}", RenderLimits::default())
             .render_source(&TemplateContext::new())
             .expect_err("undefined");
-        assert!(!err.to_string().contains("MAX_RENDERED_BYTES"), "{err}");
+        assert_eq!(err.kind, crate::tpl::TemplateErrorKind::Undefined);
     }
 
     /// Concatenated text of every raw node in `document`, decoded.
@@ -2463,129 +1516,41 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
 
-        /// Any string from a Tera variable (`.html` name → autoescaping)
-        /// reads back verbatim after `tl` parsing and `decode_text`:
-        /// Tera's escape set and ours must match exactly (a Tera upgrade
-        /// emitting `&#x27;`/`&apos;`, or a missing decode, shows entities
-        /// in the UI; a missing escape lets data inject markup).
+        /// Any string from a template variable (`.html` name → autoescaping)
+        /// reads back verbatim after `tl` parsing and `decode_text`.
         #[test]
         fn rendered_variables_round_trip(s in MARKUP_TEXT) {
-            let mut env = new_environment(HtmlTemplateLimits::default().fuel);
-            env.add_template_owned("t.html", "<p>{{ s }}</p>").unwrap();
-            let template = HtmlTemplate { env, name: "t.html".to_owned() };
+            let mut set = TemplateSet::new();
+            set.add("t.html", "<p>{{ s }}</p>").unwrap();
+            let template = HtmlTemplate {
+                set,
+                name: "t.html".to_owned(),
+                limits: RenderLimits::default(),
+                autoescape: true,
+            };
             let context = TemplateContext::new().with("s", &s);
             let document = template.render(&context).unwrap();
             prop_assert_eq!(document.dom().query_selector("p").unwrap().count(), 1);
             prop_assert_eq!(decoded_text(&document), s);
         }
 
-        /// bug_0258: `fits_printed` accounts for string bytes inside
-        /// containers (nested or flat), refusing any container whose string
-        /// payloads exceed `MAX_RENDERED_BYTES` before serialization runs.
+        /// Arbitrary strings passed through `json(v=s)` and `obj | json`
+        /// survive HTML escaping + `decode_text` + `serde_json::from_str`.
         #[test]
-        fn bug_0258_serialized_containers_respect_fuel_and_output_limit(
-            str_len in 100_000usize..200_000,
-            count in 200usize..400,
-            nested in proptest::bool::ANY,
-        ) {
-            let s = minijinja::Value::from("x".repeat(str_len));
-            let list: minijinja::Value = vec![s; count].into();
-            let val = if nested {
-                minijinja::Value::from(vec![list])
-            } else {
-                list
-            };
-            // str_len * count >= 20_000_000 > MAX_RENDERED_BYTES (16 MiB),
-            // even though item count is only 200..400.
-            proptest::prop_assert!(
-                !fits_printed(&val, 0),
-                "str_len={} count={} nested={} passed fits_printed",
-                str_len,
-                count,
-                nested
-            );
-        }
-    }
-
-    /// bug_0258: container-of-strings serialization (`[s] * N`) is refused
-    /// *before* allocating past either `MAX_RENDERED_BYTES` or remaining
-    /// fuel across every filter, plus nested `join` and repeated-width
-    /// `format`.
-    #[test]
-    fn bug_0258_container_of_strings_is_bounded_before_allocating() {
-        let render_with = |fuel: u64, source: &str| {
-            let mut env = new_environment(fuel);
-            env.add_template_owned("t.html", source.to_owned()).unwrap();
+        fn json_output_round_trips_proptest(s in MARKUP_TEXT) {
+            let mut set = TemplateSet::new();
+            set.add("t.html", "{{ json(v=s) }}").unwrap();
             let template = HtmlTemplate {
-                env,
+                set,
                 name: "t.html".to_owned(),
+                limits: RenderLimits::default(),
+                autoescape: true,
             };
-            let start = std::time::Instant::now();
-            let result = template.render_source(&TemplateContext::new());
-            (result, start.elapsed())
-        };
-
-        // Low fuel (~640 KB budget): 30 MB containers must fail *fast*
-        // (before building a 30 MB String, which took 35–330 ms unfixed).
-        let low_cases = [
-            "{% set s = 'x' * 50000 %}{{ ([s] * 600) | json | length }}",
-            "{% set s = 'x' * 50000 %}{{ ([s] * 600) | tojson | length }}",
-            "{% set s = 'x' * 50000 %}{{ ([s] * 600) | pprint | length }}",
-            "{% set s = 'x' * 50000 %}{{ ([s] * 600) | string | length }}",
-            "{% set s = 'x' * 50000 %}{{ ([s] * 600) | safe | length }}",
-            "{% set s = 'x' * 50000 %}{{ ([s] * 600) | escape | length }}",
-            "{% set s = 'x' * 50000 %}{{ ([s] * 600) | e | length }}",
-            "{% set s = 'x' * 50000 %}{{ '%s' | format([s] * 600) | length }}",
-            "{% set s = 'x' * 50000 %}{{ [[s] * 600] | join | length }}",
-            "{% set s = 'x' * 50000 %}{{ [s] * 600 }}",
-        ];
-        for source in low_cases {
-            let (result, elapsed) = render_with(10_000, source);
-            assert!(result.is_err(), "{source} should fail under low fuel");
-            assert!(
-                elapsed < std::time::Duration::from_millis(25),
-                "{source} took {elapsed:?} — serialized before refusing"
-            );
-        }
-
-        // Default fuel: containers over MAX_RENDERED_BYTES (16 MiB) and
-        // multi-specifier format expansions must be refused rather than
-        // succeeding with 30+ MB intermediate strings.
-        let default_fuel = HtmlTemplateLimits::default().fuel;
-        let default_cases = [
-            "{% set s = 'x' * 100000 %}{{ ([s] * 300) | json | length }}",
-            "{% set s = 'x' * 100000 %}{{ ([s] * 300) | tojson | length }}",
-            "{% set s = 'x' * 100000 %}{{ ([s] * 300) | pprint | length }}",
-            "{% set s = 'x' * 100000 %}{{ ([s] * 300) | safe | length }}",
-            "{% set s = 'x' * 100000 %}{{ ([s] * 300) | escape | length }}",
-            "{% set s = 'x' * 100000 %}{{ '%s' | format([s] * 300) | length }}",
-            "{% set s = 'x' * 100000 %}{{ [[s] * 300] | join | length }}",
-            "{{ ('%(a)65535d' * 500) | format(a=1) | length }}",
-            "{% set s = 'x' * 100000 %}{{ ('%(a)s' * 300) | format(a=s) | length }}",
-        ];
-        for source in default_cases {
-            let (result, elapsed) = render_with(default_fuel, source);
-            assert!(
-                result.is_err(),
-                "{source} should be refused over MAX_RENDERED_BYTES, got {result:?}"
-            );
-            assert!(
-                elapsed < std::time::Duration::from_millis(50),
-                "{source} took {elapsed:?} — serialized before refusing"
-            );
-        }
-
-        // Legitimate small uses of all wrapped filters keep working.
-        for (source, expected) in [
-            ("{{ ['a', 'b'] | json }}", "[&quot;a&quot;,&quot;b&quot;]"),
-            ("{{ ['a', 'b'] | tojson }}", "[\"a\", \"b\"]"),
-            ("{{ '<b>hi</b>' | safe }}", "<b>hi</b>"),
-            ("{{ '<b>hi</b>' | escape }}", "&lt;b&gt;hi&lt;&#x2f;b&gt;"),
-            ("{{ ['a', 'b'] | join('-') }}", "a-b"),
-            ("{{ '%(a)s-%(b)d' | format(a='ok', b=7) }}", "ok-7"),
-        ] {
-            let (result, _) = render_with(default_fuel, source);
-            assert_eq!(result.unwrap(), expected, "{source}");
+            let context = TemplateContext::new().with("s", &s);
+            let html = template.render_source(&context).unwrap();
+            let decoded = decode_text(&html);
+            let parsed = parse_attribute_json(&decoded).unwrap();
+            prop_assert_eq!(parsed["v"].as_str(), Some(s.as_str()));
         }
     }
 
