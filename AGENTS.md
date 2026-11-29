@@ -116,7 +116,8 @@ src/
                    called directly per input (html, css, ftl, svg targets)
   ftl_check.rs     (ADR 0045) the load-time FTL safety check: a port of fluent-syntax 0.11.1's (unchanged in 0.12.0)
                    `parse_runtime` counting nesting (`MAX_FTL_NESTING` 64, UPSTREAM U2),
-                   call width (`MAX_FTL_ARGUMENTS` 64, UPSTREAM U47), and
+                   call width (`MAX_FTL_ARGUMENTS` 64, UPSTREAM U47), number literals'
+                   fraction digits (`MAX_FTL_FRACTION_DIGITS` 19, `Stop::LongFraction`), and
                    refusing, in its string-literal path, an escape cut off by a non-ASCII byte
                    (`Stop::BadEscape`, UPSTREAM U1; text isn't scanned, bug_0236);
                    `ftl_check/tests.rs` (the port vs fluent-syntax's entries, the escape

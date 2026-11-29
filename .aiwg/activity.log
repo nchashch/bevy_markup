@@ -71,3 +71,4 @@
 ## [2026-11-28 08:11] update | Independently verified review_0010 (all nine findings corroborated; N01 and N02 wider than reported) and appended the verification addendum
 ## [2026-11-28 13:28] update | Filed bug_0265 (open) and UPSTREAM U66: string-input filters and min/max/sort walk shared nested tuples without fuel; found by cargo-fuzz html in Nightly 46129290740
 ## [2026-11-28 13:38] update | cargo update in all five workspaces: every lock on MiniJinja fork fbbefc56 (fuzz workspaces were on db625d2e)
+## [2026-11-29 00:24] update | FTL check: refuse number literals with more than MAX_FTL_FRACTION_DIGITS (19) fraction digits at load (Stop::LongFraction); test long_fractions_are_refused; CHANGELOG Security + AGENTS.md

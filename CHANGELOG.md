@@ -140,6 +140,11 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
   depend on `lightningcss` directly if your app used it.
 
 ### Security
+- **Breaking:** an FTL resource with a number literal of more than 19
+  digits after its `.` now fails to load (`MAX_FTL_FRACTION_DIGITS`), like
+  the existing nesting and argument limits; an `f64` holds about 17
+  significant digits, so longer fractions carry nothing a translation can
+  show.
 - The `format` filter only accepts ASCII `%(key)` names and widths and
   precisions up to 65535; a format string with anything else fails the
   render (MiniJinja panics on them, UPSTREAM U59/U60).

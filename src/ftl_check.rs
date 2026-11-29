@@ -35,12 +35,18 @@ pub const MAX_FTL_NESTING: usize = 64;
 /// compare each named argument to all preceding names (bug_0243).
 pub const MAX_FTL_ARGUMENTS: usize = 64;
 
+/// The most digits after a number literal's `.`: an `f64` holds about 17
+/// significant digits, so longer fractions carry nothing a translation
+/// can show or select on.
+pub const MAX_FTL_FRACTION_DIGITS: usize = 19;
+
 /// Why a resource was refused (with its 1-based line).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum FtlCheckError {
     TooDeep(usize),
     BadEscape(usize),
     TooManyArguments(usize),
+    LongFraction(usize),
 }
 
 impl fmt::Display for FtlCheckError {
@@ -58,6 +64,11 @@ impl fmt::Display for FtlCheckError {
             Self::TooManyArguments(line) => write!(
                 f,
                 "line {line}: a call has more than MAX_FTL_ARGUMENTS ({MAX_FTL_ARGUMENTS}) arguments"
+            ),
+            Self::LongFraction(line) => write!(
+                f,
+                "line {line}: a number literal has more than MAX_FTL_FRACTION_DIGITS \
+                 ({MAX_FTL_FRACTION_DIGITS}) digits after its `.`"
             ),
         }
     }
@@ -81,6 +92,7 @@ pub(crate) fn check(source: &str) -> Result<(), FtlCheckError> {
         Err(Stop::TooManyArguments(at)) => {
             Err(FtlCheckError::TooManyArguments(line_of(source, at)))
         }
+        Err(Stop::LongFraction(at)) => Err(FtlCheckError::LongFraction(line_of(source, at))),
         Err(Stop::Error) => unreachable!("syntax errors become Junk"),
     }
 }
@@ -94,6 +106,7 @@ pub(crate) enum Stop {
     TooDeep(usize),
     BadEscape(usize),
     TooManyArguments(usize),
+    LongFraction(usize),
 }
 
 type Step<T> = std::result::Result<T, Stop>;
@@ -174,7 +187,8 @@ impl<'a> Parser<'a> {
     // ---- runtime.rs, core.rs -------------------------------------------
 
     /// `parse_runtime`; `Err` = a refusal ([`Stop::TooDeep`],
-    /// [`Stop::BadEscape`], [`Stop::TooManyArguments`]) and its offset.
+    /// [`Stop::BadEscape`], [`Stop::TooManyArguments`],
+    /// [`Stop::LongFraction`]) and its offset.
     pub(crate) fn parse(&mut self) -> Step<()> {
         self.skip_blank_block();
         while self.ptr < self.length {
@@ -711,7 +725,11 @@ impl<'a> Parser<'a> {
         self.take_byte_if(b'-');
         self.skip_digits()?;
         if self.take_byte_if(b'.') {
+            let start = self.ptr;
             self.skip_digits()?;
+            if self.ptr - start > MAX_FTL_FRACTION_DIGITS {
+                return Err(Stop::LongFraction(start));
+            }
         }
         Ok(())
     }

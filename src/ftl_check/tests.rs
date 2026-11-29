@@ -260,3 +260,42 @@ fn review_0009_call_arguments_are_bounded() {
         .is_err_and(|e| e == FtlCheckError::TooManyArguments(2))
     );
 }
+
+/// A number literal's fraction digits are bounded where they're parsed:
+/// at the limit, the literal selects and formats in every position
+/// (selector, term argument, variant key, placeable); one digit more is
+/// refused before fluent-syntax parses it.
+#[test]
+fn long_fractions_are_refused() {
+    let shapes = |n: &str| {
+        [
+            format!("m = {{ {n} ->\n    [one] a\n   *[other] b\n }}\n"),
+            format!("-t = {{ $n ->\n    [one] a\n   *[other] b\n }}\nm = {{ -t(n: {n}) }}\n"),
+            format!("m = {{ {n} ->\n    [1] a\n   *[other] b\n }}\n"),
+            format!("m = {{ 1 ->\n    [{n}] a\n   *[other] b\n }}\n"),
+            format!("m = {{ {n} }}\n"),
+        ]
+    };
+    let fraction = |digits: usize| format!("1{}.{}", "9".repeat(400), "0".repeat(digits));
+    for source in shapes(&fraction(MAX_FTL_FRACTION_DIGITS)) {
+        assert_eq!(check(&source), Ok(()), "{source}");
+        assert_eq!(port_entries(&source), real_entries(&source), "{source}");
+        let resource = fluent::FluentResource::try_new(source.clone()).expect("valid FTL");
+        let mut bundle = fluent::FluentBundle::new(vec!["en".parse().expect("locale")]);
+        bundle.add_resource(resource).expect("one resource");
+        let pattern = bundle.get_message("m").and_then(|m| m.value()).expect("m");
+        let mut errors = Vec::new();
+        let _ = bundle.format_pattern(pattern, None, &mut errors);
+    }
+    for source in shapes(&fraction(MAX_FTL_FRACTION_DIGITS + 1)) {
+        let line = source[..source.find('.').expect("a fraction")]
+            .matches('\n')
+            .count()
+            + 1;
+        assert_eq!(
+            check(&source),
+            Err(FtlCheckError::LongFraction(line)),
+            "{source}"
+        );
+    }
+}
