@@ -12,7 +12,6 @@
       .bg { fill: #12161f; stroke: #252e3f; stroke-width: 1.5; }
       .card { fill: #1a2130; stroke: #313e56; stroke-width: 1.5; }
       .card-src { fill: #181f2e; stroke: #475569; stroke-width: 1.5; }
-      .card-md { fill: #1a1f2b; stroke: #9a7b3e; stroke-width: 1.5; }
       .card-in { fill: #172030; stroke: #2f4b70; stroke-width: 1.5; }
       .card-out { fill: #152824; stroke: #2c7a67; stroke-width: 1.75; }
       .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 15px; font-weight: 600; fill: #f1f5f9; }
@@ -42,7 +41,7 @@
   <text class="src-title" x="102" y="72" text-anchor="middle">HTML templates</text>
   <text class="sub-sm" x="102" y="92" text-anchor="middle">.html, .htm</text>
 
-  <rect class="card-md" x="188" y="44" width="220" height="68" rx="10"/>
+  <rect class="card-src" x="188" y="44" width="220" height="68" rx="10"/>
   <text class="src-title" x="298" y="68" text-anchor="middle">Markdown templates</text>
   <text class="sub-sm" x="298" y="86" text-anchor="middle">.md, .markdown</text>
   <text class="sub-sm" x="298" y="102" text-anchor="middle">compiled to HTML once at load</text>
