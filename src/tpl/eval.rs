@@ -1,12 +1,12 @@
 //! Streaming, zero-amplification template evaluator (ADR 0053).
 //!
-//! Writes directly into a byte-capped buffer under unified step, depth, and
+//! Writes directly into a byte-capped buffer under explicit step, depth, and
 //! output-byte limits. Loop variables and context lookups borrow directly from
 //! `&TemplateValue` with zero per-iteration heap allocations.
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::parser::{BinOp, CallArg, EmitMode, Expr, ForIter, MacroDef, Node};
+use super::parser::{BinOp, CallArg, EmitMode, Expr, ForIter, Literal, MacroDef, Node};
 use super::{TemplateError, TemplateSet, TemplateValue};
 
 /// Explicit render-time resource limits (ADR 0053).
@@ -64,13 +64,17 @@ impl BoundedOut {
         }
     }
 
+    fn over_limit(&self) -> TemplateError {
+        TemplateError::limit(format!(
+            "the rendered HTML is larger than max_output_bytes ({} bytes)",
+            self.max_bytes
+        ))
+    }
+
     #[inline]
     fn push_str(&mut self, s: &str) -> Result<(), TemplateError> {
         if self.buf.len().saturating_add(s.len()) > self.max_bytes {
-            return Err(TemplateError::limit(format!(
-                "the rendered HTML is larger than max_output_bytes ({} bytes)",
-                self.max_bytes
-            )));
+            return Err(self.over_limit());
         }
         self.buf.push_str(s);
         Ok(())
@@ -79,10 +83,7 @@ impl BoundedOut {
     #[inline]
     fn push_char(&mut self, c: char) -> Result<(), TemplateError> {
         if self.buf.len().saturating_add(c.len_utf8()) > self.max_bytes {
-            return Err(TemplateError::limit(format!(
-                "the rendered HTML is larger than max_output_bytes ({} bytes)",
-                self.max_bytes
-            )));
+            return Err(self.over_limit());
         }
         self.buf.push(c);
         Ok(())
@@ -107,48 +108,32 @@ impl BoundedOut {
             i -= 1;
             buf[i] = b'-';
         }
-        // SAFETY: `buf[i..]` contains only ASCII digits and optional '-'.
-        let s = std::str::from_utf8(&buf[i..]).expect("ascii");
-        self.push_str(s)
+        self.push_str(std::str::from_utf8(&buf[i..]).expect("ascii"))
     }
 
     /// Streams finite `f` with `Display` under `max_bytes` (zero heap allocation).
     fn push_f64(&mut self, f: f64) -> Result<(), TemplateError> {
         use std::fmt::Write as _;
-        let mut over = false;
-        struct LimWriter<'a> {
-            out: &'a mut BoundedOut,
-            over: &'a mut bool,
-        }
+        struct LimWriter<'a>(&'a mut BoundedOut, bool);
         impl std::fmt::Write for LimWriter<'_> {
             fn write_str(&mut self, s: &str) -> std::fmt::Result {
-                if self.out.push_str(s).is_err() {
-                    *self.over = true;
+                if self.0.push_str(s).is_err() {
+                    self.1 = true;
                     return Err(std::fmt::Error);
                 }
                 Ok(())
             }
         }
-        let mut w = LimWriter {
-            out: self,
-            over: &mut over,
-        };
+        let mut w = LimWriter(self, false);
         let _ = write!(w, "{f}");
-        if over {
-            return Err(TemplateError::limit(format!(
-                "the rendered HTML is larger than max_output_bytes ({} bytes)",
-                self.max_bytes
-            )));
-        }
-        Ok(())
+        if w.1 { Err(self.over_limit()) } else { Ok(()) }
     }
 
     /// Streams `text` with HTML escaping matching MiniJinja / `htmlize`:
     /// `&`, `<`, `>`, `"`, `'`, `/`.
     fn push_html_escaped(&mut self, text: &str) -> Result<(), TemplateError> {
-        let bytes = text.as_bytes();
         let mut last = 0usize;
-        for (i, &b) in bytes.iter().enumerate() {
+        for (i, &b) in text.as_bytes().iter().enumerate() {
             let esc = match b {
                 b'&' => "&amp;",
                 b'<' => "&lt;",
@@ -171,154 +156,123 @@ impl BoundedOut {
     }
 }
 
-/// A borrowed or scalar evaluation result—never an owned collection.
+/// A flat borrowed or scalar evaluation result—never an owned collection.
 #[derive(Clone, Copy, Debug)]
 enum ValRef<'a> {
-    Ref(&'a TemplateValue),
+    Undefined,
     Null,
     Bool(bool),
     Int(i64),
     Float(f64),
     Str(&'a str),
-    Undefined,
+    List(&'a [TemplateValue]),
+    Map(&'a BTreeMap<String, TemplateValue>),
 }
 
 impl<'a> ValRef<'a> {
+    #[inline]
+    fn from_value(tv: &'a TemplateValue) -> Self {
+        match tv {
+            TemplateValue::Null => Self::Null,
+            TemplateValue::Bool(b) => Self::Bool(*b),
+            TemplateValue::Int(n) => Self::Int(*n),
+            TemplateValue::Float(f) => Self::Float(*f),
+            TemplateValue::Str(s) => Self::Str(s.as_str()),
+            TemplateValue::List(l) => Self::List(l.as_slice()),
+            TemplateValue::Map(m) => Self::Map(m),
+        }
+    }
+
+    #[inline]
+    fn from_literal(lit: &'a Literal) -> Self {
+        match lit {
+            Literal::Null => Self::Null,
+            Literal::Bool(b) => Self::Bool(*b),
+            Literal::Int(n) => Self::Int(*n),
+            Literal::Float(f) => Self::Float(*f),
+            Literal::Str(s) => Self::Str(s.as_str()),
+        }
+    }
+
     fn is_true(self) -> bool {
         match self {
-            Self::Ref(v) => v.is_true(),
-            Self::Null | Self::Undefined => false,
+            Self::Undefined | Self::Null => false,
             Self::Bool(b) => b,
             Self::Int(n) => n != 0,
             Self::Float(f) => f != 0.0 && !f.is_nan(),
             Self::Str(s) => !s.is_empty(),
+            Self::List(l) => !l.is_empty(),
+            Self::Map(m) => !m.is_empty(),
         }
     }
 
-    fn is_defined(self) -> bool {
-        !matches!(self, Self::Undefined)
-    }
-
-    fn is_null_or_undef(self) -> bool {
-        matches!(self, Self::Undefined | Self::Null | Self::Ref(TemplateValue::Null))
-    }
-
-    fn as_str(self) -> Option<&'a str> {
+    fn as_f64(self) -> Option<f64> {
         match self {
-            Self::Ref(TemplateValue::Str(s)) => Some(s.as_str()),
-            Self::Str(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    fn as_i64(self) -> Option<i64> {
-        match self {
-            Self::Ref(TemplateValue::Int(n)) => Some(*n),
-            Self::Int(n) => Some(n),
+            Self::Int(n) => Some(n as f64),
+            Self::Float(f) => Some(f),
             _ => None,
         }
     }
 
     fn as_fluent_arg(self) -> Option<FluentArg<'a>> {
         match self {
-            Self::Ref(TemplateValue::Str(s)) => Some(FluentArg::Str(s.as_str())),
             Self::Str(s) => Some(FluentArg::Str(s)),
-            Self::Ref(TemplateValue::Int(n)) => Some(FluentArg::Int(*n)),
             Self::Int(n) => Some(FluentArg::Int(n)),
-            Self::Ref(TemplateValue::Float(f)) => Some(FluentArg::Float(*f)),
             Self::Float(f) => Some(FluentArg::Float(f)),
-            Self::Ref(TemplateValue::Bool(b)) => Some(FluentArg::Bool(*b)),
             Self::Bool(b) => Some(FluentArg::Bool(b)),
             _ => None,
         }
     }
 
-    fn equals(self, other: ValRef<'_>) -> bool {
-        match (self.normalize(), other.normalize()) {
-            (Norm::Null, Norm::Null) => true,
-            (Norm::Bool(a), Norm::Bool(b)) => a == b,
-            (Norm::Int(a), Norm::Int(b)) => a == b,
-            (Norm::Float(a), Norm::Float(b)) => a == b,
-            (Norm::Int(a), Norm::Float(b)) => (a as f64) == b,
-            (Norm::Float(a), Norm::Int(b)) => a == (b as f64),
-            (Norm::Str(a), Norm::Str(b)) => a == b,
-            (Norm::Ref(a), Norm::Ref(b)) => a == b,
+    fn equals(self, other: ValRef<'a>) -> bool {
+        match (self, other) {
+            (Self::Null, Self::Null) => true,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::Float(a), Self::Float(b)) => a == b,
+            (Self::Int(a), Self::Float(b)) => (a as f64) == b,
+            (Self::Float(a), Self::Int(b)) => a == (b as f64),
+            (Self::Str(a), Self::Str(b)) => a == b,
+            (Self::List(a), Self::List(b)) => a == b,
+            (Self::Map(a), Self::Map(b)) => a == b,
             _ => false,
         }
     }
 
-    fn partial_cmp(self, other: ValRef<'_>) -> Option<std::cmp::Ordering> {
-        match (self.normalize(), other.normalize()) {
-            (Norm::Int(a), Norm::Int(b)) => Some(a.cmp(&b)),
-            (Norm::Float(a), Norm::Float(b)) => a.partial_cmp(&b),
-            (Norm::Int(a), Norm::Float(b)) => (a as f64).partial_cmp(&b),
-            (Norm::Float(a), Norm::Int(b)) => a.partial_cmp(&(b as f64)),
-            (Norm::Str(a), Norm::Str(b)) => Some(a.cmp(b)),
-            _ => None,
-        }
-    }
-
-    fn normalize(self) -> Norm<'a> {
-        match self {
-            Self::Null | Self::Ref(TemplateValue::Null) => Norm::Null,
-            Self::Bool(b) => Norm::Bool(b),
-            Self::Ref(TemplateValue::Bool(b)) => Norm::Bool(*b),
-            Self::Int(n) => Norm::Int(n),
-            Self::Ref(TemplateValue::Int(n)) => Norm::Int(*n),
-            Self::Float(f) => Norm::Float(f),
-            Self::Ref(TemplateValue::Float(f)) => Norm::Float(*f),
-            Self::Str(s) => Norm::Str(s),
-            Self::Ref(TemplateValue::Str(s)) => Norm::Str(s.as_str()),
-            Self::Ref(v) => Norm::Ref(v),
-            Self::Undefined => Norm::Undefined,
+    fn partial_cmp(self, other: ValRef<'a>) -> Option<std::cmp::Ordering> {
+        match (self, other) {
+            (Self::Int(a), Self::Int(b)) => Some(a.cmp(&b)),
+            (Self::Str(a), Self::Str(b)) => Some(a.cmp(b)),
+            (a, b) => a.as_f64()?.partial_cmp(&b.as_f64()?),
         }
     }
 }
 
-enum Norm<'a> {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Float(f64),
-    Str(&'a str),
-    Ref(&'a TemplateValue),
-    Undefined,
-}
-
-/// Zero-allocation loop metadata (`loop.index0`, `loop.index`, `loop.first`,
-/// `loop.last`, `loop.length`).
 #[derive(Clone, Copy, Debug)]
 struct LoopState {
     index0: usize,
     len: usize,
 }
 
-/// A lexical frame on the evaluator's scope stack.
+#[derive(Default)]
 struct ScopeFrame<'a> {
     bindings: Vec<(&'a str, ValRef<'a>)>,
     loop_state: Option<LoopState>,
-    /// Imported namespaces: `alias -> template_name`.
     imports: Vec<(&'a str, &'a str)>,
-    /// Directly imported macros: `alias -> (template_name, orig_macro_name)`.
     imported_macros: Vec<(&'a str, (&'a str, &'a str))>,
 }
 
-impl<'a> ScopeFrame<'a> {
-    fn new() -> Self {
-        Self {
-            bindings: Vec::new(),
-            loop_state: None,
-            imports: Vec::new(),
-            imported_macros: Vec::new(),
-        }
-    }
-}
-
-/// Active `{% call %}` body closure passed to a macro for `{{ caller() }}`.
 struct CallerFrame<'a> {
     template_name: &'a str,
     body: &'a [Node],
     scope_depth: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoopFlow {
+    None,
+    Continue,
+    Break,
 }
 
 /// Renders entry template `name` from `set` into a `String`.
@@ -335,9 +289,8 @@ pub fn render_set(
         .get(name)
         .ok_or_else(|| TemplateError::missing(format!("template `{name}` not found")))?;
 
-    // Resolve inheritance chain (child → parent → ... → root), collecting
-    // block overrides (child wins over parent).
-    let mut chain: Vec<(&str, &super::CompiledTemplate)> = vec![(name, entry)];
+    // Resolve inheritance chain (child → parent → ... → root); child blocks win.
+    let mut chain = vec![(name, entry)];
     let mut current = entry;
     while let Some(parent_name) = current.extends.as_deref() {
         if chain.len() > limits.max_depth {
@@ -346,23 +299,23 @@ pub fn render_set(
                 limits.max_depth
             )));
         }
-        let parent = set
-            .templates
-            .get(parent_name)
-            .ok_or_else(|| TemplateError::missing(format!("parent template `{parent_name}` not found")))?;
+        let parent = set.templates.get(parent_name).ok_or_else(|| {
+            TemplateError::missing(format!("extended template `{parent_name}` not found"))
+        })?;
         chain.push((parent_name, parent));
         current = parent;
     }
 
     let mut block_overrides: HashMap<&str, (&str, &[Node])> = HashMap::new();
-    // Walk from root to child so child blocks override parent blocks.
-    for &(tpl_name, tpl) in chain.iter().rev() {
-        for (bname, bbody) in &tpl.blocks {
-            block_overrides.insert(bname.as_str(), (tpl_name, bbody.as_slice()));
+    for &(tpl_name, tpl) in &chain {
+        for (block_name, body) in &tpl.blocks {
+            block_overrides
+                .entry(block_name.as_str())
+                .or_insert((tpl_name, body.as_slice()));
         }
     }
-    let (root_name, root_tpl) = *chain.last().unwrap();
 
+    let &(root_name, root_tpl) = chain.last().unwrap();
     let mut ev = Evaluator {
         set,
         context,
@@ -372,14 +325,14 @@ pub fn render_set(
         depth: 0,
         autoescape_html,
         out: BoundedOut::new(limits.max_output_bytes),
-        scopes: vec![ScopeFrame::new()],
+        scopes: vec![ScopeFrame::default()],
         callers: Vec::new(),
         block_overrides,
         loop_flow: LoopFlow::None,
     };
 
-    // Process top-level imports from child templates before rendering root.
-    for &(_tpl_name, tpl) in &chain[..chain.len() - 1] {
+    // Register top-level imports from child templates before rendering root.
+    for &(_, tpl) in &chain[..chain.len() - 1] {
         for node in &tpl.body {
             match node {
                 Node::Import { path, alias } => {
@@ -399,13 +352,6 @@ pub fn render_set(
 
     ev.eval_nodes(root_name, &root_tpl.body)?;
     Ok(ev.out.buf)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LoopFlow {
-    None,
-    Continue,
-    Break,
 }
 
 struct Evaluator<'a> {
@@ -461,12 +407,23 @@ impl<'a> Evaluator<'a> {
                 match mode {
                     EmitMode::HtmlEscaped => self.write_val(val, self.autoescape_html),
                     EmitMode::Raw => self.write_val(val, false),
-                    EmitMode::Json => self.write_json_val(val),
+                    EmitMode::Json => self.write_json(val, self.autoescape_html),
                 }
             }
             Node::EmitJsonObject(pairs) => {
                 self.step()?;
-                self.write_json_object(pairs)
+                let escape = self.autoescape_html;
+                self.out.push_char('{')?;
+                for (i, (key, expr)) in pairs.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push_char(',')?;
+                    }
+                    self.write_json_string(key, escape)?;
+                    self.out.push_char(':')?;
+                    let val = self.eval_expr(expr)?;
+                    self.write_json(val, escape)?;
+                }
+                self.out.push_char('}')
             }
             Node::EmitMacroCall {
                 namespace,
@@ -480,8 +437,6 @@ impl<'a> Evaluator<'a> {
                         "`caller()` used outside a `{% call %}` macro",
                     ));
                 };
-                // Temporarily expose only the caller's outer scopes (preserving
-                // macro scopes to restore after `caller()` finishes).
                 let saved = self.scopes.split_off(caller.scope_depth);
                 let res = self.eval_nodes(caller.template_name, caller.body);
                 self.scopes.extend(saved);
@@ -494,33 +449,23 @@ impl<'a> Evaluator<'a> {
                 fallback,
             } => {
                 self.step()?;
-                let key_val = self.eval_expr(key)?;
-                let Some(key_str) = key_val.as_str() else {
-                    return Err(TemplateError::invalid(
-                        "Fluent message key must be a string",
-                    ));
+                let ValRef::Str(key_str) = self.eval_expr(key)? else {
+                    return Err(TemplateError::invalid("Fluent message key must be a string"));
                 };
-                let mut fargs: Vec<(&str, FluentArg<'_>)> = Vec::with_capacity(args.len());
+                let mut fargs = Vec::with_capacity(args.len());
                 for (k, expr) in args {
-                    let v = self.eval_expr(expr)?;
-                    if let Some(arg) = v.as_fluent_arg() {
+                    if let Some(arg) = self.eval_expr(expr)?.as_fluent_arg() {
                         fargs.push((k.as_str(), arg));
                     }
                 }
                 if let Some(formatted) = self.fluent.and_then(|f| f.format(key_str, &fargs)) {
-                    // Fluent string args were already HTML-escaped by
-                    // `FluentLookup::format`; translator markup passes through.
                     self.out.push_str(&formatted)
                 } else if let Some(fb) = fallback {
                     self.eval_nodes(tpl_name, fb)
+                } else if self.autoescape_html {
+                    self.out.push_html_escaped(key_str)
                 } else {
-                    // Shorthand `{{ t("key") }}` without locale/key falls back
-                    // to the escaped key string.
-                    if self.autoescape_html {
-                        self.out.push_html_escaped(key_str)
-                    } else {
-                        self.out.push_str(key_str)
-                    }
+                    self.out.push_str(key_str)
                 }
             }
             Node::If {
@@ -540,112 +485,7 @@ impl<'a> Evaluator<'a> {
                 iter,
                 body,
                 else_body,
-            } => {
-                self.step()?;
-                match iter {
-                    ForIter::Range { start, end } => {
-                        let s = match start {
-                            Some(e) => self.eval_expr(e)?.as_i64().ok_or_else(|| {
-                                TemplateError::invalid("`range()` start must be an integer")
-                            })?,
-                            None => 0,
-                        };
-                        let e = self.eval_expr(end)?.as_i64().ok_or_else(|| {
-                            TemplateError::invalid("`range()` end must be an integer")
-                        })?;
-                        if e <= s {
-                            return self.eval_nodes(tpl_name, else_body);
-                        }
-                        let count = (e as i128 - s as i128) as u64;
-                        if count > self.steps_left {
-                            return Err(TemplateError::limit(format!(
-                                "template exceeded max_steps ({})",
-                                self.limits.max_steps
-                            )));
-                        }
-                        let len = usize::try_from(count).unwrap_or(usize::MAX);
-                        self.scopes.push(ScopeFrame::new());
-                        let res = (|| -> Result<(), TemplateError> {
-                            for idx in 0..len {
-                                self.step()?;
-                                let frame = self.scopes.last_mut().unwrap();
-                                frame.bindings.clear();
-                                frame.bindings.push((vars[0].as_str(), ValRef::Int(s + idx as i64)));
-                                frame.loop_state = Some(LoopState { index0: idx, len });
-                                self.eval_nodes(tpl_name, body)?;
-                                match self.loop_flow {
-                                    LoopFlow::None => {}
-                                    LoopFlow::Continue => self.loop_flow = LoopFlow::None,
-                                    LoopFlow::Break => {
-                                        self.loop_flow = LoopFlow::None;
-                                        break;
-                                    }
-                                }
-                            }
-                            Ok(())
-                        })();
-                        self.scopes.pop();
-                        res
-                    }
-                    ForIter::StaticList(items) => {
-                        if items.is_empty() {
-                            return self.eval_nodes(tpl_name, else_body);
-                        }
-                        self.eval_for_slice(tpl_name, vars, items, body)
-                    }
-                    ForIter::Expr(expr) => {
-                        let val = self.eval_expr(expr)?;
-                        match val {
-                            ValRef::Ref(TemplateValue::List(items)) => {
-                                if items.is_empty() {
-                                    return self.eval_nodes(tpl_name, else_body);
-                                }
-                                self.eval_for_slice(tpl_name, vars, items, body)
-                            }
-                            ValRef::Ref(TemplateValue::Map(map)) => {
-                                if map.is_empty() {
-                                    return self.eval_nodes(tpl_name, else_body);
-                                }
-                                let len = map.len();
-                                self.scopes.push(ScopeFrame::new());
-                                let res = (|| -> Result<(), TemplateError> {
-                                    for (idx, (k, v)) in map.iter().enumerate() {
-                                        self.step()?;
-                                        let frame = self.scopes.last_mut().unwrap();
-                                        frame.bindings.clear();
-                                        if vars.len() == 2 {
-                                            frame.bindings.push((vars[0].as_str(), ValRef::Str(k.as_str())));
-                                            frame.bindings.push((vars[1].as_str(), ValRef::Ref(v)));
-                                        } else {
-                                            frame.bindings.push((vars[0].as_str(), ValRef::Str(k.as_str())));
-                                        }
-                                        frame.loop_state = Some(LoopState { index0: idx, len });
-                                        self.eval_nodes(tpl_name, body)?;
-                                        match self.loop_flow {
-                                            LoopFlow::None => {}
-                                            LoopFlow::Continue => self.loop_flow = LoopFlow::None,
-                                            LoopFlow::Break => {
-                                                self.loop_flow = LoopFlow::None;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    Ok(())
-                                })();
-                                self.scopes.pop();
-                                res
-                            }
-                            ValRef::Undefined => Err(TemplateError::undefined(format!(
-                                "undefined variable `{}` in `for` loop",
-                                describe_expr(expr)
-                            ))),
-                            _ => Err(TemplateError::invalid(
-                                "`for` target must be a list or map",
-                            )),
-                        }
-                    }
-                }
-            }
+            } => self.eval_for(tpl_name, vars, iter, body, else_body),
             Node::Include(path) => {
                 self.step()?;
                 if self.depth >= self.limits.max_depth {
@@ -658,7 +498,7 @@ impl<'a> Evaluator<'a> {
                     TemplateError::missing(format!("included template `{path}` not found"))
                 })?;
                 self.depth += 1;
-                self.scopes.push(ScopeFrame::new());
+                self.scopes.push(ScopeFrame::default());
                 let res = self.eval_nodes(path.as_str(), &included.body);
                 self.scopes.pop();
                 self.depth -= 1;
@@ -724,38 +564,125 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn eval_for_slice(
+    fn eval_for(
+        &mut self,
+        tpl_name: &'a str,
+        vars: &'a [String],
+        iter: &'a ForIter,
+        body: &'a [Node],
+        else_body: &'a [Node],
+    ) -> Result<(), TemplateError> {
+        self.step()?;
+        match iter {
+            ForIter::Range { start, end } => {
+                let s = match start {
+                    Some(e) => match self.eval_expr(e)? {
+                        ValRef::Int(n) => n,
+                        _ => return Err(TemplateError::invalid("`range()` start must be an integer")),
+                    },
+                    None => 0,
+                };
+                let ValRef::Int(e) = self.eval_expr(end)? else {
+                    return Err(TemplateError::invalid("`range()` end must be an integer"));
+                };
+                if e <= s {
+                    return self.eval_nodes(tpl_name, else_body);
+                }
+                let count = (e as i128 - s as i128) as u64;
+                if count > self.steps_left {
+                    return Err(TemplateError::limit(format!(
+                        "template exceeded max_steps ({})",
+                        self.limits.max_steps
+                    )));
+                }
+                let len = usize::try_from(count).unwrap_or(usize::MAX);
+                self.run_loop(len, tpl_name, body, |idx, bindings| {
+                    bindings.push((vars[0].as_str(), ValRef::Int(s + idx as i64)));
+                    Ok(())
+                })
+            }
+            ForIter::StaticList(items) => {
+                if items.is_empty() {
+                    return self.eval_nodes(tpl_name, else_body);
+                }
+                self.run_for_slice(tpl_name, vars, items, body)
+            }
+            ForIter::Expr(expr) => match self.eval_expr(expr)? {
+                ValRef::List(items) => {
+                    if items.is_empty() {
+                        self.eval_nodes(tpl_name, else_body)
+                    } else {
+                        self.run_for_slice(tpl_name, vars, items, body)
+                    }
+                }
+                ValRef::Map(map) => {
+                    if map.is_empty() {
+                        return self.eval_nodes(tpl_name, else_body);
+                    }
+                    let mut it = map.iter();
+                    self.run_loop(map.len(), tpl_name, body, |_, bindings| {
+                        let (k, v) = it.next().unwrap();
+                        bindings.push((vars[0].as_str(), ValRef::Str(k.as_str())));
+                        if vars.len() == 2 {
+                            bindings.push((vars[1].as_str(), ValRef::from_value(v)));
+                        }
+                        Ok(())
+                    })
+                }
+                ValRef::Undefined => Err(TemplateError::undefined(format!(
+                    "undefined variable `{}` in `for` loop",
+                    describe_expr(expr)
+                ))),
+                _ => Err(TemplateError::invalid("`for` target must be a list or map")),
+            },
+        }
+    }
+
+    fn run_for_slice(
         &mut self,
         tpl_name: &'a str,
         vars: &'a [String],
         items: &'a [TemplateValue],
         body: &'a [Node],
     ) -> Result<(), TemplateError> {
-        let len = items.len();
-        self.scopes.push(ScopeFrame::new());
+        self.run_loop(items.len(), tpl_name, body, |idx, bindings| {
+            let item = &items[idx];
+            if vars.len() == 2 {
+                let TemplateValue::List(pair) = item else {
+                    return Err(TemplateError::invalid("2-variable `for` expects list items"));
+                };
+                bindings.push((
+                    vars[0].as_str(),
+                    pair.first().map_or(ValRef::Undefined, ValRef::from_value),
+                ));
+                bindings.push((
+                    vars[1].as_str(),
+                    pair.get(1).map_or(ValRef::Undefined, ValRef::from_value),
+                ));
+            } else {
+                bindings.push((vars[0].as_str(), ValRef::from_value(item)));
+            }
+            Ok(())
+        })
+    }
+
+    /// Runs `len` iterations in a reused scope frame, handling `step()`,
+    /// `LoopState`, and `{% break %}` / `{% continue %}` with zero per-row allocs.
+    #[inline]
+    fn run_loop(
+        &mut self,
+        len: usize,
+        tpl_name: &'a str,
+        body: &'a [Node],
+        mut bind: impl FnMut(usize, &mut Vec<(&'a str, ValRef<'a>)>) -> Result<(), TemplateError>,
+    ) -> Result<(), TemplateError> {
+        self.scopes.push(ScopeFrame::default());
         let res = (|| -> Result<(), TemplateError> {
-            for (idx, item) in items.iter().enumerate() {
+            for idx in 0..len {
                 self.step()?;
                 let frame = self.scopes.last_mut().unwrap();
                 frame.bindings.clear();
-                if vars.len() == 2 {
-                    if let TemplateValue::List(pair) = item {
-                        frame.bindings.push((
-                            vars[0].as_str(),
-                            pair.first().map_or(ValRef::Undefined, ValRef::Ref),
-                        ));
-                        frame.bindings.push((
-                            vars[1].as_str(),
-                            pair.get(1).map_or(ValRef::Undefined, ValRef::Ref),
-                        ));
-                    } else {
-                        return Err(TemplateError::invalid(
-                            "2-variable `for` expects list items",
-                        ));
-                    }
-                } else {
-                    frame.bindings.push((vars[0].as_str(), ValRef::Ref(item)));
-                }
+                bind(idx, &mut frame.bindings)?;
                 frame.loop_state = Some(LoopState { index0: idx, len });
                 self.eval_nodes(tpl_name, body)?;
                 match self.loop_flow {
@@ -773,6 +700,62 @@ impl<'a> Evaluator<'a> {
         res
     }
 
+    fn resolve_macro(
+        &self,
+        caller_tpl: &'a str,
+        namespace: Option<&str>,
+        macro_name: &str,
+    ) -> Result<(&'a str, &'a MacroDef), TemplateError> {
+        if let Some(ns) = namespace {
+            let target = self
+                .scopes
+                .iter()
+                .rev()
+                .find_map(|f| f.imports.iter().rev().find(|(a, _)| *a == ns).map(|(_, p)| *p))
+                .ok_or_else(|| TemplateError::undefined(format!("unknown template namespace `{ns}`")))?;
+            let tpl = self
+                .set
+                .templates
+                .get(target)
+                .ok_or_else(|| TemplateError::missing(format!("imported template `{target}` not found")))?;
+            let def = tpl
+                .macros
+                .get(macro_name)
+                .ok_or_else(|| TemplateError::undefined(format!("macro `{ns}.{macro_name}` not found")))?;
+            return Ok((target, def));
+        }
+        if let Some(def) = self
+            .set
+            .templates
+            .get(caller_tpl)
+            .and_then(|t| t.macros.get(macro_name))
+        {
+            return Ok((caller_tpl, def));
+        }
+        let (target, orig) = self
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|f| {
+                f.imported_macros
+                    .iter()
+                    .rev()
+                    .find(|(a, _)| *a == macro_name)
+                    .map(|(_, pair)| *pair)
+            })
+            .ok_or_else(|| TemplateError::undefined(format!("unknown macro `{macro_name}`")))?;
+        let tpl = self
+            .set
+            .templates
+            .get(target)
+            .ok_or_else(|| TemplateError::missing(format!("imported template `{target}` not found")))?;
+        let def = tpl
+            .macros
+            .get(orig)
+            .ok_or_else(|| TemplateError::undefined(format!("macro `{orig}` not found")))?;
+        Ok((target, def))
+    }
+
     fn invoke_macro(
         &mut self,
         caller_tpl: &'a str,
@@ -788,65 +771,10 @@ impl<'a> Evaluator<'a> {
                 self.limits.max_depth
             )));
         }
+        let (def_tpl_name, def) = self.resolve_macro(caller_tpl, namespace, macro_name)?;
 
-        let (def_tpl_name, def): (&'a str, &'a MacroDef) = if let Some(ns) = namespace {
-            let target_tpl = self
-                .scopes
-                .iter()
-                .rev()
-                .find_map(|frame| {
-                    frame
-                        .imports
-                        .iter()
-                        .rev()
-                        .find(|(alias, _)| *alias == ns)
-                        .map(|(_, path)| *path)
-                })
-                .ok_or_else(|| {
-                    TemplateError::undefined(format!("unknown template namespace `{ns}`"))
-                })?;
-            let tpl = self.set.templates.get(target_tpl).ok_or_else(|| {
-                TemplateError::missing(format!("imported template `{target_tpl}` not found"))
-            })?;
-            let def = tpl.macros.get(macro_name).ok_or_else(|| {
-                TemplateError::undefined(format!("macro `{ns}.{macro_name}` not found"))
-            })?;
-            (target_tpl, def)
-        } else if let Some(def) = self
-            .set
-            .templates
-            .get(caller_tpl)
-            .and_then(|t| t.macros.get(macro_name))
-        {
-            (caller_tpl, def)
-        } else {
-            let (target_tpl, orig_name) = self
-                .scopes
-                .iter()
-                .rev()
-                .find_map(|frame| {
-                    frame
-                        .imported_macros
-                        .iter()
-                        .rev()
-                        .find(|(alias, _)| *alias == macro_name)
-                        .map(|(_, target)| *target)
-                })
-                .ok_or_else(|| {
-                    TemplateError::undefined(format!("unknown macro `{macro_name}`"))
-                })?;
-            let tpl = self.set.templates.get(target_tpl).ok_or_else(|| {
-                TemplateError::missing(format!("imported template `{target_tpl}` not found"))
-            })?;
-            let def = tpl.macros.get(orig_name).ok_or_else(|| {
-                TemplateError::undefined(format!("macro `{orig_name}` not found"))
-            })?;
-            (target_tpl, def)
-        };
-
-        // Evaluate arguments in the caller's scope before pushing the macro frame.
         let mut positional = Vec::new();
-        let mut named: Vec<(&'a str, ValRef<'a>)> = Vec::new();
+        let mut named = Vec::new();
         for arg in args {
             match arg {
                 CallArg::Positional(e) => positional.push(self.eval_expr(e)?),
@@ -854,26 +782,24 @@ impl<'a> Evaluator<'a> {
             }
         }
 
-        let mut frame = ScopeFrame::new();
+        let mut frame = ScopeFrame::default();
         for (idx, param) in def.params.iter().enumerate() {
-            let val = if let Some((_, v)) = named.iter().rev().find(|(k, _)| *k == param.name) {
-                *v
-            } else if let Some(v) = positional.get(idx) {
-                *v
-            } else if let Some(lit) = &param.default {
-                literal_to_valref(lit)
-            } else {
-                ValRef::Undefined
-            };
+            let val = named
+                .iter()
+                .rev()
+                .find(|(k, _)| *k == param.name)
+                .map(|(_, v)| *v)
+                .or_else(|| positional.get(idx).copied())
+                .or_else(|| param.default.as_ref().map(ValRef::from_literal))
+                .unwrap_or(ValRef::Undefined);
             frame.bindings.push((param.name.as_str(), val));
         }
 
-        let caller_scope_depth = self.scopes.len();
         if let Some(body) = call_body {
             self.callers.push(CallerFrame {
                 template_name: caller_tpl,
                 body,
-                scope_depth: caller_scope_depth,
+                scope_depth: self.scopes.len(),
             });
         }
         self.depth += 1;
@@ -890,7 +816,7 @@ impl<'a> Evaluator<'a> {
     fn eval_expr(&mut self, expr: &'a Expr) -> Result<ValRef<'a>, TemplateError> {
         self.step()?;
         match expr {
-            Expr::Literal(lit) => Ok(literal_to_valref(lit)),
+            Expr::Literal(lit) => Ok(ValRef::from_literal(lit)),
             Expr::Ident(name) => {
                 if name == "caller" {
                     return Ok(if self.callers.is_empty() {
@@ -907,10 +833,9 @@ impl<'a> Evaluator<'a> {
                 Ok(self
                     .context
                     .get(name)
-                    .map_or(ValRef::Undefined, ValRef::Ref))
+                    .map_or(ValRef::Undefined, ValRef::from_value))
             }
             Expr::Field(base, field) => {
-                // Fast zero-allocation `loop.*` lookup.
                 if let Expr::Ident(id) = base.as_ref()
                     && id == "loop"
                     && let Some(ls) = self.scopes.iter().rev().find_map(|f| f.loop_state)
@@ -924,74 +849,58 @@ impl<'a> Evaluator<'a> {
                         _ => ValRef::Undefined,
                     });
                 }
-                let base_val = self.eval_expr(base)?;
-                Ok(match base_val {
-                    ValRef::Ref(TemplateValue::Map(map)) => {
-                        map.get(field).map_or(ValRef::Undefined, ValRef::Ref)
-                    }
+                Ok(match self.eval_expr(base)? {
+                    ValRef::Map(map) => map.get(field).map_or(ValRef::Undefined, ValRef::from_value),
                     _ => ValRef::Undefined,
                 })
             }
             Expr::Index(base, index) => {
-                let base_val = self.eval_expr(base)?;
-                let idx_val = self.eval_expr(index)?;
-                Ok(match (base_val, idx_val) {
-                    (ValRef::Ref(TemplateValue::List(list)), idx) => {
-                        if let Some(i) = idx.as_i64() {
-                            let resolved = if i < 0 {
-                                list.len().checked_sub(i.unsigned_abs() as usize)
-                            } else {
-                                usize::try_from(i).ok()
-                            };
-                            resolved
-                                .and_then(|u| list.get(u))
-                                .map_or(ValRef::Undefined, ValRef::Ref)
+                let b = self.eval_expr(base)?;
+                let idx = self.eval_expr(index)?;
+                Ok(match (b, idx) {
+                    (ValRef::List(list), ValRef::Int(i)) => {
+                        let resolved = if i < 0 {
+                            list.len().checked_sub(i.unsigned_abs() as usize)
                         } else {
-                            ValRef::Undefined
-                        }
+                            usize::try_from(i).ok()
+                        };
+                        resolved
+                            .and_then(|u| list.get(u))
+                            .map_or(ValRef::Undefined, ValRef::from_value)
                     }
-                    (ValRef::Ref(TemplateValue::Map(map)), key) => key
-                        .as_str()
-                        .and_then(|k| map.get(k))
-                        .map_or(ValRef::Undefined, ValRef::Ref),
+                    (ValRef::Map(map), ValRef::Str(k)) => {
+                        map.get(k).map_or(ValRef::Undefined, ValRef::from_value)
+                    }
                     _ => ValRef::Undefined,
                 })
             }
             Expr::Not(inner) => Ok(ValRef::Bool(!self.eval_expr(inner)?.is_true())),
-            Expr::Neg(inner) => {
-                let v = self.eval_expr(inner)?;
-                match v.normalize() {
-                    Norm::Int(n) => Ok(ValRef::Int(n.saturating_neg())),
-                    Norm::Float(f) => Ok(ValRef::Float(-f)),
-                    _ => Err(TemplateError::invalid("unary `-` requires a number")),
-                }
-            }
+            Expr::Neg(inner) => match self.eval_expr(inner)? {
+                ValRef::Int(n) => Ok(ValRef::Int(n.saturating_neg())),
+                ValRef::Float(f) => Ok(ValRef::Float(-f)),
+                _ => Err(TemplateError::invalid("unary `-` requires a number")),
+            },
             Expr::IsDefined { expr, negated } => {
-                let defined = self.eval_expr(expr)?.is_defined();
+                let defined = !matches!(self.eval_expr(expr)?, ValRef::Undefined);
                 Ok(ValRef::Bool(if *negated { !defined } else { defined }))
             }
             Expr::Len(inner) => {
-                let v = self.eval_expr(inner)?;
-                let len = match v {
-                    ValRef::Ref(tv) => tv.len(),
+                let len = match self.eval_expr(inner)? {
                     ValRef::Str(s) => Some(s.chars().count()),
-                    ValRef::Undefined => {
-                        return Err(TemplateError::undefined(
-                            "`length` called on undefined value",
-                        ));
-                    }
+                    ValRef::List(l) => Some(l.len()),
+                    ValRef::Map(m) => Some(m.len()),
                     _ => None,
                 };
                 match len {
-                    Some(n) => Ok(ValRef::Int(n as i64)),
+                    Some(n) => Ok(ValRef::Int(i64::try_from(n).unwrap_or(i64::MAX))),
                     None => Err(TemplateError::invalid(
-                        "`length` requires a list, map, or string",
+                        "`len`/`length` requires a string, list, or map",
                     )),
                 }
             }
             Expr::Default { expr, fallback } => {
                 let v = self.eval_expr(expr)?;
-                if v.is_null_or_undef() {
+                if matches!(v, ValRef::Undefined | ValRef::Null) {
                     self.eval_expr(fallback)
                 } else {
                     Ok(v)
@@ -1000,29 +909,15 @@ impl<'a> Evaluator<'a> {
             Expr::BinOp { op, left, right } => match op {
                 BinOp::And => {
                     let l = self.eval_expr(left)?;
-                    if !l.is_true() {
-                        Ok(l)
-                    } else {
-                        self.eval_expr(right)
-                    }
+                    if !l.is_true() { Ok(l) } else { self.eval_expr(right) }
                 }
                 BinOp::Or => {
                     let l = self.eval_expr(left)?;
-                    if l.is_true() {
-                        Ok(l)
-                    } else {
-                        self.eval_expr(right)
-                    }
+                    if l.is_true() { Ok(l) } else { self.eval_expr(right) }
                 }
-                BinOp::Eq => {
-                    let l = self.eval_expr(left)?;
-                    let r = self.eval_expr(right)?;
-                    Ok(ValRef::Bool(l.equals(r)))
-                }
-                BinOp::Ne => {
-                    let l = self.eval_expr(left)?;
-                    let r = self.eval_expr(right)?;
-                    Ok(ValRef::Bool(!l.equals(r)))
+                BinOp::Eq | BinOp::Ne => {
+                    let eq = self.eval_expr(left)?.equals(self.eval_expr(right)?);
+                    Ok(ValRef::Bool(if *op == BinOp::Eq { eq } else { !eq }))
                 }
                 BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     let l = self.eval_expr(left)?;
@@ -1030,14 +925,13 @@ impl<'a> Evaluator<'a> {
                     let Some(ord) = l.partial_cmp(r) else {
                         return Ok(ValRef::Bool(false));
                     };
-                    let matched = match op {
+                    Ok(ValRef::Bool(match op {
                         BinOp::Lt => ord.is_lt(),
                         BinOp::Le => ord.is_le(),
                         BinOp::Gt => ord.is_gt(),
                         BinOp::Ge => ord.is_ge(),
                         _ => unreachable!(),
-                    };
-                    Ok(ValRef::Bool(matched))
+                    }))
                 }
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                     let l = self.eval_expr(left)?;
@@ -1049,93 +943,38 @@ impl<'a> Evaluator<'a> {
     }
 
     fn write_val(&mut self, val: ValRef<'_>, escape: bool) -> Result<(), TemplateError> {
-        match val.normalize() {
-            Norm::Null | Norm::Undefined => Ok(()),
-            Norm::Bool(b) => self.out.push_str(if b { "true" } else { "false" }),
-            Norm::Int(n) => self.out.push_i64(n),
-            Norm::Float(f) => {
-                if f.is_finite() {
-                    self.out.push_f64(f)
-                } else {
-                    Ok(())
-                }
-            }
-            Norm::Str(s) => {
-                if escape {
-                    self.out.push_html_escaped(s)
-                } else {
-                    self.out.push_str(s)
-                }
-            }
-            Norm::Ref(tv) => {
-                // Stream container debug/JSON form under step + byte limits.
-                self.write_json_template_value(tv, escape)
-            }
+        match val {
+            ValRef::Null | ValRef::Undefined => Ok(()),
+            ValRef::Bool(b) => self.out.push_str(if b { "true" } else { "false" }),
+            ValRef::Int(n) => self.out.push_i64(n),
+            ValRef::Float(f) if f.is_finite() => self.out.push_f64(f),
+            ValRef::Float(_) => Ok(()),
+            ValRef::Str(s) if escape => self.out.push_html_escaped(s),
+            ValRef::Str(s) => self.out.push_str(s),
+            ValRef::List(_) | ValRef::Map(_) => self.write_json(val, escape),
         }
     }
 
-    fn write_json_val(&mut self, val: ValRef<'_>) -> Result<(), TemplateError> {
-        let escape = self.autoescape_html;
+    fn write_json(&mut self, val: ValRef<'_>, html_escape: bool) -> Result<(), TemplateError> {
+        self.step()?;
         match val {
-            ValRef::Ref(tv) => self.write_json_template_value(tv, escape),
             ValRef::Null | ValRef::Undefined => self.out.push_str("null"),
             ValRef::Bool(b) => self.out.push_str(if b { "true" } else { "false" }),
             ValRef::Int(n) => self.out.push_i64(n),
-            ValRef::Float(f) => {
-                if f.is_finite() {
-                    self.out.push_f64(f)
-                } else {
-                    self.out.push_str("null")
-                }
-            }
-            ValRef::Str(s) => self.write_json_string(s, escape),
-        }
-    }
-
-    fn write_json_object(&mut self, pairs: &'a [(String, Expr)]) -> Result<(), TemplateError> {
-        let escape = self.autoescape_html;
-        self.out.push_char('{')?;
-        for (i, (key, expr)) in pairs.iter().enumerate() {
-            if i > 0 {
-                self.out.push_char(',')?;
-            }
-            self.write_json_string(key, escape)?;
-            self.out.push_char(':')?;
-            let val = self.eval_expr(expr)?;
-            self.write_json_val(val)?;
-        }
-        self.out.push_char('}')
-    }
-
-    fn write_json_template_value(
-        &mut self,
-        tv: &TemplateValue,
-        html_escape: bool,
-    ) -> Result<(), TemplateError> {
-        self.step()?;
-        match tv {
-            TemplateValue::Null => self.out.push_str("null"),
-            TemplateValue::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
-            TemplateValue::Int(n) => self.out.push_i64(*n),
-            TemplateValue::Float(f) => {
-                if f.is_finite() {
-                    self.out.push_f64(*f)
-                } else {
-                    self.out.push_str("null")
-                }
-            }
-            TemplateValue::Str(s) => self.write_json_string(s, html_escape),
-            TemplateValue::List(list) => {
+            ValRef::Float(f) if f.is_finite() => self.out.push_f64(f),
+            ValRef::Float(_) => self.out.push_str("null"),
+            ValRef::Str(s) => self.write_json_string(s, html_escape),
+            ValRef::List(list) => {
                 self.out.push_char('[')?;
                 for (i, item) in list.iter().enumerate() {
                     if i > 0 {
                         self.out.push_char(',')?;
                     }
-                    self.write_json_template_value(item, html_escape)?;
+                    self.write_json(ValRef::from_value(item), html_escape)?;
                 }
                 self.out.push_char(']')
             }
-            TemplateValue::Map(map) => {
+            ValRef::Map(map) => {
                 self.out.push_char('{')?;
                 for (i, (k, v)) in map.iter().enumerate() {
                     if i > 0 {
@@ -1143,7 +982,7 @@ impl<'a> Evaluator<'a> {
                     }
                     self.write_json_string(k, html_escape)?;
                     self.out.push_char(':')?;
-                    self.write_json_template_value(v, html_escape)?;
+                    self.write_json(ValRef::from_value(v), html_escape)?;
                 }
                 self.out.push_char('}')
             }
@@ -1165,9 +1004,7 @@ impl<'a> Evaluator<'a> {
                 '\t' => self.out.push_str("\\t")?,
                 '\x08' => self.out.push_str("\\b")?,
                 '\x0c' => self.out.push_str("\\f")?,
-                c if (c as u32) < 0x20 => {
-                    self.out.push_str(&format!("\\u{:04x}", c as u32))?;
-                }
+                c if (c as u32) < 0x20 => self.out.push_str(&format!("\\u{:04x}", c as u32))?,
                 '&' if html_escape => self.out.push_str("&amp;")?,
                 '<' if html_escape => self.out.push_str("&lt;")?,
                 '>' if html_escape => self.out.push_str("&gt;")?,
@@ -1189,77 +1026,36 @@ fn describe_expr(expr: &Expr) -> String {
     }
 }
 
-fn literal_to_valref<'a>(lit: &'a super::parser::Literal) -> ValRef<'a> {
-    match lit {
-        super::parser::Literal::Null => ValRef::Null,
-        super::parser::Literal::Bool(b) => ValRef::Bool(*b),
-        super::parser::Literal::Int(n) => ValRef::Int(*n),
-        super::parser::Literal::Float(f) => ValRef::Float(*f),
-        super::parser::Literal::Str(s) => ValRef::Str(s.as_str()),
-    }
-}
-
 fn eval_numeric(op: BinOp, l: ValRef<'_>, r: ValRef<'_>) -> Result<ValRef<'static>, TemplateError> {
-    match (l.normalize(), r.normalize()) {
-        (Norm::Int(a), Norm::Int(b)) => match op {
+    if let (ValRef::Int(a), ValRef::Int(b)) = (l, r) {
+        return match op {
             BinOp::Add => Ok(ValRef::Int(a.saturating_add(b))),
             BinOp::Sub => Ok(ValRef::Int(a.saturating_sub(b))),
             BinOp::Mul => Ok(ValRef::Int(a.saturating_mul(b))),
-            BinOp::Div => {
-                if b == 0 {
-                    Err(TemplateError::invalid("division by zero"))
-                } else {
-                    Ok(ValRef::Float(a as f64 / b as f64))
-                }
-            }
-            BinOp::Rem => {
-                if b == 0 {
-                    Err(TemplateError::invalid("remainder by zero"))
-                } else {
-                    Ok(ValRef::Int(a.checked_rem(b).unwrap_or(0)))
-                }
-            }
+            BinOp::Div if b == 0 => Err(TemplateError::invalid("division by zero")),
+            BinOp::Div => Ok(ValRef::Float(a as f64 / b as f64)),
+            BinOp::Rem if b == 0 => Err(TemplateError::invalid("remainder by zero")),
+            BinOp::Rem => Ok(ValRef::Int(a.checked_rem(b).unwrap_or(0))),
             _ => unreachable!(),
-        },
-        (a, b) => {
-            let (Some(fa), Some(fb)) = (
-                match a {
-                    Norm::Int(n) => Some(n as f64),
-                    Norm::Float(f) => Some(f),
-                    _ => None,
-                },
-                match b {
-                    Norm::Int(n) => Some(n as f64),
-                    Norm::Float(f) => Some(f),
-                    _ => None,
-                },
-            ) else {
-                return Err(TemplateError::invalid(
-                    "arithmetic operators (`+`, `-`, `*`, `/`, `%`) accept numbers only (ADR 0053)",
-                ));
-            };
-            let res = match op {
-                BinOp::Add => fa + fb,
-                BinOp::Sub => fa - fb,
-                BinOp::Mul => fa * fb,
-                BinOp::Div => {
-                    if fb == 0.0 {
-                        return Err(TemplateError::invalid("division by zero"));
-                    }
-                    fa / fb
-                }
-                BinOp::Rem => {
-                    if fb == 0.0 {
-                        return Err(TemplateError::invalid("remainder by zero"));
-                    }
-                    fa % fb
-                }
-                _ => unreachable!(),
-            };
-            if !res.is_finite() {
-                return Err(TemplateError::invalid("non-finite arithmetic result"));
-            }
-            Ok(ValRef::Float(res))
-        }
+        };
     }
+    let (Some(fa), Some(fb)) = (l.as_f64(), r.as_f64()) else {
+        return Err(TemplateError::invalid(
+            "arithmetic operators (`+`, `-`, `*`, `/`, `%`) accept numbers only (ADR 0053)",
+        ));
+    };
+    let res = match op {
+        BinOp::Add => fa + fb,
+        BinOp::Sub => fa - fb,
+        BinOp::Mul => fa * fb,
+        BinOp::Div if fb == 0.0 => return Err(TemplateError::invalid("division by zero")),
+        BinOp::Div => fa / fb,
+        BinOp::Rem if fb == 0.0 => return Err(TemplateError::invalid("remainder by zero")),
+        BinOp::Rem => fa % fb,
+        _ => unreachable!(),
+    };
+    if !res.is_finite() {
+        return Err(TemplateError::invalid("non-finite arithmetic result"));
+    }
+    Ok(ValRef::Float(res))
 }
