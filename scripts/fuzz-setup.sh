@@ -31,7 +31,7 @@ case "$driver" in
         # = scripts/fuzz-honggfuzz.sh (its RUSTFLAGS too: UPSTREAM U58)
         export HFUZZ_BUILD_ARGS='--manifest-path honggfuzz/Cargo.toml --config target.x86_64-unknown-linux-gnu.linker="cc"'
         export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=x86-64"
-        for target in html css ftl svg; do
+        for target in html md css ftl svg; do
             cargo "+$toolchain" hfuzz build --bin "$target"
         done
         ;;
@@ -39,7 +39,7 @@ case "$driver" in
         install cargo-fuzzcheck cargo-fuzzcheck 0.13.0
         # cargo-fuzzcheck has no build-only mode: a one-second run builds.
         cd fuzzcheck
-        for target in html css ftl svg; do
+        for target in html md css ftl svg; do
             cargo "+$toolchain" fuzzcheck --test "$target" "fuzz_$target" \
                 --stop-after-duration 1
         done
@@ -59,7 +59,7 @@ case "$driver" in
         # hits SIGILL on a runner with an older CPU. Its flags come first,
         # so this one wins.
         export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=x86-64"
-        for target in html css ftl svg; do
+        for target in html md css ftl svg; do
             cargo "+$toolchain" test-fuzz --no-run "tests::fuzz_$target"
         done
         ;;

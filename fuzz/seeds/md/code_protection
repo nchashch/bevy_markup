@@ -1,0 +1,25 @@
+Intro
+
+```html
+{% include "should_not_resolve.md" %}
+{{ not_evaluated }}
+```
+
+~~~
+{% include "../../outside.md" %}
+~~~
+
+    indented {% include "ignored.md" %}
+
+``backtick ` {% include "ignored2.md" %} ``
+
+{% raw %}
+{% include "raw_ignored.md" %}
+{{ raw_expr }}
+{% endraw %}
+
+{# {% include "comment_ignored.md" %} #}
+
+Real value: {{ x }}
+---
+{"x":"ok"}

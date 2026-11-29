@@ -1,0 +1,20 @@
+{% if show %}
+    ## Indented **Heading**
+
+    {% for item in items %}
+        - **{{ item.name }}**: {{ item.count }}
+    {% endfor %}
+{% endif %}
+
+{% macro card(title) %}
+    ### **{{ title }}**
+{% endmacro %}
+{% macro wrap() %}
+<div>{{ caller() }}</div>
+{% endmacro %}
+{{ card("Hi") }}
+{% call wrap() %}
+    Indented **body** inside call
+{% endcall %}
+---
+{"show":true,"items":[{"name":"rope","count":1},{"name":"key","count":0}]}

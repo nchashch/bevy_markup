@@ -1,0 +1,4 @@
+- [a]: /url
+  {% for i in range(3) %}*item {{ i }}*{% endfor %}
+---
+{}

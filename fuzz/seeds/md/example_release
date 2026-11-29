@@ -1,0 +1,6 @@
+<article class="page" data-l10n-id="release-body">fallback</article>
+
+![cat](../shared/cat.png)
+
+---
+{"player":"Ada","version":"1.0","items":[{"name":"torch","count":3}],"notes":["a","b"]}

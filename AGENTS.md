@@ -108,7 +108,7 @@ src/
   md.rs            Markdown → HTML (ADR 0014, 0020): `to_html` / `to_html_template` (pulldown-cmark,
                    template syntax kept verbatim), `code_ranges`, `dedent_blocks` (ADR 0024)
   fuzz.rs          (`fuzzing` feature, `#[doc(hidden)]`) the fuzz harness: the internal glue
-                   called directly per input (html, css, ftl, svg targets)
+                   called directly per input (html, md, css, ftl, svg targets)
   ftl_check.rs     (ADR 0045) the load-time FTL safety check: a port of fluent-syntax 0.11.1's (unchanged in 0.12.0)
                    `parse_runtime` counting nesting (`MAX_FTL_NESTING` 64, UPSTREAM U2),
                    call width (`MAX_FTL_ARGUMENTS` 64, UPSTREAM U47), number literals'

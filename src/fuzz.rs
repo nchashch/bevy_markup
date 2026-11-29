@@ -43,6 +43,8 @@ fn fake_frame() -> Image {
 /// its parse must not panic either.
 pub fn render_html(source: &str, context_json: &str) -> Result<String, String> {
     let name = "fuzz/template.html";
+    let html_path = bevy::asset::AssetPath::from(name);
+    let _ = crate::template::resolve_references(&html_path, source, false);
     // Tighter limits for fuzzing iterations (ADR 0053): same bounds, fast
     // per-iteration budget.
     let defaults = crate::template::HtmlTemplateLimits::default();
@@ -89,6 +91,56 @@ pub fn render_html(source: &str, context_json: &str) -> Result<String, String> {
     let document = template.render(&context).map_err(|err| err.to_string())?;
     let _ = document.outline(&LocalizedText::default());
 
+    Ok(outline)
+}
+
+/// Full Markdown template pipeline: load-time `resolve_references` (which runs
+/// `md::template_code_ranges`), `md::to_html_template` (dedent + separate
+/// statements + `pulldown-cmark` CommonMark/GFM + raw HTML blocks), template
+/// compile + render (with `FuzzFluent` when `uses_fluent()`), `tl` parse +
+/// outline, plus the plain `md::to_html` path used by `markdown: true` Fluent
+/// bundles.
+pub fn render_md(source: &str, context_json: &str) -> Result<String, String> {
+    let md_path = bevy::asset::AssetPath::from("fuzz/template.md");
+    // Exercise the Markdown reference scanner (`md::template_code_ranges` +
+    // raw/comment/code protection); remote/unapproved errors are fine.
+    let _ = crate::template::resolve_references(&md_path, source, false);
+
+    // Plain Markdown → HTML path (used by `l10n.rs` `markdown: true` bundles).
+    let plain_html = crate::md::to_html(source);
+    let _ = crate::template::HtmlDocument::parse(plain_html);
+
+    // Load-time Markdown template conversion (dedent + pulldown-cmark + HTML
+    // blocks, template syntax preserved).
+    let md_source = crate::md::to_html_template(source);
+    let defaults = crate::template::HtmlTemplateLimits::default();
+    let limits = crate::tpl::RenderLimits {
+        max_steps: (defaults.max_steps / 16).max(1),
+        max_output_bytes: 1 << 20,
+        max_depth: defaults.max_depth,
+    };
+    let name = "fuzz/template.md";
+    let mut set = crate::tpl::TemplateSet::new();
+    set.add(name, &md_source).map_err(|err| err.to_string())?;
+    let value: serde_json::Value =
+        serde_json::from_str(context_json).map_err(|err| err.to_string())?;
+    let context = crate::html::TemplateContext::from_serialize(&value);
+    let template = HtmlTemplate {
+        set,
+        name: name.to_owned(),
+        limits,
+        autoescape: true,
+    };
+    let document = template.render(&context).map_err(|err| err.to_string())?;
+    let outline = document.outline(&LocalizedText::default());
+    if template.uses_fluent() {
+        let _ = template
+            .render_source_with_locale(&context, Some(&FuzzFluent))
+            .and_then(|html| {
+                let _ = crate::template::HtmlDocument::parse(html);
+                Ok(())
+            });
+    }
     Ok(outline)
 }
 

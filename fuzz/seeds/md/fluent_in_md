@@ -1,0 +1,9 @@
+# {% t "hp" who=who hp=hp %}Fallback **{{ who }}**{% endt %}
+
+{{ t("k", a=who, n=hp) }}
+
+{% t "missing" %}
+    Indented *Markdown* fallback for {{ who }}.
+{% endt %}
+---
+{"who":"Ada <the brave>","hp":10}

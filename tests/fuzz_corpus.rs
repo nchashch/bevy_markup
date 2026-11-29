@@ -82,3 +82,12 @@ fn replay_svg_corpus() {
         let _ = bevy_markup::fuzz::svg(svg.as_bytes());
     }
 }
+
+#[test]
+#[ignore = "replays thousands of corpus inputs; run for coverage"]
+fn replay_md_corpus() {
+    for text in corpus("md") {
+        let (source, context_json) = text.split_once("\n---\n").unwrap_or((&text, "{}"));
+        let _ = bevy_markup::fuzz::render_md(source, context_json);
+    }
+}

@@ -42,3 +42,10 @@ path = "fuzz_targets/ftl.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "md"
+path = "fuzz_targets/md.rs"
+test = false
+doc = false
+bench = false

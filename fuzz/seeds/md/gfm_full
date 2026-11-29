@@ -1,0 +1,16 @@
+# Heading {{ title }}
+
+Paragraph with *em*, **strong**, ~~strike~~, `inline {{ code }}`, and [link](https://example.com) + ![alt](icon.png).
+
+- [x] Done item
+- [ ] Todo {{ item }}
+
+> Blockquote with footnote[^1]
+
+| Key | Value |
+| --- | ---: |
+| hp  | {{ hp }} |
+
+[^1]: Footnote text.
+---
+{"title":"Log","item":"map","hp":7}

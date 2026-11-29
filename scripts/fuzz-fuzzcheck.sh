@@ -1,6 +1,6 @@
 #!/bin/sh
 # fuzzcheck (its own coverage sensor over `-C instrument-coverage`).
-# Usage: scripts/fuzz-fuzzcheck.sh <html|css|ftl|svg> [seconds]
+# Usage: scripts/fuzz-fuzzcheck.sh <html|md|css|ftl|svg> [seconds]
 #
 # Uses the vendored, patched fuzzcheck (see fuzzcheck/vendor/) and the
 # linker override in fuzzcheck/.cargo/config.toml.
@@ -8,8 +8,8 @@ set -eu
 cd "$(dirname "$0")/.."
 
 case "${1:-}" in
-    html|css|ftl|svg) target=$1 ;;
-    *) echo "usage: $0 <html|css|ftl|svg> [seconds=60]" >&2; exit 2 ;;
+    html|md|css|ftl|svg) target=$1 ;;
+    *) echo "usage: $0 <html|md|css|ftl|svg> [seconds=60]" >&2; exit 2 ;;
 esac
 duration=${2:-60}
 # CI pins a dated nightly (BEVY_MARKUP_NIGHTLY, see nightly.yml); locally, the

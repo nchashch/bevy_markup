@@ -57,6 +57,19 @@ mod tests {
         bevy_markup::fuzz::svg_target(&x);
     }
 
+    #[test_fuzz::test_fuzz]
+    fn fuzz_md(x: Vec<u8>) {
+        if x.len() > 64 * 1024 {
+            return;
+        }
+        let text = String::from_utf8_lossy(&x);
+        let (source, context_json) = match text.split_once("\n---\n") {
+            Some((source, context)) => (source, context),
+            None => (text.as_ref(), "{}"),
+        };
+        let _ = bevy_markup::fuzz::render_md(source, context_json);
+    }
+
     /// Seeds `fuzz_svg`'s corpus: random bytes almost never parse as XML,
     /// so the committed cargo-fuzz seeds run through the target once
     /// (`#[test_fuzz]` records each call's argument under target/corpus).
@@ -67,6 +80,19 @@ mod tests {
         for entry in std::fs::read_dir(seeds).expect("fuzz/seeds/svg") {
             let bytes = std::fs::read(entry.expect("a seed").path()).expect("a seed's bytes");
             fuzz_svg(bytes);
+            count += 1;
+        }
+        assert!(count > 0, "no seeds in {seeds}");
+    }
+
+    /// Seeds `fuzz_md`'s corpus from `fuzz/seeds/md/`.
+    #[test]
+    fn seed_md() {
+        let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/../fuzz/seeds/md");
+        let mut count = 0;
+        for entry in std::fs::read_dir(seeds).expect("fuzz/seeds/md") {
+            let bytes = std::fs::read(entry.expect("a seed").path()).expect("a seed's bytes");
+            fuzz_md(bytes);
             count += 1;
         }
         assert!(count > 0, "no seeds in {seeds}");

@@ -1,0 +1,12 @@
+# Mixed HTML & Markdown
+
+<div class="card">
+
+  **Bold** inside an HTML block with `code` and {{ name }}.
+
+  <button data-on-click="go" data-with="{{ json(id=id) }}">Go</button>
+</div>
+
+Inline <span class="badge">{{ count }}</span> and <br/> line break.
+---
+{"name":"<Ada>","id":42,"count":3}
