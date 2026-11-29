@@ -293,17 +293,22 @@ fn rgba_255(rgb: [f32; 3], alpha: f32) -> CssColor {
 }
 
 fn hex_color(hex: &str) -> Option<Color> {
-    let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
     let bytes = hex.as_bytes();
-    let digits: Vec<u8> = bytes.iter().map(|&c| digit(c)).collect::<Option<_>>()?;
-    let [r, g, b, a] = match digits.as_slice() {
+    if !matches!(bytes.len(), 3 | 4 | 6 | 8) {
+        return None;
+    }
+    let mut digits = [0u8; 8];
+    for (slot, &b) in digits.iter_mut().zip(bytes) {
+        *slot = (b as char).to_digit(16)? as u8;
+    }
+    let [r, g, b, a] = match &digits[..bytes.len()] {
         [r, g, b] => [r * 17, g * 17, b * 17, 255],
         [r, g, b, a] => [r * 17, g * 17, b * 17, a * 17],
         [r1, r2, g1, g2, b1, b2] => [r1 * 16 + r2, g1 * 16 + g2, b1 * 16 + b2, 255],
         [r1, r2, g1, g2, b1, b2, a1, a2] => {
             [r1 * 16 + r2, g1 * 16 + g2, b1 * 16 + b2, a1 * 16 + a2]
         }
-        _ => return None,
+        _ => unreachable!(),
     };
     Some(Color::srgba_u8(r, g, b, a))
 }

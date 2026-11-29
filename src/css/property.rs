@@ -23,8 +23,8 @@ use super::grid::{
     self, Grid, GridAutoFlow, GridLine, GridTemplate, GridTemplateAreas, TrackSize, TrackSizing,
 };
 use super::value::{
-    Lp, Numeric, Unit, parse_ident, parse_image, parse_integer, parse_lp, parse_non_negative,
-    parse_number, parse_numeric, parse_time,
+    Lp, Numeric, Unit, map_val, parse_ident, parse_image, parse_integer, parse_lp,
+    parse_non_negative, parse_number, parse_numeric, parse_time,
 };
 use super::{CssError, Parsed, invalid};
 use crate::cascade::{
@@ -143,8 +143,10 @@ pub(crate) enum Decl {
     Overflow([OverflowAxisDecl; 2]),
     OverflowX(OverflowAxisDecl),
     OverflowY(OverflowAxisDecl),
-    /// Sizes, margins, insets and `flex-basis`.
-    Lengths(Vec<(CalcProp, Length)>),
+    /// Single size, margin, inset, or `flex-basis`.
+    Length(CalcProp, Length),
+    /// Four-sided `margin` or `inset` shorthand.
+    FourLengths([(CalcProp, Length); 4]),
     JustifyContent(Option<JustifyContent>),
     AlignItems(Option<AlignItems>),
     AlignContent(Option<AlignContent>),
@@ -299,24 +301,11 @@ fn value<'i>(name: &str, input: &mut Parser<'i, '_>) -> Parsed<'i, Option<Decl>>
         "border-image-slice" => Decl::BorderImageSlice(border_image_slice(input)?),
         "border-image-repeat" => Decl::BorderImageRepeat(border_image_repeat(input)?),
         "border-image-width" => {
-            sides(input, |i| {
-                if i.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
-                    return Ok(());
-                }
-                if i.try_parse(parse_non_negative).is_ok() {
-                    return Ok(());
-                }
-                non_negative_lp(i).map(drop)
-            })?;
+            sides(input, |i| border_image_side(i, true))?;
             Decl::BorderImageIgnored
         }
         "border-image-outset" => {
-            sides(input, |i| {
-                if i.try_parse(parse_non_negative).is_ok() {
-                    return Ok(());
-                }
-                non_negative_lp(i).map(drop)
-            })?;
+            sides(input, |i| border_image_side(i, false))?;
             Decl::BorderImageIgnored
         }
         "border-width" => Decl::BorderWidth(sides(input, line_width)?),
@@ -341,10 +330,12 @@ fn value<'i>(name: &str, input: &mut Parser<'i, '_>) -> Parsed<'i, Option<Decl>>
         }
         "display" => Decl::Display(display(input)?),
         "visibility" => {
-            Decl::Visibility(match keyword(input, &["visible", "hidden", "collapse"])? {
-                0 => Some(true),
-                1 => Some(false),
-                _ => None,
+            let ident = input.expect_ident()?;
+            Decl::Visibility(cssparser::match_ignore_ascii_case! { ident,
+                "visible" => Some(true),
+                "hidden" => Some(false),
+                "collapse" => None,
+                _ => return invalid(input),
             })
         }
         "transition" => Decl::Transition(transition(input)?),
@@ -382,7 +373,7 @@ fn value<'i>(name: &str, input: &mut Parser<'i, '_>) -> Parsed<'i, Option<Decl>>
         }
         "flex-grow" => Decl::FlexGrow(parse_non_negative(input)?),
         "flex-shrink" => Decl::FlexShrink(parse_non_negative(input)?),
-        "flex-basis" => Decl::Lengths(vec![(FlexBasis, flex_basis(input)?)]),
+        "flex-basis" => Decl::Length(FlexBasis, flex_basis(input)?),
         "flex" => flex(input)?,
         "overflow" => {
             let x = overflow_keyword(input)?;
@@ -391,65 +382,61 @@ fn value<'i>(name: &str, input: &mut Parser<'i, '_>) -> Parsed<'i, Option<Decl>>
         }
         "overflow-x" => Decl::OverflowX(overflow_keyword(input)?),
         "overflow-y" => Decl::OverflowY(overflow_keyword(input)?),
-        "width" => Decl::Lengths(vec![(Width, size(input, false)?)]),
-        "height" => Decl::Lengths(vec![(Height, size(input, false)?)]),
-        "min-width" => Decl::Lengths(vec![(MinWidth, size(input, false)?)]),
-        "min-height" => Decl::Lengths(vec![(MinHeight, size(input, false)?)]),
-        "max-width" => Decl::Lengths(vec![(MaxWidth, size(input, true)?)]),
-        "max-height" => Decl::Lengths(vec![(MaxHeight, size(input, true)?)]),
+        "width" => Decl::Length(Width, size(input, false)?),
+        "height" => Decl::Length(Height, size(input, false)?),
+        "min-width" => Decl::Length(MinWidth, size(input, false)?),
+        "min-height" => Decl::Length(MinHeight, size(input, false)?),
+        "max-width" => Decl::Length(MaxWidth, size(input, true)?),
+        "max-height" => Decl::Length(MaxHeight, size(input, true)?),
         "margin" => {
             let [t, r, b, l] = sides(input, auto_length)?;
-            Decl::Lengths(vec![
+            Decl::FourLengths([
                 (MarginTop, t),
                 (MarginRight, r),
                 (MarginBottom, b),
                 (MarginLeft, l),
             ])
         }
-        "margin-top" => Decl::Lengths(vec![(MarginTop, auto_length(input)?)]),
-        "margin-right" => Decl::Lengths(vec![(MarginRight, auto_length(input)?)]),
-        "margin-bottom" => Decl::Lengths(vec![(MarginBottom, auto_length(input)?)]),
-        "margin-left" => Decl::Lengths(vec![(MarginLeft, auto_length(input)?)]),
+        "margin-top" => Decl::Length(MarginTop, auto_length(input)?),
+        "margin-right" => Decl::Length(MarginRight, auto_length(input)?),
+        "margin-bottom" => Decl::Length(MarginBottom, auto_length(input)?),
+        "margin-left" => Decl::Length(MarginLeft, auto_length(input)?),
         "inset" => {
             let [t, r, b, l] = sides(input, auto_length)?;
-            Decl::Lengths(vec![(Top, t), (Right, r), (Bottom, b), (Left, l)])
+            Decl::FourLengths([(Top, t), (Right, r), (Bottom, b), (Left, l)])
         }
-        "top" => Decl::Lengths(vec![(Top, auto_length(input)?)]),
-        "right" => Decl::Lengths(vec![(Right, auto_length(input)?)]),
-        "bottom" => Decl::Lengths(vec![(Bottom, auto_length(input)?)]),
-        "left" => Decl::Lengths(vec![(Left, auto_length(input)?)]),
+        "top" => Decl::Length(Top, auto_length(input)?),
+        "right" => Decl::Length(Right, auto_length(input)?),
+        "bottom" => Decl::Length(Bottom, auto_length(input)?),
+        "left" => Decl::Length(Left, auto_length(input)?),
         "justify-content" => Decl::JustifyContent(justify_content(input)?),
         "align-content" => Decl::AlignContent(align_content(input)?),
         "align-items" => Decl::AlignItems(align_items(input)?),
         "align-self" => Decl::AlignSelf(align_self(input)?),
         "justify-items" => Decl::JustifyItems(justify_items(input)?),
         "justify-self" => Decl::JustifySelf(justify_self(input)?),
-        "box-sizing" => Decl::BoxSizing(match keyword(input, &["content-box", "border-box"])? {
-            0 => BoxSizing::ContentBox,
-            _ => BoxSizing::BorderBox,
-        }),
-        "position" => Decl::Position(
-            match keyword(
-                input,
-                &[
-                    "static",
-                    "relative",
-                    "absolute",
-                    "fixed",
-                    "sticky",
-                    "-webkit-sticky",
-                ],
-            )? {
-                0 => Some(CssPosition::Static),
-                1 => Some(CssPosition::Relative),
-                2 => Some(CssPosition::Absolute),
-                3 => Some(CssPosition::Fixed),
-                _ => {
+        "box-sizing" => {
+            let ident = input.expect_ident()?;
+            Decl::BoxSizing(cssparser::match_ignore_ascii_case! { ident,
+                "content-box" => BoxSizing::ContentBox,
+                "border-box" => BoxSizing::BorderBox,
+                _ => return invalid(input),
+            })
+        }
+        "position" => {
+            let ident = input.expect_ident()?;
+            Decl::Position(cssparser::match_ignore_ascii_case! { ident,
+                "static" => Some(CssPosition::Static),
+                "relative" => Some(CssPosition::Relative),
+                "absolute" => Some(CssPosition::Absolute),
+                "fixed" => Some(CssPosition::Fixed),
+                "sticky" | "-webkit-sticky" => {
                     bevy::log::debug!("html css: unsupported position sticky");
                     None
-                }
-            },
-        ),
+                },
+                _ => return invalid(input),
+            })
+        }
         "z-index" => Decl::ZIndex(
             if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
                 None
@@ -549,24 +536,22 @@ fn non_negative_lp<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Lp> {
         return invalid(input);
     }
     Ok(match lp {
-        Lp::Calc(Some(CalcExpr::Val(val))) => Lp::Calc(Some(CalcExpr::Val(non_negative_val(val)))),
+        Lp::Calc(Some(CalcExpr::Val(val))) => {
+            Lp::Calc(Some(CalcExpr::Val(map_val(val, |v| v.max(0.0)))))
+        }
         other => other,
     })
 }
 
-/// Clamps a single folded `Val` to `>= 0` (CSS Values 4 range clamping).
-fn non_negative_val(val: Val) -> Val {
-    match val {
-        Val::Px(v) => Val::Px(v.max(0.0)),
-        Val::Percent(v) => Val::Percent(v.max(0.0)),
-        Val::Em(v) => Val::Em(v.max(0.0)),
-        Val::Rem(v) => Val::Rem(v.max(0.0)),
-        Val::Vw(v) => Val::Vw(v.max(0.0)),
-        Val::Vh(v) => Val::Vh(v.max(0.0)),
-        Val::VMin(v) => Val::VMin(v.max(0.0)),
-        Val::VMax(v) => Val::VMax(v.max(0.0)),
-        Val::Auto => Val::Auto,
+/// One side of `border-image-width` (`allow_auto: true`) or `border-image-outset`.
+fn border_image_side<'i>(input: &mut Parser<'i, '_>, allow_auto: bool) -> Parsed<'i, ()> {
+    if allow_auto && input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
+        return Ok(());
     }
+    if input.try_parse(parse_non_negative).is_ok() {
+        return Ok(());
+    }
+    non_negative_lp(input).map(drop)
 }
 
 /// `width`/`height`/`min-*` (`max`: `max-*`, where `none` replaces `auto`).
@@ -672,34 +657,36 @@ fn flex<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Decl> {
 }
 
 fn flex_direction<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, FlexDirection> {
-    Ok(
-        match keyword(input, &["row", "row-reverse", "column", "column-reverse"])? {
-            0 => FlexDirection::Row,
-            1 => FlexDirection::RowReverse,
-            2 => FlexDirection::Column,
-            _ => FlexDirection::ColumnReverse,
-        },
-    )
+    let ident = input.expect_ident()?;
+    Ok(cssparser::match_ignore_ascii_case! { ident,
+        "row" => FlexDirection::Row,
+        "row-reverse" => FlexDirection::RowReverse,
+        "column" => FlexDirection::Column,
+        "column-reverse" => FlexDirection::ColumnReverse,
+        _ => return invalid(input),
+    })
 }
 
 fn flex_wrap<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, FlexWrap> {
-    Ok(match keyword(input, &["nowrap", "wrap", "wrap-reverse"])? {
-        0 => FlexWrap::NoWrap,
-        1 => FlexWrap::Wrap,
-        _ => FlexWrap::WrapReverse,
+    let ident = input.expect_ident()?;
+    Ok(cssparser::match_ignore_ascii_case! { ident,
+        "nowrap" => FlexWrap::NoWrap,
+        "wrap" => FlexWrap::Wrap,
+        "wrap-reverse" => FlexWrap::WrapReverse,
+        _ => return invalid(input),
     })
 }
 
 fn overflow_keyword<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, OverflowAxisDecl> {
-    Ok(
-        match keyword(input, &["visible", "hidden", "clip", "scroll", "auto"])? {
-            0 => OverflowAxisDecl::Visible,
-            1 => OverflowAxisDecl::Hidden,
-            2 => OverflowAxisDecl::Clip,
-            3 => OverflowAxisDecl::Scroll,
-            _ => OverflowAxisDecl::Auto,
-        },
-    )
+    let ident = input.expect_ident()?;
+    Ok(cssparser::match_ignore_ascii_case! { ident,
+        "visible" => OverflowAxisDecl::Visible,
+        "hidden" => OverflowAxisDecl::Hidden,
+        "clip" => OverflowAxisDecl::Clip,
+        "scroll" => OverflowAxisDecl::Scroll,
+        "auto" => OverflowAxisDecl::Auto,
+        _ => return invalid(input),
+    })
 }
 
 /// `padding` sides: absolute lengths only (`%` and font-relative units
@@ -789,45 +776,9 @@ fn outline<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Decl> {
 /// `border-radius`: one to four horizontal radii, optionally `/` and one
 /// to four vertical ones.
 fn border_radius<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, [Option<(Val, Val)>; 4]> {
-    let corners = |input: &mut Parser<'i, '_>| -> Parsed<'i, [Lp; 4]> {
-        let mut list = vec![non_negative_lp(input)?];
-        while list.len() < 4
-            && let Ok(lp) = input.try_parse(non_negative_lp)
-        {
-            list.push(lp);
-        }
-        // CSS's corner expansion: top-left, top-right, bottom-right,
-        // bottom-left.
-        Ok(match list.len() {
-            1 => [
-                list[0].clone(),
-                list[0].clone(),
-                list[0].clone(),
-                list[0].clone(),
-            ],
-            2 => [
-                list[0].clone(),
-                list[1].clone(),
-                list[0].clone(),
-                list[1].clone(),
-            ],
-            3 => [
-                list[0].clone(),
-                list[1].clone(),
-                list[2].clone(),
-                list[1].clone(),
-            ],
-            _ => [
-                list[0].clone(),
-                list[1].clone(),
-                list[2].clone(),
-                list[3].clone(),
-            ],
-        })
-    };
-    let horizontal = corners(input)?;
+    let horizontal = sides(input, non_negative_lp)?;
     let vertical = if input.try_parse(|i| i.expect_delim('/')).is_ok() {
-        corners(input)?
+        sides(input, non_negative_lp)?
     } else {
         horizontal.clone()
     };
@@ -933,38 +884,92 @@ fn display_pair(outside: &str, inside: &str) -> Option<Display> {
     }
 }
 
-/// `justify-content`.
-fn justify_content<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<JustifyContent>> {
+/// A `<content-distribution>` or `<content-position>` value shared by
+/// `justify-content` and `align-content`.
+enum ContentAlign {
+    Default,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+    Stretch,
+    Center,
+    Start,
+    End,
+    FlexStart,
+    FlexEnd,
+}
+
+fn content_align<'i>(
+    input: &mut Parser<'i, '_>,
+    allow_baseline: bool,
+    allow_left_right: bool,
+) -> Parsed<'i, Option<ContentAlign>> {
     let word = parse_ident(input)?;
+    if allow_baseline && baseline(input, &word)?.is_some() {
+        bevy::log::debug!("html css: unsupported align-content baseline");
+        return Ok(None);
+    }
     if let Some(value) = match word.as_str() {
-        "normal" => Some(JustifyContent::Default),
-        "space-between" => Some(JustifyContent::SpaceBetween),
-        "space-around" => Some(JustifyContent::SpaceAround),
-        "space-evenly" => Some(JustifyContent::SpaceEvenly),
-        "stretch" => Some(JustifyContent::Stretch),
+        "normal" => Some(ContentAlign::Default),
+        "space-between" => Some(ContentAlign::SpaceBetween),
+        "space-around" => Some(ContentAlign::SpaceAround),
+        "space-evenly" => Some(ContentAlign::SpaceEvenly),
+        "stretch" => Some(ContentAlign::Stretch),
         _ => None,
     } {
         return Ok(Some(value));
     }
-    let position = with_overflow(input, &word, |w| {
+    with_overflow(input, &word, allow_left_right, |w| {
         Some(match w {
-            "center" => JustifyContent::Center,
-            "start" => JustifyContent::Start,
-            "end" => JustifyContent::End,
-            "flex-start" => JustifyContent::FlexStart,
-            "flex-end" => JustifyContent::FlexEnd,
+            "center" => ContentAlign::Center,
+            "start" => ContentAlign::Start,
+            "end" => ContentAlign::End,
+            "flex-start" => ContentAlign::FlexStart,
+            "flex-end" => ContentAlign::FlexEnd,
             _ => return None,
         })
-    })?;
-    Ok(position)
+    })
+}
+
+/// `justify-content`.
+fn justify_content<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<JustifyContent>> {
+    Ok(content_align(input, false, true)?.map(|v| match v {
+        ContentAlign::Default => JustifyContent::Default,
+        ContentAlign::SpaceBetween => JustifyContent::SpaceBetween,
+        ContentAlign::SpaceAround => JustifyContent::SpaceAround,
+        ContentAlign::SpaceEvenly => JustifyContent::SpaceEvenly,
+        ContentAlign::Stretch => JustifyContent::Stretch,
+        ContentAlign::Center => JustifyContent::Center,
+        ContentAlign::Start => JustifyContent::Start,
+        ContentAlign::End => JustifyContent::End,
+        ContentAlign::FlexStart => JustifyContent::FlexStart,
+        ContentAlign::FlexEnd => JustifyContent::FlexEnd,
+    }))
+}
+
+fn align_content<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<AlignContent>> {
+    Ok(content_align(input, true, false)?.map(|v| match v {
+        ContentAlign::Default => AlignContent::Default,
+        ContentAlign::SpaceBetween => AlignContent::SpaceBetween,
+        ContentAlign::SpaceAround => AlignContent::SpaceAround,
+        ContentAlign::SpaceEvenly => AlignContent::SpaceEvenly,
+        ContentAlign::Stretch => AlignContent::Stretch,
+        ContentAlign::Center => AlignContent::Center,
+        ContentAlign::Start => AlignContent::Start,
+        ContentAlign::End => AlignContent::End,
+        ContentAlign::FlexStart => AlignContent::FlexStart,
+        ContentAlign::FlexEnd => AlignContent::FlexEnd,
+    }))
 }
 
 /// An `<overflow-position>?` (`safe`/`unsafe`) before a position keyword:
-/// `word` is the first keyword read. `None` when the position is valid
-/// but unmapped (`left`/`right`).
+/// `word` is the first keyword read. When `allow_left_right` is true, `left`
+/// and `right` are valid but unmapped (`Ok(None)`); otherwise they are invalid
+/// (e.g. `align-content: safe left`).
 fn with_overflow<'i, T>(
     input: &mut Parser<'i, '_>,
     word: &str,
+    allow_left_right: bool,
     position: impl Fn(&str) -> Option<T>,
 ) -> Parsed<'i, Option<T>> {
     let word = if word == "safe" || word == "unsafe" {
@@ -975,7 +980,7 @@ fn with_overflow<'i, T>(
     if let Some(value) = position(&word) {
         return Ok(Some(value));
     }
-    if word == "left" || word == "right" {
+    if allow_left_right && (word == "left" || word == "right") {
         bevy::log::debug!("html css: unsupported alignment left/right");
         return Ok(None);
     }
@@ -996,41 +1001,6 @@ fn baseline<'i>(input: &mut Parser<'i, '_>, word: &str) -> Parsed<'i, Option<boo
             Some(false)
         }
         _ => None,
-    })
-}
-
-fn align_content<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<AlignContent>> {
-    let word = parse_ident(input)?;
-    if baseline(input, &word)?.is_some() {
-        bevy::log::debug!("html css: unsupported align-content baseline");
-        return Ok(None);
-    }
-    if let Some(value) = match word.as_str() {
-        "normal" => Some(AlignContent::Default),
-        "space-between" => Some(AlignContent::SpaceBetween),
-        "space-around" => Some(AlignContent::SpaceAround),
-        "space-evenly" => Some(AlignContent::SpaceEvenly),
-        "stretch" => Some(AlignContent::Stretch),
-        _ => None,
-    } {
-        return Ok(Some(value));
-    }
-    with_overflow(input, &word, |w| {
-        Some(match w {
-            "center" => AlignContent::Center,
-            "start" => AlignContent::Start,
-            "end" => AlignContent::End,
-            "flex-start" => AlignContent::FlexStart,
-            "flex-end" => AlignContent::FlexEnd,
-            _ => return None,
-        })
-    })
-    .and_then(|value| {
-        if matches!(word.as_str(), "left" | "right") {
-            invalid(input)
-        } else {
-            Ok(value)
-        }
     })
 }
 
@@ -1058,77 +1028,44 @@ fn self_position(word: &str) -> Option<SelfPos> {
     })
 }
 
-fn align_items<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<AlignItems>> {
-    let word = parse_ident(input)?;
-    match word.as_str() {
-        "normal" => return Ok(Some(AlignItems::Default)),
-        "stretch" => return Ok(Some(AlignItems::Stretch)),
-        _ => {}
-    }
-    if let Some(first) = baseline(input, &word)? {
-        if !first {
-            bevy::log::debug!("html css: unsupported last baseline");
-        }
-        return Ok(first.then_some(AlignItems::Baseline));
-    }
-    let value = with_overflow(input, &word, |w| {
-        Some(match self_position(w)? {
-            SelfPos::Center => AlignItems::Center,
-            SelfPos::Start | SelfPos::SelfStart => AlignItems::Start,
-            SelfPos::End | SelfPos::SelfEnd => AlignItems::End,
-            SelfPos::FlexStart => AlignItems::FlexStart,
-            SelfPos::FlexEnd => AlignItems::FlexEnd,
-        })
-    })?;
-    if value.is_none() {
-        return invalid(input);
-    }
-    Ok(value)
+/// Shared item/self alignment parser for `align-items`, `align-self`,
+/// `justify-items`, and `justify-self`.
+enum ItemAlign {
+    Auto,
+    Default,
+    Stretch,
+    Baseline,
+    Pos(SelfPos),
 }
 
-fn align_self<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<AlignSelf>> {
+fn item_align<'i>(
+    input: &mut Parser<'i, '_>,
+    is_self: bool,
+    allow_left_right: bool,
+    allow_legacy: bool,
+) -> Parsed<'i, Option<ItemAlign>> {
     let word = parse_ident(input)?;
     match word.as_str() {
-        "auto" => return Ok(Some(AlignSelf::Auto)),
-        // `normal` behaves as `stretch` for flex items.
-        "normal" | "stretch" => return Ok(Some(AlignSelf::Stretch)),
-        _ => {}
-    }
-    if let Some(first) = baseline(input, &word)? {
-        if !first {
-            bevy::log::debug!("html css: unsupported last baseline");
+        "auto" if is_self => return Ok(Some(ItemAlign::Auto)),
+        "normal" => {
+            return Ok(Some(if is_self {
+                // `normal` behaves as `stretch` for flex/grid items.
+                ItemAlign::Stretch
+            } else {
+                ItemAlign::Default
+            }));
         }
-        return Ok(first.then_some(AlignSelf::Baseline));
-    }
-    let value = with_overflow(input, &word, |w| {
-        Some(match self_position(w)? {
-            SelfPos::Center => AlignSelf::Center,
-            SelfPos::Start | SelfPos::SelfStart => AlignSelf::Start,
-            SelfPos::End | SelfPos::SelfEnd => AlignSelf::End,
-            SelfPos::FlexStart => AlignSelf::FlexStart,
-            SelfPos::FlexEnd => AlignSelf::FlexEnd,
-        })
-    })?;
-    if value.is_none() {
-        return invalid(input);
-    }
-    Ok(value)
-}
-
-fn justify_items<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<JustifyItems>> {
-    let word = parse_ident(input)?;
-    match word.as_str() {
-        "normal" => return Ok(Some(JustifyItems::Default)),
-        "stretch" => return Ok(Some(JustifyItems::Stretch)),
-        "legacy" => {
+        "stretch" => return Ok(Some(ItemAlign::Stretch)),
+        "legacy" if allow_legacy => {
             let _ = input.try_parse(|i| keyword(i, &["left", "right", "center"]));
             bevy::log::debug!("html css: unsupported justify-items legacy");
             return Ok(None);
         }
         "left" | "right" | "center"
-            if input
-                .try_parse(|i| i.expect_ident_matching("legacy"))
-                .is_ok() =>
+            if allow_legacy
+                && input
+                    .try_parse(|i| i.expect_ident_matching("legacy"))
+                    .is_ok() =>
         {
             bevy::log::debug!("html css: unsupported justify-items legacy");
             return Ok(None);
@@ -1137,69 +1074,82 @@ fn justify_items<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<JustifyIte
     }
     if let Some(first) = baseline(input, &word)? {
         if !first {
-            bevy::log::debug!("html css: unsupported justify-items last baseline");
+            bevy::log::debug!("html css: unsupported last baseline");
         }
-        return Ok(first.then_some(JustifyItems::Baseline));
+        return Ok(first.then_some(ItemAlign::Baseline));
     }
-    with_overflow(input, &word, |w| {
-        Some(match self_position(w)? {
-            SelfPos::Center => JustifyItems::Center,
-            SelfPos::Start | SelfPos::SelfStart | SelfPos::FlexStart => JustifyItems::Start,
-            SelfPos::End | SelfPos::SelfEnd | SelfPos::FlexEnd => JustifyItems::End,
-        })
+    with_overflow(input, &word, allow_left_right, |w| {
+        self_position(w).map(ItemAlign::Pos)
     })
 }
 
-fn justify_self<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<JustifySelf>> {
-    let word = parse_ident(input)?;
-    match word.as_str() {
-        "auto" => return Ok(Some(JustifySelf::Auto)),
-        // `normal` behaves as `stretch` for grid items.
-        "normal" | "stretch" => return Ok(Some(JustifySelf::Stretch)),
-        _ => {}
-    }
-    if let Some(first) = baseline(input, &word)? {
-        if !first {
-            bevy::log::debug!("html css: unsupported justify-self last baseline");
+fn align_items<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<AlignItems>> {
+    Ok(item_align(input, false, false, false)?.map(|v| match v {
+        ItemAlign::Default | ItemAlign::Auto => AlignItems::Default,
+        ItemAlign::Stretch => AlignItems::Stretch,
+        ItemAlign::Baseline => AlignItems::Baseline,
+        ItemAlign::Pos(SelfPos::Center) => AlignItems::Center,
+        ItemAlign::Pos(SelfPos::Start | SelfPos::SelfStart) => AlignItems::Start,
+        ItemAlign::Pos(SelfPos::End | SelfPos::SelfEnd) => AlignItems::End,
+        ItemAlign::Pos(SelfPos::FlexStart) => AlignItems::FlexStart,
+        ItemAlign::Pos(SelfPos::FlexEnd) => AlignItems::FlexEnd,
+    }))
+}
+
+fn align_self<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<AlignSelf>> {
+    Ok(item_align(input, true, false, false)?.map(|v| match v {
+        ItemAlign::Auto | ItemAlign::Default => AlignSelf::Auto,
+        ItemAlign::Stretch => AlignSelf::Stretch,
+        ItemAlign::Baseline => AlignSelf::Baseline,
+        ItemAlign::Pos(SelfPos::Center) => AlignSelf::Center,
+        ItemAlign::Pos(SelfPos::Start | SelfPos::SelfStart) => AlignSelf::Start,
+        ItemAlign::Pos(SelfPos::End | SelfPos::SelfEnd) => AlignSelf::End,
+        ItemAlign::Pos(SelfPos::FlexStart) => AlignSelf::FlexStart,
+        ItemAlign::Pos(SelfPos::FlexEnd) => AlignSelf::FlexEnd,
+    }))
+}
+
+fn justify_items<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<JustifyItems>> {
+    Ok(item_align(input, false, true, true)?.map(|v| match v {
+        ItemAlign::Default | ItemAlign::Auto => JustifyItems::Default,
+        ItemAlign::Stretch => JustifyItems::Stretch,
+        ItemAlign::Baseline => JustifyItems::Baseline,
+        ItemAlign::Pos(SelfPos::Center) => JustifyItems::Center,
+        ItemAlign::Pos(SelfPos::Start | SelfPos::SelfStart | SelfPos::FlexStart) => {
+            JustifyItems::Start
         }
-        return Ok(first.then_some(JustifySelf::Baseline));
-    }
-    with_overflow(input, &word, |w| {
-        Some(match self_position(w)? {
-            SelfPos::Center => JustifySelf::Center,
-            SelfPos::Start | SelfPos::SelfStart | SelfPos::FlexStart => JustifySelf::Start,
-            SelfPos::End | SelfPos::SelfEnd | SelfPos::FlexEnd => JustifySelf::End,
-        })
-    })
+        ItemAlign::Pos(SelfPos::End | SelfPos::SelfEnd | SelfPos::FlexEnd) => JustifyItems::End,
+    }))
+}
+
+fn justify_self<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<JustifySelf>> {
+    Ok(item_align(input, true, true, false)?.map(|v| match v {
+        ItemAlign::Auto | ItemAlign::Default => JustifySelf::Auto,
+        ItemAlign::Stretch => JustifySelf::Stretch,
+        ItemAlign::Baseline => JustifySelf::Baseline,
+        ItemAlign::Pos(SelfPos::Center) => JustifySelf::Center,
+        ItemAlign::Pos(SelfPos::Start | SelfPos::SelfStart | SelfPos::FlexStart) => {
+            JustifySelf::Start
+        }
+        ItemAlign::Pos(SelfPos::End | SelfPos::SelfEnd | SelfPos::FlexEnd) => JustifySelf::End,
+    }))
 }
 
 /// `text-align`: `start`/`end` map to `left`/`right` (bevy_markup's text is
 /// left-to-right).
 fn text_align<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<TextAlignSpec>> {
-    Ok(
-        match keyword(
-            input,
-            &[
-                "start",
-                "left",
-                "end",
-                "right",
-                "center",
-                "justify",
-                "match-parent",
-                "justify-all",
-            ],
-        )? {
-            0 | 1 => Some(TextAlignSpec::Left),
-            2 | 3 => Some(TextAlignSpec::Right),
-            4 => Some(TextAlignSpec::Center),
-            5 => Some(TextAlignSpec::Justify),
-            _ => {
-                bevy::log::debug!("html css: unsupported text-align value");
-                None
-            }
+    let ident = input.expect_ident()?;
+    Ok(cssparser::match_ignore_ascii_case! { ident,
+        "start" | "left" => Some(TextAlignSpec::Left),
+        "end" | "right" => Some(TextAlignSpec::Right),
+        "center" => Some(TextAlignSpec::Center),
+        "justify" => Some(TextAlignSpec::Justify),
+        "match-parent" | "justify-all" => {
+            bevy::log::debug!("html css: unsupported text-align value");
+            None
         },
-    )
+        _ => return invalid(input),
+    })
 }
 
 /// `line-height`: `normal`, a number, a length or a percentage.
@@ -1293,28 +1243,18 @@ fn text_transform<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<TextTrans
 }
 
 fn white_space<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<WhiteSpaceSpec>> {
-    Ok(
-        match keyword(
-            input,
-            &[
-                "normal",
-                "pre",
-                "nowrap",
-                "pre-wrap",
-                "break-spaces",
-                "pre-line",
-            ],
-        )? {
-            0 => Some(WhiteSpaceSpec::Normal),
-            1 => Some(WhiteSpaceSpec::Preserve),
-            2 => Some(WhiteSpaceSpec::NoWrap),
-            3 => Some(WhiteSpaceSpec::PreserveWrap),
-            _ => {
-                bevy::log::debug!("html css: unsupported white-space value");
-                None
-            }
+    let ident = input.expect_ident()?;
+    Ok(cssparser::match_ignore_ascii_case! { ident,
+        "normal" => Some(WhiteSpaceSpec::Normal),
+        "pre" => Some(WhiteSpaceSpec::Preserve),
+        "nowrap" => Some(WhiteSpaceSpec::NoWrap),
+        "pre-wrap" => Some(WhiteSpaceSpec::PreserveWrap),
+        "break-spaces" | "pre-line" => {
+            bevy::log::debug!("html css: unsupported white-space value");
+            None
         },
-    )
+        _ => return invalid(input),
+    })
 }
 
 /// `list-style-type`: `none`, a counter style or a string; the crate draws
@@ -1434,47 +1374,32 @@ fn font_family<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Vec<FamilyRef>> {
 /// `font-size`: `px`, `em`, `rem`, `%`, the absolute keywords (`medium` =
 /// 16px) and `smaller`/`larger`. Other units are valid, unsupported.
 fn font_size<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<FontSizeSpec>> {
-    if let Ok(index) = input.try_parse(|i| {
-        keyword(
-            i,
-            &[
-                "xx-small",
-                "x-small",
-                "small",
-                "medium",
-                "large",
-                "x-large",
-                "xx-large",
-                "xxx-large",
-                "smaller",
-                "larger",
-            ],
-        )
+    if let Ok(spec) = input.try_parse(|i| {
+        let ident = i.expect_ident()?;
+        Ok::<_, super::Error<'i>>(cssparser::match_ignore_ascii_case! { ident,
+            "xx-small" => FontSizeSpec::Px(9.0),
+            "x-small" => FontSizeSpec::Px(10.0),
+            "small" => FontSizeSpec::Px(13.0),
+            "medium" => FontSizeSpec::Px(16.0),
+            "large" => FontSizeSpec::Px(18.0),
+            "x-large" => FontSizeSpec::Px(24.0),
+            "xx-large" => FontSizeSpec::Px(32.0),
+            "xxx-large" => FontSizeSpec::Px(48.0),
+            "smaller" => FontSizeSpec::Inherited(1.0 / 1.2),
+            "larger" => FontSizeSpec::Inherited(1.2),
+            _ => return invalid(i),
+        })
     }) {
-        return Ok(Some(match index {
-            8 => FontSizeSpec::Inherited(1.0 / 1.2),
-            9 => FontSizeSpec::Inherited(1.2),
-            index => FontSizeSpec::Px([9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0][index]),
-        }));
+        return Ok(Some(spec));
     }
-    Ok(match non_negative_lp(input)? {
-        Lp::Dim(px, Unit::Px | Unit::Abs) => Some(FontSizeSpec::Px(px)),
-        Lp::Dim(em, Unit::Em) => Some(FontSizeSpec::Inherited(em)),
-        Lp::Dim(rem, Unit::Rem) => Some(FontSizeSpec::Root(rem)),
-        Lp::Percent(p) => Some(FontSizeSpec::Inherited(p / 100.0)),
-        Lp::Calc(Some(CalcExpr::Val(val))) => match val {
-            Val::Px(px) => Some(FontSizeSpec::Px(px)),
-            Val::Em(em) => Some(FontSizeSpec::Inherited(em)),
-            Val::Rem(rem) => Some(FontSizeSpec::Root(rem)),
-            Val::Percent(p) => Some(FontSizeSpec::Inherited(p / 100.0)),
-            _ => None,
-        },
-        Lp::Calc(_) => {
-            bevy::log::debug!("html css: calc() font-size unsupported");
-            None
-        }
-        Lp::Dim(..) => {
-            bevy::log::debug!("html css: unsupported font-size unit");
+    let lp = non_negative_lp(input)?;
+    Ok(match lp.val() {
+        Some(Val::Px(px)) => Some(FontSizeSpec::Px(px)),
+        Some(Val::Em(em)) => Some(FontSizeSpec::Inherited(em)),
+        Some(Val::Rem(rem)) => Some(FontSizeSpec::Root(rem)),
+        Some(Val::Percent(p)) => Some(FontSizeSpec::Inherited(p / 100.0)),
+        _ => {
+            bevy::log::debug!("html css: unsupported font-size value");
             None
         }
     })
@@ -1483,8 +1408,15 @@ fn font_size<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<FontSizeSpec>>
 /// `font-weight` → bold: above 500 prefers the heavier face (CSS font
 /// matching).
 fn font_weight<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, bool> {
-    if let Ok(index) = input.try_parse(|i| keyword(i, &["normal", "bold", "bolder", "lighter"])) {
-        return Ok(matches!(index, 1 | 2));
+    if let Ok(bold) = input.try_parse(|i| {
+        let ident = i.expect_ident()?;
+        Ok::<_, super::Error<'i>>(cssparser::match_ignore_ascii_case! { ident,
+            "normal" | "lighter" => false,
+            "bold" | "bolder" => true,
+            _ => return invalid(i),
+        })
+    }) {
+        return Ok(bold);
     }
     let weight = parse_number(input)?;
     if !(1.0..=1000.0).contains(&weight) {
@@ -1495,13 +1427,18 @@ fn font_weight<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, bool> {
 
 /// `font-style` → italic: anything but `normal`.
 fn font_style<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, bool> {
-    match keyword(input, &["normal", "italic", "oblique"])? {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => {
-            if let Ok(Numeric::Angle(_)) = input.try_parse(parse_numeric) {}
+    let ident = input.expect_ident()?;
+    cssparser::match_ignore_ascii_case! { ident,
+        "normal" => Ok(false),
+        "italic" => Ok(true),
+        "oblique" => {
+            let _ = input.try_parse(|i| match parse_numeric(i)? {
+                Numeric::Angle(_) => Ok(()),
+                _ => invalid(i),
+            });
             Ok(true)
-        }
+        },
+        _ => invalid(input),
     }
 }
 
@@ -1600,20 +1537,17 @@ fn background_repeat<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, (bool, bool)>
 
 /// One `background-clip` layer.
 fn background_clip<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<VisualBox>> {
-    Ok(
-        match keyword(
-            input,
-            &["border-box", "border", "padding-box", "content-box", "text"],
-        )? {
-            0 | 1 => Some(VisualBox::BorderBox),
-            2 => Some(VisualBox::PaddingBox),
-            3 => Some(VisualBox::ContentBox),
-            _ => {
-                bevy::log::debug!("html css: unsupported background-clip: text");
-                None
-            }
+    let ident = input.expect_ident()?;
+    Ok(cssparser::match_ignore_ascii_case! { ident,
+        "border-box" | "border" => Some(VisualBox::BorderBox),
+        "padding-box" => Some(VisualBox::PaddingBox),
+        "content-box" => Some(VisualBox::ContentBox),
+        "text" => {
+            bevy::log::debug!("html css: unsupported background-clip: text");
+            None
         },
-    )
+        _ => return invalid(input),
+    })
 }
 
 /// `background`: its layers (only the final layer may carry a color per CSS
@@ -1721,8 +1655,7 @@ fn border_image_slice<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, ([SliceValue
         Numeric::Percent(p) if p >= 0.0 => Ok(SliceValue::Fraction(p / 100.0)),
         _ => invalid(i),
     })?;
-    let fill =
-        fill_first || (!fill_first && input.try_parse(|i| i.expect_ident_matching("fill")).is_ok());
+    let fill = fill_first || input.try_parse(|i| i.expect_ident_matching("fill")).is_ok();
     Ok((offsets, fill))
 }
 
@@ -1751,22 +1684,11 @@ fn border_image<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, BorderImageDecl> {
         {
             slice = Some(value);
             if input.try_parse(|i| i.expect_delim('/')).is_ok() {
-                let width = |i: &mut Parser<'i, '_>| -> Parsed<'i, ()> {
-                    if i.try_parse(|i| i.expect_ident_matching("auto")).is_ok()
-                        || i.try_parse(parse_non_negative).is_ok()
-                    {
-                        return Ok(());
-                    }
-                    non_negative_lp(i).map(drop)
-                };
-                let had_width = input.try_parse(|i| sides(i, width)).is_ok();
+                let had_width = input
+                    .try_parse(|i| sides(i, |i| border_image_side(i, true)))
+                    .is_ok();
                 if input.try_parse(|i| i.expect_delim('/')).is_ok() {
-                    sides(input, |i| {
-                        if i.try_parse(parse_non_negative).is_ok() {
-                            return Ok(());
-                        }
-                        non_negative_lp(i).map(drop)
-                    })?;
+                    sides(input, |i| border_image_side(i, false))?;
                 } else if !had_width {
                     return invalid(input);
                 }
@@ -1789,35 +1711,20 @@ fn border_image<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, BorderImageDecl> {
 
 /// An easing function.
 fn easing<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Easing> {
-    if let Ok(index) = input.try_parse(|i| {
-        keyword(
-            i,
-            &[
-                "linear",
-                "ease",
-                "ease-in",
-                "ease-out",
-                "ease-in-out",
-                "step-start",
-                "step-end",
-            ],
-        )
+    if let Ok(curve) = input.try_parse(|i| {
+        let ident = i.expect_ident()?;
+        Ok::<_, super::Error<'i>>(cssparser::match_ignore_ascii_case! { ident,
+            "linear" => Easing::Linear,
+            "ease" => Easing::Ease,
+            "ease-in" => Easing::EaseIn,
+            "ease-out" => Easing::EaseOut,
+            "ease-in-out" => Easing::EaseInOut,
+            "step-start" => Easing::Steps { count: 1, position: StepPosition::Start },
+            "step-end" => Easing::Steps { count: 1, position: StepPosition::End },
+            _ => return invalid(i),
+        })
     }) {
-        return Ok(match index {
-            0 => Easing::Linear,
-            1 => Easing::Ease,
-            2 => Easing::EaseIn,
-            3 => Easing::EaseOut,
-            4 => Easing::EaseInOut,
-            5 => Easing::Steps {
-                count: 1,
-                position: StepPosition::Start,
-            },
-            _ => Easing::Steps {
-                count: 1,
-                position: StepPosition::End,
-            },
-        });
+        return Ok(curve);
     }
     let location = input.current_source_location();
     let name = input.expect_function()?.to_ascii_lowercase();
@@ -1838,21 +1745,13 @@ fn easing<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Easing> {
         "steps" => input.parse_nested_block(|args| {
             let count = parse_integer(args)?;
             let position = if args.try_parse(|i| i.expect_comma()).is_ok() {
-                match keyword(
-                    args,
-                    &[
-                        "jump-start",
-                        "start",
-                        "jump-end",
-                        "end",
-                        "jump-none",
-                        "jump-both",
-                    ],
-                )? {
-                    0 | 1 => StepPosition::Start,
-                    2 | 3 => StepPosition::End,
-                    4 => StepPosition::JumpNone,
-                    _ => StepPosition::JumpBoth,
+                let ident = args.expect_ident()?;
+                cssparser::match_ignore_ascii_case! { ident,
+                    "jump-start" | "start" => StepPosition::Start,
+                    "jump-end" | "end" => StepPosition::End,
+                    "jump-none" => StepPosition::JumpNone,
+                    "jump-both" => StepPosition::JumpBoth,
+                    _ => return invalid(args),
                 }
             } else {
                 StepPosition::End

@@ -109,16 +109,12 @@ fn parse_body<'i>(
     input: &mut Parser<'i, '_>,
 ) -> Result<Declarations, ParseError<'i, CssError<'i>>> {
     let mut body = Body::default();
-    let mut errors = Vec::new();
     for item in RuleBodyParser::new(input, &mut body) {
         if let Err((error, _)) = item {
-            errors.push(error);
+            return Err(error);
         }
     }
-    match errors.into_iter().next() {
-        Some(error) => Err(error),
-        None => Ok(body.declarations),
-    }
+    Ok(body.declarations)
 }
 
 /// The top level of a sheet.
@@ -368,13 +364,15 @@ fn typed<'i>(
     input: &mut Parser<'i, '_>,
 ) -> Result<Option<Declaration>, ParseError<'i, CssError<'i>>> {
     let keyword = input.try_parse(|i| {
-        let ident = i.expect_ident()?.to_ascii_lowercase();
-        i.expect_exhausted()?;
-        if matches!(ident.as_str(), "initial" | "inherit" | "unset" | "revert") {
-            Ok(())
-        } else {
-            Err(i.new_custom_error::<_, CssError<'i>>(CssError::Invalid))
+        let ident = i.expect_ident()?;
+        let is_wide = cssparser::match_ignore_ascii_case! { ident,
+            "initial" | "inherit" | "unset" | "revert" => true,
+            _ => false,
+        };
+        if !is_wide {
+            return Err(i.new_custom_error::<_, CssError<'i>>(CssError::Invalid));
         }
+        i.expect_exhausted().map_err(Into::into)
     });
     if keyword.is_ok() {
         return Ok(Some(Declaration::Keyword(name.to_owned())));

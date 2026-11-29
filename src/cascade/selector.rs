@@ -484,7 +484,7 @@ struct Scope<'a> {
     wild: bool,
 }
 
-/// An element as parcel's matcher walks it.
+/// An element as the selector matcher walks it.
 #[derive(Clone, Copy)]
 pub(super) struct Node<'a> {
     scope: &'a Scope<'a>,
@@ -641,15 +641,7 @@ impl<'a> Node<'a> {
             Kind::Listed { level, .. } | Kind::Phantom { level, .. } => level,
         }
     }
-}
 
-impl fmt::Debug for Node<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Node({:?})", self.kind)
-    }
-}
-
-impl<'a> Node<'a> {
     /// The element, ancestor or sibling list entry a non-stand-in node is.
     #[inline]
     fn entry(&self) -> Option<&'a Ancestor> {
@@ -758,6 +750,12 @@ impl<'a> Node<'a> {
             current = sibling;
         }
         index
+    }
+}
+
+impl fmt::Debug for Node<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Node({:?})", self.kind)
     }
 }
 

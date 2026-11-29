@@ -17,6 +17,7 @@ use crate::css::grid::{
 };
 use crate::css::property::{Decl, Easing, Length};
 use crate::css::sheet::{Declaration, Declarations, Raw, Sheet};
+use crate::css::value::{ValUnit, split_val};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::ui::{GridTrackRepetition, MaxTrackSizingFunction, MinTrackSizingFunction};
@@ -144,21 +145,24 @@ impl GridNames {
         // grow with the lines, so `-k from the end` is the `k`th entry
         // counted backwards.
         let occurrences = lines.get(name)?;
-        let (positive, negative): (Vec<i16>, Vec<i16>) =
-            occurrences.iter().partition(|line| **line > 0);
-        let index = index.unwrap_or(1) as i32;
+        let index = index.unwrap_or(1);
         let line = if index > 0 {
-            positive.get(index as usize - 1)
+            occurrences
+                .iter()
+                .copied()
+                .filter(|&line| line > 0)
+                .nth(index as usize - 1)?
+        } else if index < 0 {
+            occurrences
+                .iter()
+                .copied()
+                .filter(|&line| line < 0)
+                .rev()
+                .nth(index.unsigned_abs() as usize - 1)?
         } else {
-            let position = negative.len() as i32 + index;
-            if position < 0 {
-                // More from the end than there are occurrences: no such
-                // line (auto placement).
-                return None;
-            }
-            negative.get(position as usize)
+            return None;
         };
-        Some(GridLineDecl::Line(*line?))
+        Some(GridLineDecl::Line(line))
     }
 }
 
@@ -260,29 +264,16 @@ impl CalcExpr {
     /// `None` for mixed units (those wait for the layout pass).
     pub fn collapse(&self) -> Option<Val> {
         match self {
-            CalcExpr::Val(val) => Some(val.clone()),
-            CalcExpr::Sum(a, b) => match (a.collapse()?, b.collapse()?) {
-                (Val::Px(a), Val::Px(b)) => Some(Val::Px(a + b)),
-                (Val::Em(a), Val::Em(b)) => Some(Val::Em(a + b)),
-                (Val::Rem(a), Val::Rem(b)) => Some(Val::Rem(a + b)),
-                (Val::Percent(a), Val::Percent(b)) => Some(Val::Percent(a + b)),
-                (Val::Vw(a), Val::Vw(b)) => Some(Val::Vw(a + b)),
-                (Val::Vh(a), Val::Vh(b)) => Some(Val::Vh(a + b)),
-                (Val::VMin(a), Val::VMin(b)) => Some(Val::VMin(a + b)),
-                (Val::VMax(a), Val::VMax(b)) => Some(Val::VMax(a + b)),
-                _ => None,
-            },
-            CalcExpr::Product(k, expr) => match expr.collapse()? {
-                Val::Px(v) => Some(Val::Px(v * k)),
-                Val::Em(v) => Some(Val::Em(v * k)),
-                Val::Rem(v) => Some(Val::Rem(v * k)),
-                Val::Percent(v) => Some(Val::Percent(v * k)),
-                Val::Vw(v) => Some(Val::Vw(v * k)),
-                Val::Vh(v) => Some(Val::Vh(v * k)),
-                Val::VMin(v) => Some(Val::VMin(v * k)),
-                Val::VMax(v) => Some(Val::VMax(v * k)),
-                _ => None,
-            },
+            CalcExpr::Val(val) => Some(*val),
+            CalcExpr::Sum(a, b) => {
+                let (ua, a) = split_val(a.collapse()?)?;
+                let (ub, b) = split_val(b.collapse()?)?;
+                (ua == ub).then(|| ua.val(a + b))
+            }
+            CalcExpr::Product(k, expr) => {
+                let (unit, value) = split_val(expr.collapse()?)?;
+                Some(unit.val(value * k))
+            }
             CalcExpr::Min(args) => collapse_min_max(args, f32::min),
             CalcExpr::Max(args) => collapse_min_max(args, f32::max),
         }
@@ -341,23 +332,9 @@ impl CalcExpr {
 /// values of different units depends on the resolution basis, so mixed
 /// units go to the layout pass (`None`).
 fn collapse_min_max(args: &[CalcExpr], pick: fn(f32, f32) -> f32) -> Option<Val> {
-    let mut values = Vec::new();
+    let mut best: Option<(ValUnit, f32)> = None;
     for arg in args {
-        values.push(arg.collapse()?);
-    }
-    let mut best = None;
-    for value in values {
-        let (unit, amount) = match value {
-            Val::Px(v) => (0, v),
-            Val::Em(v) => (1, v),
-            Val::Rem(v) => (2, v),
-            Val::Percent(v) => (3, v),
-            Val::Vw(v) => (4, v),
-            Val::Vh(v) => (5, v),
-            Val::VMin(v) => (6, v),
-            Val::VMax(v) => (7, v),
-            _ => return None,
-        };
+        let (unit, amount) = split_val(arg.collapse()?)?;
         best = Some(match best {
             Some((best_unit, best_amount)) if best_unit == unit => {
                 (best_unit, pick(best_amount, amount))
@@ -366,17 +343,7 @@ fn collapse_min_max(args: &[CalcExpr], pick: fn(f32, f32) -> f32) -> Option<Val>
             None => (unit, amount),
         });
     }
-    match best {
-        Some((0, v)) => Some(Val::Px(v)),
-        Some((1, v)) => Some(Val::Em(v)),
-        Some((2, v)) => Some(Val::Rem(v)),
-        Some((3, v)) => Some(Val::Percent(v)),
-        Some((4, v)) => Some(Val::Vw(v)),
-        Some((5, v)) => Some(Val::Vh(v)),
-        Some((6, v)) => Some(Val::VMin(v)),
-        Some((7, v)) => Some(Val::VMax(v)),
-        _ => None,
-    }
+    best.map(|(unit, value)| unit.val(value))
 }
 
 /// Declared flex, grid, size and margin properties of a container or block,
@@ -502,33 +469,11 @@ impl LayoutDecl {
                 *target = value.clone();
             }
         }
-        set(&mut node.display, &self.display);
-        set(&mut node.flex_direction, &self.flex_direction);
-        set(&mut node.flex_wrap, &self.flex_wrap);
-        set(&mut node.justify_content, &self.justify_content);
-        set(&mut node.align_items, &self.align_items);
-        set(&mut node.align_content, &self.align_content);
-        set(&mut node.align_self, &self.align_self);
-        set(&mut node.justify_items, &self.justify_items);
-        set(&mut node.justify_self, &self.justify_self);
-        set(&mut node.flex_grow, &self.flex_grow);
-        set(&mut node.flex_shrink, &self.flex_shrink);
-        set(&mut node.flex_basis, &self.flex_basis);
-        set(&mut node.width, &self.width);
-        set(&mut node.height, &self.height);
-        set(&mut node.min_width, &self.min_width);
-        set(&mut node.min_height, &self.min_height);
-        set(&mut node.max_width, &self.max_width);
-        set(&mut node.max_height, &self.max_height);
-        if let Some(ratio) = self.aspect_ratio {
-            node.aspect_ratio = Some(ratio);
+        macro_rules! apply_field {
+            ($field:ident) => {
+                set(&mut node.$field, &self.$field);
+            };
         }
-        set(&mut node.margin.top, &self.margin[0]);
-        set(&mut node.margin.right, &self.margin[1]);
-        set(&mut node.margin.bottom, &self.margin[2]);
-        set(&mut node.margin.left, &self.margin[3]);
-        set(&mut node.column_gap, &self.column_gap.map(Val::Px));
-        set(&mut node.box_sizing, &self.box_sizing);
         // `grid-template-areas` implies the explicit rows and columns it
         // names (sized `auto`); declared templates win over them.
         if let Some(names) = &self.grid_names {
@@ -540,16 +485,17 @@ impl LayoutDecl {
                 node.grid_template_columns = vec![auto.clone(); names.implied_columns as usize];
             }
         }
-        set(&mut node.grid_template_rows, &self.grid_template_rows);
-        set(&mut node.grid_template_columns, &self.grid_template_columns);
-        set(&mut node.grid_auto_rows, &self.grid_auto_rows);
-        set(&mut node.grid_auto_columns, &self.grid_auto_columns);
-        set(&mut node.grid_auto_flow, &self.grid_auto_flow);
-        set(&mut node.grid_row, &grid_placement(self.grid_row.clone()));
-        set(
-            &mut node.grid_column,
-            &grid_placement(self.grid_column.clone()),
-        );
+        for_direct_layout_fields!(apply_field);
+        if let Some(ratio) = self.aspect_ratio {
+            node.aspect_ratio = Some(ratio);
+        }
+        set(&mut node.margin.top, &self.margin[0]);
+        set(&mut node.margin.right, &self.margin[1]);
+        set(&mut node.margin.bottom, &self.margin[2]);
+        set(&mut node.margin.left, &self.margin[3]);
+        set(&mut node.column_gap, &self.column_gap.map(Val::Px));
+        set(&mut node.grid_row, &grid_placement(&self.grid_row));
+        set(&mut node.grid_column, &grid_placement(&self.grid_column));
         let corners = &mut node.border_radius;
         set(
             &mut corners.top_left,
@@ -592,49 +538,13 @@ impl LayoutDecl {
                 *target = base.clone();
             }
         }
-        put(&mut node.display, &base.display, &self.display);
-        put(
-            &mut node.flex_direction,
-            &base.flex_direction,
-            &self.flex_direction,
-        );
-        put(&mut node.flex_wrap, &base.flex_wrap, &self.flex_wrap);
-        put(
-            &mut node.justify_content,
-            &base.justify_content,
-            &self.justify_content,
-        );
-        put(&mut node.align_items, &base.align_items, &self.align_items);
-        put(
-            &mut node.align_content,
-            &base.align_content,
-            &self.align_content,
-        );
-        put(&mut node.align_self, &base.align_self, &self.align_self);
-        put(
-            &mut node.justify_items,
-            &base.justify_items,
-            &self.justify_items,
-        );
-        put(
-            &mut node.justify_self,
-            &base.justify_self,
-            &self.justify_self,
-        );
-        put(&mut node.flex_grow, &base.flex_grow, &self.flex_grow);
-        put(&mut node.flex_shrink, &base.flex_shrink, &self.flex_shrink);
-        put(&mut node.flex_basis, &base.flex_basis, &self.flex_basis);
-        put(&mut node.width, &base.width, &self.width);
-        put(&mut node.height, &base.height, &self.height);
-        put(&mut node.min_width, &base.min_width, &self.min_width);
-        put(&mut node.min_height, &base.min_height, &self.min_height);
-        put(&mut node.max_width, &base.max_width, &self.max_width);
-        put(&mut node.max_height, &base.max_height, &self.max_height);
-        put(
-            &mut node.aspect_ratio,
-            &base.aspect_ratio,
-            &self.aspect_ratio,
-        );
+        macro_rules! restore_field {
+            ($field:ident) => {
+                put(&mut node.$field, &base.$field, &self.$field);
+            };
+        }
+        for_direct_layout_fields!(restore_field);
+        put(&mut node.aspect_ratio, &base.aspect_ratio, &self.aspect_ratio);
         put(&mut node.margin.top, &base.margin.top, &self.margin[0]);
         put(&mut node.margin.right, &base.margin.right, &self.margin[1]);
         put(
@@ -644,41 +554,15 @@ impl LayoutDecl {
         );
         put(&mut node.margin.left, &base.margin.left, &self.margin[3]);
         put(&mut node.column_gap, &base.column_gap, &self.column_gap);
-        put(&mut node.box_sizing, &base.box_sizing, &self.box_sizing);
-        put(
-            &mut node.grid_template_rows,
-            &base.grid_template_rows,
-            &self.grid_template_rows,
-        );
-        put(
-            &mut node.grid_template_columns,
-            &base.grid_template_columns,
-            &self.grid_template_columns,
-        );
-        put(
-            &mut node.grid_auto_rows,
-            &base.grid_auto_rows,
-            &self.grid_auto_rows,
-        );
-        put(
-            &mut node.grid_auto_columns,
-            &base.grid_auto_columns,
-            &self.grid_auto_columns,
-        );
-        put(
-            &mut node.grid_auto_flow,
-            &base.grid_auto_flow,
-            &self.grid_auto_flow,
-        );
         put(
             &mut node.grid_row,
             &base.grid_row,
-            &grid_placement(self.grid_row.clone()),
+            &grid_placement(&self.grid_row),
         );
         put(
             &mut node.grid_column,
             &base.grid_column,
-            &grid_placement(self.grid_column.clone()),
+            &grid_placement(&self.grid_column),
         );
         let (corners, base_corners) = (&mut node.border_radius, &base.border_radius);
         put(
@@ -701,16 +585,8 @@ impl LayoutDecl {
             &base_corners.bottom_left,
             &self.border_radius[3],
         );
-        put(
-            &mut node.overflow.x,
-            &base.overflow.x,
-            &self.overflow[0].map(bevy_overflow),
-        );
-        put(
-            &mut node.overflow.y,
-            &base.overflow.y,
-            &self.overflow[1].map(bevy_overflow),
-        );
+        put(&mut node.overflow.x, &base.overflow.x, &self.overflow[0]);
+        put(&mut node.overflow.y, &base.overflow.y, &self.overflow[1]);
         // `apply_to` sets the position and insets for every non-`static`
         // position (`fixed` resolves against the viewport through the
         // `FixedNode` component, but the insets and the position type are
@@ -739,39 +615,66 @@ impl LayoutDecl {
     }
 }
 
+/// The direct 1:1 `LayoutDecl` ↔ `Node` fields synced by `apply_to` and `restore_from`.
+macro_rules! for_direct_layout_fields {
+    ($macro:ident) => {
+        $macro!(display);
+        $macro!(flex_direction);
+        $macro!(flex_wrap);
+        $macro!(justify_content);
+        $macro!(align_items);
+        $macro!(align_content);
+        $macro!(align_self);
+        $macro!(justify_items);
+        $macro!(justify_self);
+        $macro!(flex_grow);
+        $macro!(flex_shrink);
+        $macro!(flex_basis);
+        $macro!(width);
+        $macro!(height);
+        $macro!(min_width);
+        $macro!(min_height);
+        $macro!(max_width);
+        $macro!(max_height);
+        $macro!(box_sizing);
+        $macro!(grid_template_rows);
+        $macro!(grid_template_columns);
+        $macro!(grid_auto_rows);
+        $macro!(grid_auto_columns);
+        $macro!(grid_auto_flow);
+    };
+}
+use for_direct_layout_fields;
+
 /// A declared `[start, end]` pair as a Bevy placement, resolved as CSS
 /// grid placement does: two spans keep the start's; a line with a span
 /// spans from (or back to) the line. `None` when neither side is declared.
-fn grid_placement(sides: [Option<GridLineDecl>; 2]) -> Option<GridPlacement> {
+fn grid_placement(sides: &[Option<GridLineDecl>; 2]) -> Option<GridPlacement> {
     use GridLineDecl::{Auto, Line, Span};
     // `resolve_names` runs at collection, before this; a surviving `Named`
     // means the parent grid didn't have the name.
-    let sides = sides.map(|side| {
-        side.map(|side| match side {
-            GridLineDecl::Named { .. } => {
-                debug!("html css: unresolved grid line name; treated as auto");
-                Auto
-            }
-            side => side,
-        })
-        .unwrap_or(Auto)
-    });
-    if sides == [Auto, Auto] {
-        return None;
-    }
-    let [start, end] = sides;
-    Some(match (start, end) {
-        (Auto, Auto) => GridPlacement::auto(),
-        (Line(start), Auto) => GridPlacement::start(start),
-        (Auto, Line(end)) => GridPlacement::end(end),
-        (Line(start), Line(end)) => GridPlacement::start_end(start, end),
-        (Span(span), Auto | Span(_)) | (Auto, Span(span)) => GridPlacement::span(span),
-        (Line(start), Span(span)) => GridPlacement::start_span(start, span),
-        (Span(span), Line(end)) => GridPlacement::end_span(end, span),
+    let resolve = |side: &Option<GridLineDecl>| match side.as_ref() {
+        Some(Line(n)) => Line(*n),
+        Some(Span(n)) => Span(*n),
+        Some(GridLineDecl::Named { .. }) => {
+            debug!("html css: unresolved grid line name; treated as auto");
+            Auto
+        }
+        Some(Auto) | None => Auto,
+    };
+    let [start, end] = [resolve(&sides[0]), resolve(&sides[1])];
+    match (start, end) {
+        (Auto, Auto) => None,
+        (Line(start), Auto) => Some(GridPlacement::start(start)),
+        (Auto, Line(end)) => Some(GridPlacement::end(end)),
+        (Line(start), Line(end)) => Some(GridPlacement::start_end(start, end)),
+        (Span(span), Auto | Span(_)) | (Auto, Span(span)) => Some(GridPlacement::span(span)),
+        (Line(start), Span(span)) => Some(GridPlacement::start_span(start, span)),
+        (Span(span), Line(end)) => Some(GridPlacement::end_span(end, span)),
         // `resolve_names` handled named lines at collection (or turned
         // them into `Auto` above); this is unreachable.
-        (GridLineDecl::Named { .. }, _) | (_, GridLineDecl::Named { .. }) => GridPlacement::auto(),
-    })
+        (GridLineDecl::Named { .. }, _) | (_, GridLineDecl::Named { .. }) => None,
+    }
 }
 
 /// Declared (not computed) style for one element type.
@@ -1650,29 +1553,26 @@ fn bevy_overflow(axis: OverflowAxisDecl) -> OverflowAxis {
 
 impl ElementStyle {
     /// Sets `prop` to a plain value (dropping any calc for it), or — when
-    /// the declaration was a calc() — records the expression instead (the
-    /// property's field keeps its placeholder until the layout pass).
-    fn set_calc(&mut self, prop: CalcProp, value: Option<Val>, exprs: Vec<CalcExpr>) {
-        if value.is_none() && exprs.is_empty() {
-            // An unsupported value (`fit-content`, …): the declaration is
-            // invalid and dropped — the earlier declaration's value (and
-            // its calc) stand.
-            return;
-        }
-        self.calc.retain(|(p, _)| p != &prop);
-        match exprs.into_iter().next() {
-            Some(expr) => match expr.collapse() {
-                Some(value) => self.layout.set_field(prop, Some(value)),
-                None => {
-                    // Mixed units: the layout pass resolves per frame; the
-                    // field stays cleared until (and unless) it does.
-                    self.layout.set_field(prop, None);
-                    self.calc.push((prop, expr));
-                }
-            },
-            None => {
-                if let Some(value) = value {
-                    layout_field(&mut self.layout, prop, value);
+    /// the declaration was a `calc()` — collapses it or records the
+    /// expression (the property's field clears until the layout pass). An
+    /// unsupported value leaves the earlier declaration standing.
+    fn set_length(&mut self, prop: CalcProp, length: &Length) {
+        match length {
+            Length::Unsupported => {}
+            Length::Val(value) => {
+                self.calc.retain(|(p, _)| *p != prop);
+                self.layout.set_field(prop, Some(*value));
+            }
+            Length::Calc(expr) => {
+                self.calc.retain(|(p, _)| *p != prop);
+                match expr.collapse() {
+                    Some(value) => self.layout.set_field(prop, Some(value)),
+                    None => {
+                        // Mixed units: the layout pass resolves per frame; the
+                        // field stays cleared until (and unless) it does.
+                        self.layout.set_field(prop, None);
+                        self.calc.push((prop, expr.clone()));
+                    }
                 }
             }
         }
@@ -1723,27 +1623,6 @@ pub(crate) fn node_field_mut(node: &mut Node, prop: CalcProp) -> &mut Val {
         CalcProp::Top => &mut node.top,
         CalcProp::Right => &mut node.right,
         CalcProp::Bottom => &mut node.bottom,
-    }
-}
-
-/// The `Val`-carrying layout field for a calc-able property.
-pub(crate) fn layout_field(layout: &mut LayoutDecl, prop: CalcProp, value: Val) {
-    match prop {
-        CalcProp::Width => layout.width = Some(value),
-        CalcProp::Height => layout.height = Some(value),
-        CalcProp::MinWidth => layout.min_width = Some(value),
-        CalcProp::MinHeight => layout.min_height = Some(value),
-        CalcProp::MaxWidth => layout.max_width = Some(value),
-        CalcProp::MaxHeight => layout.max_height = Some(value),
-        CalcProp::FlexBasis => layout.flex_basis = Some(value),
-        CalcProp::MarginTop => layout.margin[0] = Some(value),
-        CalcProp::MarginRight => layout.margin[1] = Some(value),
-        CalcProp::MarginBottom => layout.margin[2] = Some(value),
-        CalcProp::MarginLeft => layout.margin[3] = Some(value),
-        CalcProp::Left => layout.inset[3] = Some(value),
-        CalcProp::Top => layout.inset[0] = Some(value),
-        CalcProp::Right => layout.inset[1] = Some(value),
-        CalcProp::Bottom => layout.inset[2] = Some(value),
     }
 }
 
@@ -2171,9 +2050,9 @@ fn apply_keyword(style: &mut ElementStyle, name: &str) {
         "padding-right" => style.padding[1] = None,
         "padding-bottom" => style.padding[2] = None,
         "padding-left" => style.padding[3] = None,
-        "row-gap" => style.row_gap = None,
-        "column-gap" => style.layout.column_gap = None,
-        "gap" => {
+        "row-gap" | "grid-row-gap" => style.row_gap = None,
+        "column-gap" | "grid-column-gap" => style.layout.column_gap = None,
+        "gap" | "grid-gap" => {
             style.row_gap = None;
             style.layout.column_gap = None;
         }
@@ -2187,11 +2066,9 @@ fn apply_keyword(style: &mut ElementStyle, name: &str) {
         }
         "flex-grow" => style.layout.flex_grow = None,
         "flex-shrink" => style.layout.flex_shrink = None,
-        "flex-basis" => style.layout.flex_basis = None,
         "flex" => {
             style.layout.flex_grow = None;
             style.layout.flex_shrink = None;
-            style.layout.flex_basis = None;
         }
         "overflow" => style.layout.overflow = [None, None],
         "overflow-x" => style.layout.overflow[0] = None,
@@ -2202,17 +2079,6 @@ fn apply_keyword(style: &mut ElementStyle, name: &str) {
         "align-self" => style.layout.align_self = None,
         "justify-items" => style.layout.justify_items = None,
         "justify-self" => style.layout.justify_self = None,
-        "width" => style.layout.width = None,
-        "height" => style.layout.height = None,
-        "min-width" => style.layout.min_width = None,
-        "min-height" => style.layout.min_height = None,
-        "max-width" => style.layout.max_width = None,
-        "max-height" => style.layout.max_height = None,
-        "margin" => style.layout.margin = [None; 4],
-        "margin-top" => style.layout.margin[0] = None,
-        "margin-right" => style.layout.margin[1] = None,
-        "margin-bottom" => style.layout.margin[2] = None,
-        "margin-left" => style.layout.margin[3] = None,
         "box-sizing" => style.layout.box_sizing = None,
         "grid-template-rows" => style.layout.grid_template_rows = None,
         "grid-template-columns" => style.layout.grid_template_columns = None,
@@ -2248,31 +2114,6 @@ fn apply_keyword(style: &mut ElementStyle, name: &str) {
             style.layout.grid_column = [None, None];
         }
         "position" => style.layout.position = None,
-        "top" => {
-            style.layout.inset[0] = None;
-            style.calc.retain(|(p, _)| p != &CalcProp::Top);
-        }
-        "right" => {
-            style.layout.inset[1] = None;
-            style.calc.retain(|(p, _)| p != &CalcProp::Right);
-        }
-        "bottom" => {
-            style.layout.inset[2] = None;
-            style.calc.retain(|(p, _)| p != &CalcProp::Bottom);
-        }
-        "left" => {
-            style.layout.inset[3] = None;
-            style.calc.retain(|(p, _)| p != &CalcProp::Left);
-        }
-        "inset" => {
-            style.layout.inset = [None; 4];
-            style.calc.retain(|(p, _)| {
-                !matches!(
-                    p,
-                    CalcProp::Top | CalcProp::Right | CalcProp::Bottom | CalcProp::Left
-                )
-            });
-        }
         "transition" => style.transitions.clear(),
         "text-align" => style.text_align = None,
         "line-height" => style.line_height = None,
@@ -2282,110 +2123,69 @@ fn apply_keyword(style: &mut ElementStyle, name: &str) {
         "white-space" => style.white_space = None,
         _ => {}
     }
-    // A keyword also drops the property's `calc()` entries: the field
-    // and its calc expression reset together (`width: initial` after
-    // `width: calc(50% + 10px)` used to keep resolving the calc).
-    for prop in calc_props(name) {
-        style.calc.retain(|(p, _)| p != prop);
+    // Every calc-able property resets its layout field and its `calc()`
+    // entries together (`width: initial` after `width: calc(50% + 10px)`
+    // used to keep resolving the calc).
+    for &prop in calc_props(name) {
+        style.layout.set_field(prop, None);
+        style.calc.retain(|(p, _)| *p != prop);
     }
 }
 
 fn apply(style: &mut ElementStyle, declaration: &Decl) {
+    fn set_if_some<T: Copy>(target: &mut Option<T>, value: &Option<T>) {
+        if let Some(value) = value {
+            *target = Some(*value);
+        }
+    }
     match declaration {
         Decl::Opacity(alpha) => style.opacity = Some(alpha.clamp(0.0, 1.0)),
-        Decl::Color(color) => {
-            if let Some(color) = color {
-                style.color = Some(*color);
-            }
-        }
-        Decl::BackgroundColor(color) => {
-            if let Some(color) = color {
-                style.background = Some(*color);
-            }
-        }
+        Decl::Color(color) => set_if_some(&mut style.color, color),
+        Decl::BackgroundColor(color) => set_if_some(&mut style.background, color),
         Decl::BackgroundImage(url) => {
-            style.background_image = url.clone().map(|url| background_image(url, None));
+            style.background_image = url.clone().map(background_image);
         }
         Decl::Background { color, image } => {
             // The shorthand resets `background-repeat` and `background-clip`
             // to their initials (CSS reset semantics); its first layer's
             // color and image apply when supported.
-            if let Some(color) = color {
-                style.background = Some(*color);
-            }
-            style.background_image = image.clone().map(|url| background_image(url, None));
+            set_if_some(&mut style.background, color);
+            style.background_image = image.clone().map(background_image);
         }
         Decl::BackgroundRepeat(tiled) => {
-            if let Some(image) = &style.background_image {
-                style.background_image = Some(BackgroundImageDecl {
-                    tiled: *tiled,
-                    ..image.clone()
-                });
+            if let Some(image) = &mut style.background_image {
+                image.tiled = *tiled;
             }
         }
         Decl::BackgroundClip(clip) => {
-            if let (Some(image), Some(clip)) = (&style.background_image, clip) {
-                style.background_image = Some(BackgroundImageDecl {
-                    clip: *clip,
-                    ..image.clone()
-                });
+            if let (Some(image), Some(clip)) = (&mut style.background_image, clip) {
+                image.clip = *clip;
             }
         }
         Decl::TextDecoration(decoration) => style.text_decoration = Some(decoration.clone()),
-        Decl::TextAlign(spec) => {
-            if let Some(spec) = spec {
-                style.text_align = Some(*spec);
-            }
-        }
-        Decl::LineHeight(spec) => {
-            if let Some(spec) = spec {
-                style.line_height = Some(*spec);
-            }
-        }
-        Decl::LetterSpacing(spec) => {
-            if let Some(spec) = spec {
-                style.letter_spacing = Some(*spec);
-            }
-        }
-        Decl::TextTransform(spec) => {
-            if let Some(spec) = spec {
-                style.text_transform = Some(*spec);
-            }
-        }
-        Decl::WhiteSpace(spec) => {
-            if let Some(spec) = spec {
-                style.white_space = Some(*spec);
-            }
-        }
-        Decl::ListStyle(spec) => {
-            if let Some(spec) = spec {
-                style.list_style = Some(*spec);
-            }
-        }
+        Decl::TextAlign(spec) => set_if_some(&mut style.text_align, spec),
+        Decl::LineHeight(spec) => set_if_some(&mut style.line_height, spec),
+        Decl::LetterSpacing(spec) => set_if_some(&mut style.letter_spacing, spec),
+        Decl::TextTransform(spec) => set_if_some(&mut style.text_transform, spec),
+        Decl::WhiteSpace(spec) => set_if_some(&mut style.white_space, spec),
+        Decl::ListStyle(spec) => set_if_some(&mut style.list_style, spec),
         Decl::TextDecorationLine {
             underline,
             line_through,
         } => {
-            let mut declared = style.text_decoration.take().unwrap_or_default();
+            let declared = style.text_decoration.get_or_insert_default();
             declared.underline = *underline;
             declared.line_through = *line_through;
-            style.text_decoration = Some(declared);
         }
         Decl::TextDecorationColor(color) => {
-            let mut declared = style.text_decoration.take().unwrap_or_default();
-            declared.color = *color;
-            style.text_decoration = Some(declared);
+            style.text_decoration.get_or_insert_default().color = *color;
         }
         Decl::FontFamily(list) => {
             if !list.is_empty() {
                 style.font_family = Some(list.clone());
             }
         }
-        Decl::FontSize(size) => {
-            if let Some(size) = size {
-                style.font_size = Some(*size);
-            }
-        }
+        Decl::FontSize(size) => set_if_some(&mut style.font_size, size),
         Decl::Bold(bold) => style.bold = Some(*bold),
         Decl::Italic(italic) => style.italic = Some(*italic),
         Decl::BorderImage(border_image) => style.border_image = Some(border_image.clone()),
@@ -2407,46 +2207,22 @@ fn apply(style: &mut ElementStyle, declaration: &Decl) {
                 style.border_width = *sides;
             }
         }
-        Decl::BorderSideWidth(side, width) => {
-            if let Some(width) = width {
-                style.border_width[*side] = Some(*width);
-            }
-        }
+        Decl::BorderSideWidth(side, width) => set_if_some(&mut style.border_width[*side], width),
         Decl::Padding(sides) => {
             if sides.iter().all(Option::is_some) {
                 style.padding = *sides;
             }
         }
-        Decl::PaddingSide(side, value) => {
-            if let Some(value) = value {
-                style.padding[*side] = Some(*value);
-            }
-        }
-        Decl::RowGap(gap) => {
-            // An unsupported value (`%` gap) drops the declaration: the
-            // earlier value stands.
-            if let Some(gap) = gap {
-                style.row_gap = Some(*gap);
-            }
-        }
-        Decl::ColumnGap(gap) => {
-            if let Some(gap) = gap {
-                style.layout.column_gap = Some(*gap);
-            }
-        }
+        Decl::PaddingSide(side, value) => set_if_some(&mut style.padding[*side], value),
+        // An unsupported value (`%` gap) drops the declaration: the
+        // earlier value stands.
+        Decl::RowGap(gap) => set_if_some(&mut style.row_gap, gap),
+        Decl::ColumnGap(gap) => set_if_some(&mut style.layout.column_gap, gap),
         Decl::Gap(row, column) => {
-            if let Some(row) = row {
-                style.row_gap = Some(*row);
-            }
-            if let Some(column) = column {
-                style.layout.column_gap = Some(*column);
-            }
+            set_if_some(&mut style.row_gap, row);
+            set_if_some(&mut style.layout.column_gap, column);
         }
-        Decl::Display(display) => {
-            if let Some(display) = display {
-                style.layout.display = Some(*display);
-            }
-        }
+        Decl::Display(display) => set_if_some(&mut style.layout.display, display),
         Decl::Visibility(visible) => {
             // `subtree-hide` semantics: `hidden` maps to Bevy's propagating
             // `Visibility::Hidden`; `collapse` (table-specific) is skipped
@@ -2481,41 +2257,18 @@ fn apply(style: &mut ElementStyle, declaration: &Decl) {
         Decl::Overflow([x, y]) => style.layout.overflow = [Some(*x), Some(*y)],
         Decl::OverflowX(x) => style.layout.overflow[0] = Some(*x),
         Decl::OverflowY(y) => style.layout.overflow[1] = Some(*y),
-        Decl::Lengths(lengths) => {
+        Decl::Length(prop, length) => style.set_length(*prop, length),
+        Decl::FourLengths(lengths) => {
             for (prop, length) in lengths {
                 style.set_length(*prop, length);
             }
         }
-        Decl::JustifyContent(value) => {
-            if let Some(value) = value {
-                style.layout.justify_content = Some(*value);
-            }
-        }
-        Decl::AlignItems(value) => {
-            if let Some(value) = value {
-                style.layout.align_items = Some(*value);
-            }
-        }
-        Decl::AlignContent(value) => {
-            if let Some(value) = value {
-                style.layout.align_content = Some(*value);
-            }
-        }
-        Decl::AlignSelf(value) => {
-            if let Some(value) = value {
-                style.layout.align_self = Some(*value);
-            }
-        }
-        Decl::JustifyItems(value) => {
-            if let Some(value) = value {
-                style.layout.justify_items = Some(*value);
-            }
-        }
-        Decl::JustifySelf(value) => {
-            if let Some(value) = value {
-                style.layout.justify_self = Some(*value);
-            }
-        }
+        Decl::JustifyContent(value) => set_if_some(&mut style.layout.justify_content, value),
+        Decl::AlignItems(value) => set_if_some(&mut style.layout.align_items, value),
+        Decl::AlignContent(value) => set_if_some(&mut style.layout.align_content, value),
+        Decl::AlignSelf(value) => set_if_some(&mut style.layout.align_self, value),
+        Decl::JustifyItems(value) => set_if_some(&mut style.layout.justify_items, value),
+        Decl::JustifySelf(value) => set_if_some(&mut style.layout.justify_self, value),
         Decl::BoxSizing(sizing) => style.layout.box_sizing = Some(*sizing),
         Decl::GridTemplateRows(rows) => {
             let (tracks, names) = track_sizing(rows, Axis::Row);
@@ -2525,10 +2278,7 @@ fn apply(style: &mut ElementStyle, declaration: &Decl) {
                 style.layout.grid_template_rows = Some(tracks);
                 // A nameless later declaration takes the earlier rule's
                 // row names back.
-                let table = style
-                    .layout
-                    .grid_names
-                    .get_or_insert_with(GridNames::default);
+                let table = style.layout.grid_names.get_or_insert_default();
                 table.rows = names.map(|names| names.rows).unwrap_or_default();
             }
         }
@@ -2536,37 +2286,12 @@ fn apply(style: &mut ElementStyle, declaration: &Decl) {
             let (tracks, names) = track_sizing(columns, Axis::Column);
             if let Some(tracks) = tracks {
                 style.layout.grid_template_columns = Some(tracks);
-                let table = style
-                    .layout
-                    .grid_names
-                    .get_or_insert_with(GridNames::default);
+                let table = style.layout.grid_names.get_or_insert_default();
                 table.columns = names.map(|names| names.columns).unwrap_or_default();
             }
         }
         Decl::GridTemplate(template) => {
-            let (rows, row_lines) = track_sizing(&template.rows, Axis::Row);
-            let (columns, column_lines) = track_sizing(&template.columns, Axis::Column);
-            // One unsupported track drops the declaration.
-            let (Some(rows), Some(columns)) = (rows, columns) else {
-                return;
-            };
-            style.layout.grid_template_rows = Some(rows);
-            style.layout.grid_template_columns = Some(columns);
-            // The shorthand resets the whole name table: an earlier
-            // rule's names don't survive a new `grid-template`.
-            style.layout.grid_names = Some(GridNames::default());
-            let names = style.layout.grid_names.as_mut().unwrap();
-            if let Some(lines) = row_lines {
-                names.rows = lines.rows;
-            }
-            if let Some(lines) = column_lines {
-                names.columns = lines.columns;
-            }
-            if let Some(areas) = parse_areas(&template.areas) {
-                names.areas = areas.areas;
-                names.implied_rows = areas.implied_rows;
-                names.implied_columns = areas.implied_columns;
-            }
+            apply_grid_template(style, &template.rows, &template.columns, &template.areas);
         }
         Decl::GridAutoRows(tracks) => {
             if let Some(tracks) = track_size_list(tracks) {
@@ -2580,53 +2305,22 @@ fn apply(style: &mut ElementStyle, declaration: &Decl) {
         }
         Decl::GridAutoFlow(flow) => style.layout.grid_auto_flow = Some(grid_auto_flow(*flow)),
         Decl::Grid(grid) => {
-            let (rows, row_names) = track_sizing(&grid.rows, Axis::Row);
-            let (columns, column_names) = track_sizing(&grid.columns, Axis::Column);
-            // One unsupported track drops the declaration.
-            let (Some(rows), Some(columns)) = (rows, columns) else {
+            let (Some(auto_rows), Some(auto_columns)) = (
+                track_size_list(&grid.auto_rows),
+                track_size_list(&grid.auto_columns),
+            ) else {
                 return;
             };
-            let auto_rows = track_size_list(&grid.auto_rows);
-            let auto_columns = track_size_list(&grid.auto_columns);
-            if auto_rows.is_none() || auto_columns.is_none() {
-                return;
-            }
-            style.layout.grid_template_rows = Some(rows);
-            style.layout.grid_template_columns = Some(columns);
-            style.layout.grid_auto_rows = auto_rows;
-            style.layout.grid_auto_columns = auto_columns;
-            style.layout.grid_auto_flow = Some(grid_auto_flow(grid.auto_flow));
-            // The shorthand resets the name table; an earlier rule's
-            // names don't survive a new `grid`.
-            style.layout.grid_names = Some(GridNames::default());
-            let names = style.layout.grid_names.as_mut().unwrap();
-            if let Some(areas) = parse_areas(&grid.areas) {
-                names.areas = areas.areas;
-                names.implied_rows = areas.implied_rows;
-                names.implied_columns = areas.implied_columns;
-            }
-            if let Some(names) = row_names {
-                let table = style
-                    .layout
-                    .grid_names
-                    .get_or_insert_with(GridNames::default);
-                table.rows = names.rows;
-            }
-            if let Some(names) = column_names {
-                let table = style
-                    .layout
-                    .grid_names
-                    .get_or_insert_with(GridNames::default);
-                table.columns = names.columns;
+            if apply_grid_template(style, &grid.rows, &grid.columns, &grid.areas) {
+                style.layout.grid_auto_rows = Some(auto_rows);
+                style.layout.grid_auto_columns = Some(auto_columns);
+                style.layout.grid_auto_flow = Some(grid_auto_flow(grid.auto_flow));
             }
         }
         Decl::GridTemplateAreas(areas) => {
             // A later declaration replaces the areas and the tracks they
             // implied; `none` takes them back.
-            let names = style
-                .layout
-                .grid_names
-                .get_or_insert_with(GridNames::default);
+            let names = style.layout.grid_names.get_or_insert_default();
             if let Some(areas) = parse_areas(areas) {
                 names.areas = areas.areas;
                 names.implied_rows = areas.implied_rows;
@@ -2651,37 +2345,24 @@ fn apply(style: &mut ElementStyle, declaration: &Decl) {
         Decl::GridColumnEnd(line) => {
             style.layout.grid_column[1] = grid_line(line).or(style.layout.grid_column[1].take())
         }
+        // A shorthand applies only if EVERY side parses (`span x` is
+        // unsupported): a per-side `.or(take)` half-applied —
+        // `2 / 3` then `span x / 5` gave [2, 5], neither rule's
+        // value (review_0003 G33).
         Decl::GridRow(row) => {
-            let sides = [grid_line(&row[0]), grid_line(&row[1])];
-            // A shorthand applies only if EVERY side parses (`span x` is
-            // unsupported): a per-side `.or(take)` half-applied —
-            // `2 / 3` then `span x / 5` gave [2, 5], neither rule's
-            // value (review_0003 G33).
-            if let Some(sides) = sides.into_iter().collect::<Option<Vec<_>>>() {
-                for (side, value) in sides.into_iter().enumerate() {
-                    style.layout.grid_row[side] = Some(value);
-                }
+            if let [Some(start), Some(end)] = [grid_line(&row[0]), grid_line(&row[1])] {
+                style.layout.grid_row = [Some(start), Some(end)];
             }
         }
         Decl::GridColumn(column) => {
-            let sides = [grid_line(&column[0]), grid_line(&column[1])];
-            if let Some(sides) = sides.into_iter().collect::<Option<Vec<_>>>() {
-                for (side, value) in sides.into_iter().enumerate() {
-                    style.layout.grid_column[side] = Some(value);
-                }
+            if let [Some(start), Some(end)] = [grid_line(&column[0]), grid_line(&column[1])] {
+                style.layout.grid_column = [Some(start), Some(end)];
             }
         }
         Decl::GridArea(area) => {
-            let sides = area.each_ref().map(grid_line);
-            if let Some(sides) = sides.into_iter().collect::<Option<Vec<_>>>() {
-                for (side, value) in sides.into_iter().enumerate() {
-                    let target = if side < 2 {
-                        &mut style.layout.grid_row
-                    } else {
-                        &mut style.layout.grid_column
-                    };
-                    target[side % 2] = Some(value);
-                }
+            if let [Some(r0), Some(r1), Some(c0), Some(c1)] = area.each_ref().map(grid_line) {
+                style.layout.grid_row = [Some(r0), Some(r1)];
+                style.layout.grid_column = [Some(c0), Some(c1)];
             }
         }
         Decl::Position(position) => style.layout.position = *position,
@@ -2700,8 +2381,7 @@ fn apply(style: &mut ElementStyle, declaration: &Decl) {
         // An unsupported value drops the declaration: the earlier
         // corner keeps its value.
         Decl::CornerRadius(corner, radius) => {
-            style.layout.border_radius[*corner] =
-                radius.or(style.layout.border_radius[*corner].take());
+            set_if_some(&mut style.layout.border_radius[*corner], radius);
         }
         Decl::Outline {
             visible,
@@ -2716,29 +2396,57 @@ fn apply(style: &mut ElementStyle, declaration: &Decl) {
             };
         }
         Decl::OutlineStyle(visible) => style.outline.visible = Some(*visible),
-        Decl::OutlineWidth(width) => style.outline.width = width.or(style.outline.width.take()),
+        Decl::OutlineWidth(width) => set_if_some(&mut style.outline.width, width),
         Decl::OutlineColor(color) => style.outline.color = Some(*color),
-        Decl::OutlineOffset(offset) => {
-            if offset.is_some() {
-                style.outline.offset = *offset;
-            }
-        }
+        Decl::OutlineOffset(offset) => set_if_some(&mut style.outline.offset, offset),
         Decl::PointerEvents(pointer_events) => {
-            if pointer_events.is_some() {
-                style.pointer_events = *pointer_events;
-            }
+            set_if_some(&mut style.pointer_events, pointer_events);
         }
     }
+}
+
+/// Applies the `rows`/`columns`/`areas` portion of `grid-template` or `grid`,
+/// resetting the whole name table. Returns `false` if any track is unsupported
+/// (leaving the earlier declarations intact).
+fn apply_grid_template(
+    style: &mut ElementStyle,
+    rows: &TrackSizing,
+    columns: &TrackSizing,
+    areas: &GridTemplateAreas,
+) -> bool {
+    let (rows, row_lines) = track_sizing(rows, Axis::Row);
+    let (columns, column_lines) = track_sizing(columns, Axis::Column);
+    let (Some(rows), Some(columns)) = (rows, columns) else {
+        return false;
+    };
+    style.layout.grid_template_rows = Some(rows);
+    style.layout.grid_template_columns = Some(columns);
+    // The shorthand resets the whole name table: an earlier rule's names
+    // don't survive a new `grid-template` / `grid`.
+    let mut names = GridNames::default();
+    if let Some(lines) = row_lines {
+        names.rows = lines.rows;
+    }
+    if let Some(lines) = column_lines {
+        names.columns = lines.columns;
+    }
+    if let Some(areas) = parse_areas(areas) {
+        names.areas = areas.areas;
+        names.implied_rows = areas.implied_rows;
+        names.implied_columns = areas.implied_columns;
+    }
+    style.layout.grid_names = Some(names);
+    true
 }
 
 /// ADR 0028: a background image's declaration — `background-repeat`
 /// defaults to tiling both axes (CSS's initial) and the clip to the
 /// border box. `background-size` is unsupported (bevy's `ImageNode` has
 /// no crop: `cover`/`contain`/a length would need it).
-fn background_image(url: String, tiled: Option<(bool, bool)>) -> BackgroundImageDecl {
+fn background_image(url: String) -> BackgroundImageDecl {
     BackgroundImageDecl {
         url,
-        tiled: tiled.unwrap_or((true, true)),
+        tiled: (true, true),
         clip: VisualBox::BorderBox,
     }
 }
@@ -2761,7 +2469,8 @@ fn track_sizing(
         TrackSizing::None => return (Some(Vec::new()), None),
         TrackSizing::TrackList(list) => list,
     };
-    if total_lines(list) > MAX_GRID_TRACKS {
+    let total = total_lines(list);
+    if total > MAX_GRID_TRACKS {
         return (None, None);
     }
     let has_names = list.line_names.iter().any(|names| !names.is_empty())
@@ -2795,8 +2504,8 @@ fn track_sizing(
             }
             entries.push(lower);
             // CSS: line `i` of `L` lines is also `i - L - 1` (line 1 of 4
-            // is -4); `total_lines` counts tracks, so `L` is tracks + 1.
-            entries.push(lower - total_lines(list) as i16 - 2);
+            // is -4); `total` counts tracks, so `L` is tracks + 1.
+            entries.push(lower - total as i16 - 2);
         }
     };
     if has_names && !auto_count {
@@ -3019,36 +2728,24 @@ fn grid_line(line: &GridLine) -> Option<GridLineDecl> {
 /// `grid-template-areas`: the areas' line bounds and the implied track
 /// counts (`None` for `none`).
 fn parse_areas(areas: &GridTemplateAreas) -> Option<GridNames> {
-    let GridTemplateAreas::Areas { columns, areas } = areas else {
+    let GridTemplateAreas::Areas {
+        rows,
+        columns,
+        bounds,
+    } = areas
+    else {
         return None;
     };
-    let columns = *columns as usize;
-    let rows = areas.len() / columns.max(1);
+    let (rows, columns) = (*rows as usize, *columns as usize);
     if columns == 0 || columns > MAX_GRID_TRACKS || rows > MAX_GRID_TRACKS {
         return None;
     }
-    // Each name's region: the min/max row and column it spans.
-    let mut bounds: HashMap<String, (u16, u16, u16, u16)> = HashMap::new();
-    for (index, name) in areas.iter().enumerate() {
-        let Some(name) = name else { continue };
-        let (row, column) = (index / columns, index % columns);
-        let entry = bounds.entry(name.clone()).or_insert((
-            row as u16,
-            row as u16,
-            column as u16,
-            column as u16,
-        ));
-        entry.0 = entry.0.min(row as u16);
-        entry.1 = entry.1.max(row as u16);
-        entry.2 = entry.2.min(column as u16);
-        entry.3 = entry.3.max(column as u16);
-    }
     let areas = bounds
-        .into_iter()
-        .map(|(name, (r1, r2, c1, c2))| {
+        .iter()
+        .map(|(name, [r1, r2, c1, c2])| {
             (
-                name,
-                [r1 as i16 + 1, r2 as i16 + 2, c1 as i16 + 1, c2 as i16 + 2],
+                name.clone(),
+                [*r1 as i16 + 1, *r2 as i16 + 2, *c1 as i16 + 1, *c2 as i16 + 2],
             )
         })
         .collect();
@@ -3058,18 +2755,6 @@ fn parse_areas(areas: &GridTemplateAreas) -> Option<GridNames> {
         implied_columns: columns as u16,
         ..GridNames::default()
     })
-}
-
-impl ElementStyle {
-    /// A length-valued property: a plain value, a `calc()` expression, or
-    /// nothing for an unsupported one (the earlier value stands).
-    fn set_length(&mut self, prop: CalcProp, length: &Length) {
-        match length {
-            Length::Val(value) => self.set_calc(prop, Some(*value), Vec::new()),
-            Length::Calc(expr) => self.set_calc(prop, None, vec![expr.clone()]),
-            Length::Unsupported => {}
-        }
-    }
 }
 
 fn unsupported<T>(what: &str) -> Option<T> {

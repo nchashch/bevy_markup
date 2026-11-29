@@ -69,13 +69,15 @@ pub(crate) enum TrackBreadth {
     MaxContent,
 }
 
-/// `grid-template-areas`: the cells row by row, `None` for a `.` cell.
+/// `grid-template-areas`: validated rectangular areas as `(name, [r1, r2, c1, c2])`
+/// (0-based inclusive bounds) along with the grid's row and column counts.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum GridTemplateAreas {
     None,
     Areas {
+        rows: u32,
         columns: u32,
-        areas: Vec<Option<String>>,
+        bounds: Vec<(String, [u32; 4])>,
     },
 }
 
@@ -325,22 +327,22 @@ fn area_string(string: &str, cells: &mut Vec<Option<String>>) -> Option<u32> {
     }
 }
 
-/// Whether every named area in `areas` forms a single solid rectangle
+/// Validates that every named area in `cells` forms a single solid rectangle
 /// (CSS Grid 1 §7.3.1: non-rectangular named areas make the declaration
-/// invalid). O(N): each name's cell count equals its bounding box area if
-/// and only if every cell inside that box carries the same name.
-fn areas_are_rectangular(columns: u32, areas: &[Option<String>]) -> bool {
-    let columns = columns as usize;
-    if columns == 0 {
-        return false;
+/// invalid) and returns the parsed `GridTemplateAreas::Areas` with each
+/// area's `[r1, r2, c1, c2]` bounding box computed once.
+fn build_areas(rows: u32, columns: u32, cells: &[Option<String>]) -> Option<GridTemplateAreas> {
+    let cols = columns as usize;
+    if rows == 0 || cols == 0 {
+        return None;
     }
-    let mut bounds: std::collections::HashMap<&str, (usize, usize, usize, usize, usize)> =
+    let mut bounds: std::collections::HashMap<&str, (u32, u32, u32, u32, usize)> =
         std::collections::HashMap::new();
-    for (index, cell) in areas.iter().enumerate() {
+    for (index, cell) in cells.iter().enumerate() {
         let Some(name) = cell.as_deref() else {
             continue;
         };
-        let (row, col) = (index / columns, index % columns);
+        let (row, col) = ((index / cols) as u32, (index % cols) as u32);
         let entry = bounds.entry(name).or_insert((row, row, col, col, 0));
         entry.0 = entry.0.min(row);
         entry.1 = entry.1.max(row);
@@ -348,9 +350,37 @@ fn areas_are_rectangular(columns: u32, areas: &[Option<String>]) -> bool {
         entry.3 = entry.3.max(col);
         entry.4 += 1;
     }
-    bounds
-        .values()
-        .all(|&(r1, r2, c1, c2, count)| count == (r2 - r1 + 1) * (c2 - c1 + 1))
+    let mut out = Vec::with_capacity(bounds.len());
+    for (name, (r1, r2, c1, c2, count)) in bounds {
+        if count != (r2 - r1 + 1) as usize * (c2 - c1 + 1) as usize {
+            return None;
+        }
+        out.push((name.to_owned(), [r1, r2, c1, c2]));
+    }
+    Some(GridTemplateAreas::Areas {
+        rows,
+        columns,
+        bounds: out,
+    })
+}
+
+/// Appends one row string to `cells`, verifying consistent column count.
+fn push_area_row(
+    string: &str,
+    cells: &mut Vec<Option<String>>,
+    rows: &mut u32,
+    columns: &mut u32,
+) -> bool {
+    let Some(count) = area_string(string, cells) else {
+        return false;
+    };
+    if *rows == 0 {
+        *columns = count;
+    } else if count != *columns {
+        return false;
+    }
+    *rows += 1;
+    true
 }
 
 /// `grid-template-areas`.
@@ -362,22 +392,14 @@ pub(crate) fn template_areas<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, GridT
     let mut columns = 0;
     let mut rows = 0;
     while let Ok(string) = input.try_parse(|i| i.expect_string().map(|s| s.as_ref().to_owned())) {
-        let Some(count) = area_string(&string, &mut cells) else {
-            return invalid(input);
-        };
-        if rows == 0 {
-            columns = count;
-        } else if count != columns {
+        if !push_area_row(&string, &mut cells, &mut rows, &mut columns) {
             return invalid(input);
         }
-        rows += 1;
     }
-    if rows == 0 || !areas_are_rectangular(columns, &cells) {
-        return invalid(input);
-    }
-    Ok(GridTemplateAreas::Areas {
-        columns,
-        areas: cells,
+    build_areas(rows, columns, &cells).ok_or_else(|| {
+        input
+            .current_source_location()
+            .new_custom_error(CssError::Invalid)
     })
 }
 
@@ -421,15 +443,9 @@ pub(crate) fn template<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, GridTemplat
         else {
             break;
         };
-        let Some(count) = area_string(&string, &mut cells) else {
-            return invalid(input);
-        };
-        if rows == 0 {
-            columns = count;
-        } else if count != columns {
+        if !push_area_row(&string, &mut cells, &mut rows, &mut columns) {
             return invalid(input);
         }
-        rows += 1;
         if names.len() == items.len() {
             names.push(Vec::new());
         }
@@ -439,16 +455,12 @@ pub(crate) fn template<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, GridTemplat
         names.push(input.try_parse(line_names).unwrap_or_default());
     }
     if !cells.is_empty() {
-        if !areas_are_rectangular(columns, &cells) {
+        let Some(areas) = build_areas(rows, columns, &cells) else {
             return invalid(input);
-        }
+        };
         if names.len() == items.len() {
             names.push(Vec::new());
         }
-        let areas = GridTemplateAreas::Areas {
-            columns,
-            areas: cells,
-        };
         let rows = TrackSizing::TrackList(TrackList {
             line_names: names,
             items,

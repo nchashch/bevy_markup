@@ -172,9 +172,9 @@
 //!   and resets only its own `border-radius` corner.
 //! - the `style` attribute (any element, the `<html>` root included): its
 //!   declarations beat every normal rule and lose to `!important` rules
-//!   unless `!important` themselves, as in CSS. Rendered by Tera like any
-//!   attribute, so templated values (`style="width: {{ hp }}%"`) update the
-//!   element in place.
+//!   unless `!important` themselves, as in CSS. Rendered by the template
+//!   engine like any attribute, so templated values (`style="width: {{ hp }}%"`)
+//!   update the element in place.
 //! - the root rule styles the `HtmlUi` node itself: the `html` rule, plus
 //!   the document's own top-level `<html id="…" class="…">` if it has one
 //!   (so each template can style its root: `<html class="hud">` with

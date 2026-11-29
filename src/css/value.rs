@@ -52,6 +52,57 @@ const PX_PER_PC: f32 = PX_PER_IN / 6.0;
 /// overflow; no authored CSS comes near it.
 pub(crate) const MAX_CSS_MAGNITUDE: f32 = 1e8;
 
+/// A concrete numeric unit carried by a Bevy [`Val`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValUnit {
+    Px,
+    Percent,
+    Em,
+    Rem,
+    Vw,
+    Vh,
+    VMin,
+    VMax,
+}
+
+impl ValUnit {
+    pub(crate) fn val(self, v: f32) -> Val {
+        match self {
+            ValUnit::Px => Val::Px(v),
+            ValUnit::Percent => Val::Percent(v),
+            ValUnit::Em => Val::Em(v),
+            ValUnit::Rem => Val::Rem(v),
+            ValUnit::Vw => Val::Vw(v),
+            ValUnit::Vh => Val::Vh(v),
+            ValUnit::VMin => Val::VMin(v),
+            ValUnit::VMax => Val::VMax(v),
+        }
+    }
+}
+
+/// Splits a numeric [`Val`] into its unit and scalar (`None` for `Val::Auto`).
+pub(crate) fn split_val(val: Val) -> Option<(ValUnit, f32)> {
+    Some(match val {
+        Val::Px(v) => (ValUnit::Px, v),
+        Val::Percent(v) => (ValUnit::Percent, v),
+        Val::Em(v) => (ValUnit::Em, v),
+        Val::Rem(v) => (ValUnit::Rem, v),
+        Val::Vw(v) => (ValUnit::Vw, v),
+        Val::Vh(v) => (ValUnit::Vh, v),
+        Val::VMin(v) => (ValUnit::VMin, v),
+        Val::VMax(v) => (ValUnit::VMax, v),
+        Val::Auto => return None,
+    })
+}
+
+/// Applies `f` to a numeric [`Val`]'s scalar, leaving `Val::Auto` unchanged.
+pub(crate) fn map_val(val: Val, f: impl FnOnce(f32) -> f32) -> Val {
+    match split_val(val) {
+        Some((unit, v)) => unit.val(f(v)),
+        None => Val::Auto,
+    }
+}
+
 /// `value` within ±[`MAX_CSS_MAGNITUDE`].
 pub(crate) fn bounded(value: f32) -> f32 {
     value.clamp(-MAX_CSS_MAGNITUDE, MAX_CSS_MAGNITUDE)
@@ -59,17 +110,7 @@ pub(crate) fn bounded(value: f32) -> f32 {
 
 /// `val` within ±[`MAX_CSS_MAGNITUDE`].
 pub(crate) fn bounded_val(val: Val) -> Val {
-    match val {
-        Val::Px(v) => Val::Px(bounded(v)),
-        Val::Percent(v) => Val::Percent(bounded(v)),
-        Val::Em(v) => Val::Em(bounded(v)),
-        Val::Rem(v) => Val::Rem(bounded(v)),
-        Val::Vw(v) => Val::Vw(bounded(v)),
-        Val::Vh(v) => Val::Vh(bounded(v)),
-        Val::VMin(v) => Val::VMin(bounded(v)),
-        Val::VMax(v) => Val::VMax(bounded(v)),
-        Val::Auto => Val::Auto,
-    }
+    map_val(val, bounded)
 }
 
 /// `expr` with every term within ±[`MAX_CSS_MAGNITUDE`].
@@ -681,26 +722,12 @@ fn scale(typed: Typed, k: f32) -> Typed {
 /// `k × expr`, distributed over sums and folded into plain values.
 fn scale_expr(expr: CalcExpr, k: f32) -> CalcExpr {
     match expr {
-        CalcExpr::Val(val) => CalcExpr::Val(scale_val(val, k)),
+        CalcExpr::Val(val) => CalcExpr::Val(map_val(val, |v| v * k)),
         CalcExpr::Sum(a, b) => {
             CalcExpr::Sum(Box::new(scale_expr(*a, k)), Box::new(scale_expr(*b, k)))
         }
         CalcExpr::Product(j, inner) => scale_expr(*inner, j * k),
         other => CalcExpr::Product(k, Box::new(other)),
-    }
-}
-
-fn scale_val(val: Val, k: f32) -> Val {
-    match val {
-        Val::Px(v) => Val::Px(v * k),
-        Val::Percent(v) => Val::Percent(v * k),
-        Val::Em(v) => Val::Em(v * k),
-        Val::Rem(v) => Val::Rem(v * k),
-        Val::Vw(v) => Val::Vw(v * k),
-        Val::Vh(v) => Val::Vh(v * k),
-        Val::VMin(v) => Val::VMin(v * k),
-        Val::VMax(v) => Val::VMax(v * k),
-        Val::Auto => Val::Auto,
     }
 }
 
@@ -753,17 +780,7 @@ fn fold_min_max(args: Vec<Typed>, min: bool) -> Option<Typed> {
 
 fn expr_is_finite(expr: &CalcExpr) -> bool {
     match expr {
-        CalcExpr::Val(val) => match val {
-            Val::Px(v)
-            | Val::Percent(v)
-            | Val::Em(v)
-            | Val::Rem(v)
-            | Val::Vw(v)
-            | Val::Vh(v)
-            | Val::VMin(v)
-            | Val::VMax(v) => v.is_finite(),
-            Val::Auto => true,
-        },
+        CalcExpr::Val(val) => split_val(*val).is_none_or(|(_, v)| v.is_finite()),
         CalcExpr::Sum(a, b) => expr_is_finite(a) && expr_is_finite(b),
         CalcExpr::Product(k, inner) => k.is_finite() && expr_is_finite(inner),
         CalcExpr::Min(args) | CalcExpr::Max(args) => args.iter().all(expr_is_finite),

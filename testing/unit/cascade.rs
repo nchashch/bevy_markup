@@ -1058,7 +1058,7 @@ fn grid_area_places_the_region() {
         child.layout.grid_column,
         [Some(GridLineDecl::Line(2)), Some(GridLineDecl::Line(3)),]
     );
-    let placement = grid_placement(child.layout.grid_row);
+    let placement = grid_placement(&child.layout.grid_row);
     assert_eq!(placement, Some(GridPlacement::start_end(2, 3)));
 }
 
@@ -3823,4 +3823,24 @@ proptest::proptest! {
             .is_some();
         proptest::prop_assert_eq!(accepted, is_rect, "decl={}", decl);
     }
+}
+
+#[test]
+fn align_content_rejects_safe_left_and_right() {
+    // Regression test: `align-content` does not accept `left`/`right`
+    // (with or without `safe`/`unsafe`), so an invalid declaration must be
+    // dropped without disturbing an earlier valid value.
+    let style = declared("align-content: center; align-content: safe left;");
+    assert_eq!(style.layout.align_content, Some(AlignContent::Center));
+
+    let style = declared("align-content: flex-end; align-content: unsafe right;");
+    assert_eq!(style.layout.align_content, Some(AlignContent::FlexEnd));
+
+    // `align-content: safe center` is valid CSS and maps to Center.
+    let style = declared("align-content: safe center;");
+    assert_eq!(style.layout.align_content, Some(AlignContent::Center));
+
+    // `justify-content: safe left` is valid CSS (unmapped in Bevy, so earlier value stands).
+    let style = declared("justify-content: center; justify-content: safe left;");
+    assert_eq!(style.layout.justify_content, Some(JustifyContent::Center));
 }
