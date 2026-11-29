@@ -31,7 +31,7 @@ fi
 tmp=${BEVY_MARKUP_MUTANTS_TMP:-$HOME/.cache/bevy_markup-mutants}
 parked="$tmp/parked"
 mkdir -p "$parked"
-caches="fuzz/target fuzz/corpus fuzz/artifacts fuzz/coverage honggfuzz/target test-fuzz/target fuzzcheck/target fuzzcheck/fuzz hfuzz_target hfuzz_workspace"
+caches="testing/fuzz/libfuzzer/target testing/fuzz/libfuzzer/corpus testing/fuzz/libfuzzer/artifacts testing/fuzz/libfuzzer/coverage testing/fuzz/honggfuzz/target testing/fuzz/honggfuzz/hfuzz_target testing/fuzz/honggfuzz/hfuzz_workspace testing/fuzz/test-fuzz/target testing/fuzz/fuzzcheck/target testing/fuzz/fuzzcheck/fuzz"
 
 restore() {
     for d in $caches; do
@@ -58,4 +58,4 @@ done
 # shellcheck disable=SC2086
 TMPDIR="$tmp" cargo mutants --iterate -j "${BEVY_MARKUP_MUTANTS_JOBS:-4}" \
     --profile mutants --cargo-arg=--features=bevy/dynamic_linking \
-    -e src/fuzz.rs -e src/lib.rs $tests --minimum-test-timeout 60 -o target "$@"
+    -e testing/fuzz_glue.rs -e src/lib.rs $tests --minimum-test-timeout 60 -o target "$@"

@@ -75,9 +75,9 @@ mod tests {
     /// (`#[test_fuzz]` records each call's argument under target/corpus).
     #[test]
     fn seed_svg() {
-        let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/../fuzz/seeds/svg");
+        let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/../libfuzzer/seeds/svg");
         let mut count = 0;
-        for entry in std::fs::read_dir(seeds).expect("fuzz/seeds/svg") {
+        for entry in std::fs::read_dir(seeds).expect("testing/fuzz/libfuzzer/seeds/svg") {
             let bytes = std::fs::read(entry.expect("a seed").path()).expect("a seed's bytes");
             fuzz_svg(bytes);
             count += 1;
@@ -85,12 +85,12 @@ mod tests {
         assert!(count > 0, "no seeds in {seeds}");
     }
 
-    /// Seeds `fuzz_md`'s corpus from `fuzz/seeds/md/`.
+    /// Seeds `fuzz_md`'s corpus from `testing/fuzz/libfuzzer/seeds/md/`.
     #[test]
     fn seed_md() {
-        let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/../fuzz/seeds/md");
+        let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/../libfuzzer/seeds/md");
         let mut count = 0;
-        for entry in std::fs::read_dir(seeds).expect("fuzz/seeds/md") {
+        for entry in std::fs::read_dir(seeds).expect("testing/fuzz/libfuzzer/seeds/md") {
             let bytes = std::fs::read(entry.expect("a seed").path()).expect("a seed's bytes");
             fuzz_md(bytes);
             count += 1;

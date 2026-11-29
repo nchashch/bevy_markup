@@ -17,7 +17,9 @@ duration=${2:-60}
 # current nightly.
 toolchain=${BEVY_MARKUP_NIGHTLY:-nightly}
 
-export HFUZZ_BUILD_ARGS='--manifest-path honggfuzz/Cargo.toml --config target.x86_64-unknown-linux-gnu.linker="cc"'
+root=$(pwd)
+cd testing/fuzz/honggfuzz
+export HFUZZ_BUILD_ARGS='--config target.x86_64-unknown-linux-gnu.linker="cc"'
 # cargo-hfuzz builds with `-C target-cpu=native` (UPSTREAM U58): a
 # build cached on a runner with AVX-512 died with SIGILL on every input
 # on one without. Our RUSTFLAGS come after its own, so this one wins.
@@ -29,11 +31,15 @@ cargo "+$toolchain" hfuzz build --bin "$target"
 # The committed cargo-fuzz seeds (the same byte format) join the working
 # corpus; files already there are kept.
 mkdir -p "hfuzz_workspace/$target/input"
-cp -n "fuzz/seeds/$target"/* "hfuzz_workspace/$target/input/" 2>/dev/null || true
+cp -n "../libfuzzer/seeds/$target"/* "hfuzz_workspace/$target/input/" 2>/dev/null || true
 # FUZZ_EXTRA_CORPUS: more corpus directories to start from (space-separated;
 # CI passes cargo-fuzz's corpus of the same target: same input format).
 for extra in ${FUZZ_EXTRA_CORPUS:-}; do
-    cp -n "$extra"/* "hfuzz_workspace/$target/input/" 2>/dev/null || true
+    case "$extra" in
+        /*) dir=$extra ;;
+        *) dir="$root/$extra" ;;
+    esac
+    cp -n "$dir"/* "hfuzz_workspace/$target/input/" 2>/dev/null || true
 done
 # honggfuzz kills an input after 1 s by default: too tight for a loaded
 # machine or a CI runner (and under the svg target's own 5 s assertion).
@@ -55,7 +61,7 @@ status=$?
 set -e
 after=$(crashes)
 if [ "$after" -gt "$before" ]; then
-    echo "honggfuzz found $((after - before)) new crash(es) in hfuzz_workspace/$target/" >&2
+    echo "honggfuzz found $((after - before)) new crash(es) in testing/fuzz/honggfuzz/hfuzz_workspace/$target/" >&2
     exit 1
 fi
 case $status in

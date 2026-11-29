@@ -13,12 +13,15 @@
 
 use std::path::PathBuf;
 
-/// Every input of `fuzz/seeds/<target>/` and `fuzz/corpus/<target>/` (if
-/// present), lossily decoded. Over-long inputs are skipped, as the fuzz
-/// targets do.
+/// Every input of `testing/fuzz/libfuzzer/seeds/<target>/` and
+/// `testing/fuzz/libfuzzer/corpus/<target>/` (if present), lossily decoded.
+/// Over-long inputs are skipped, as the fuzz targets do.
 fn corpus(target: &str) -> Vec<String> {
     let mut inputs = Vec::new();
-    for dir in ["fuzz/seeds", "fuzz/corpus"] {
+    for dir in [
+        "testing/fuzz/libfuzzer/seeds",
+        "testing/fuzz/libfuzzer/corpus",
+    ] {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join(dir)
             .join(target);
@@ -40,7 +43,7 @@ fn corpus(target: &str) -> Vec<String> {
     }
     assert!(
         !inputs.is_empty(),
-        "no inputs: fuzz/seeds/{target}/ is committed"
+        "no inputs: testing/fuzz/libfuzzer/seeds/{target}/ is committed"
     );
     inputs
 }

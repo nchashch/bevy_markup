@@ -758,4 +758,5 @@ enum Termination {
 }
 
 #[cfg(test)]
+#[path = "../testing/unit/ftl_check.rs"]
 mod tests;

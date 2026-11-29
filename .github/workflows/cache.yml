@@ -110,7 +110,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: fuzz
-          workspaces: fuzz
+          workspaces: testing/fuzz/libfuzzer
       - uses: taiki-e/install-action@v2
         if: steps.cache.outputs.cache-hit != 'true'
         with:
@@ -119,10 +119,9 @@ jobs:
       # run` (scripts/fuzz-libfuzzer.sh) uses, so the dependencies match.
       - name: Build the fuzz targets
         if: steps.cache.outputs.cache-hit != 'true'
-        working-directory: fuzz
         run: |
           host=$(rustc -vV | sed -n 's/^host: //p')
-          cargo "+$BEVY_MARKUP_NIGHTLY" fuzz build --target "$host"
+          cargo "+$BEVY_MARKUP_NIGHTLY" fuzz build --fuzz-dir testing/fuzz/libfuzzer --target "$host"
 
   fuzz-drivers:
     name: ${{ matrix.driver }} build (pinned nightly)
@@ -138,13 +137,13 @@ jobs:
       matrix:
         include: # = nightly.yml `fuzz-drivers`
           - driver: honggfuzz
-            workspaces: honggfuzz -> ../hfuzz_target
+            workspaces: testing/fuzz/honggfuzz -> hfuzz_target
             # Retires the caches built with `target-cpu=native` (U58).
             cache-suffix: -x86-64
           - driver: fuzzcheck
-            workspaces: fuzzcheck
+            workspaces: testing/fuzz/fuzzcheck
           - driver: test-fuzz
-            workspaces: test-fuzz
+            workspaces: testing/fuzz/test-fuzz
             directories: ~/.local/share/afl.rs
             # Retires the caches built with `target-cpu=native`.
             cache-suffix: -x86-64

@@ -28,13 +28,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "target" / "coverage"
-IGNORE = (
-    r"(^|/)(tests|vendor|fuzz|examples|honggfuzz|fuzzcheck|test-fuzz|benches)/"
-    r"|src/fuzz\.rs$|src/ftl_check/tests\.rs$|/\.cargo/|/rustc/"
-)
+IGNORE = r"(^|/)(tests|testing|vendor|examples|benches)/|/\.cargo/|/rustc/"
 # Uniform feature set across all layers (`fuzzing` implies `svg`), so every
 # layer shares one instrumented build and measures against the full library
-# (including `svg` and `text-input` code). `src/fuzz.rs` is excluded above.
+# (including `svg` and `text-input` code). Unit tests and fuzz glue live under
+# `testing/`, so `src/` is 100% library code.
 FEATURES = ["--features", "fuzzing,text-input"]
 
 # Layer name → a list of cargo test invocations (each a list of arguments;
@@ -92,43 +90,26 @@ def export_lcov(path):
     cargo_llvm_cov("report", "--lcov", "--output-path", str(path), "--ignore-filename-regex", IGNORE)
 
 
-def test_module_starts():
-    """{"src/x.rs": first line of its `#[cfg(test)]` module}. Unit tests'
-    own code lives there and isn't library code; in this repo test modules
-    always sit at the end of their file."""
-    starts = {}
-    for path in (ROOT / "src").rglob("*.rs"):
-        rel = str(path.relative_to(ROOT))
-        lines = path.read_text().splitlines()
-        for number, line in enumerate(lines, 1):
-            nxt = lines[number].strip() if number < len(lines) else ""
-            if line.strip() == "#[cfg(test)]" and nxt.startswith("mod "):
-                starts[rel] = number
-                break
-    return starts
-
-
-def parse_lcov(path, test_starts):
+def parse_lcov(path):
     """{(file, line): hits} for library lines of src/ files (relative to the
-    repo), without `#[cfg(test)]` modules."""
+    repo). Unit tests and fuzz glue live under testing/, so src/ is pure
+    library code."""
     lines = {}
     current = None
     for raw in path.read_text().splitlines():
         if raw.startswith("SF:"):
-            file = Path(raw[3:])
+            file = Path(raw[3:]).resolve()
+            if not file.exists():
+                current = None
+                continue
             try:
                 current = str(file.relative_to(ROOT))
             except ValueError:
                 current = None
-            if current and (
-                not current.startswith("src/")
-                or current in ("src/fuzz.rs", "src/ftl_check/tests.rs")
-            ):
+            if current and not current.startswith("src/"):
                 current = None
         elif raw.startswith("DA:") and current:
             line, hits = raw[3:].split(",")[:2]
-            if int(line) >= test_starts.get(current, 1 << 30):
-                continue
             key = (current, int(line))
             lines[key] = max(lines.get(key, 0), int(hits))
     return lines
@@ -160,20 +141,18 @@ def main():
 
     covered = {}  # layer → set of covered (file, line)
     instrumented = set()
-    test_starts = test_module_starts()
     for name, args in layers.items():
         print(f"running {name} …", file=sys.stderr, flush=True)
         run_layer(name, args)
         lcov = OUT / f"{name}.lcov"
         export_lcov(lcov)
-        data = parse_lcov(lcov, test_starts)
+        data = parse_lcov(lcov)
         instrumented |= data.keys()
         covered[name] = {key for key, hits in data.items() if hits > 0}
 
     merged = set().union(*covered.values())
     total = len(instrumented)
-    print(f"\nsrc/ library line coverage ({total} instrumented lines; src/fuzz.rs and "
-          "#[cfg(test)] modules excluded)\n")
+    print(f"\nsrc/ library line coverage ({total} instrumented lines)\n")
     print(f"{'layer':22} {'covered':>8} {'%':>6} {'only here':>10}")
     for name, lines in covered.items():
         others = set().union(*(v for k, v in covered.items() if k != name))

@@ -13,6 +13,7 @@ exclude = [
     ".github/",
     "docs/agents/",
     "scripts/",
+    "testing/fuzz/",
     "tests/golden/",
     "examples/screenshots/",
     "AGENTS.md",

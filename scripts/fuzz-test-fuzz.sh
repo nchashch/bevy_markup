@@ -17,7 +17,7 @@ duration=${2:-60}
 # current nightly.
 toolchain=${BEVY_MARKUP_NIGHTLY:-nightly}
 
-cd test-fuzz
+cd testing/fuzz/test-fuzz
 export AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1
 export AFL_SKIP_CPUFREQ=1
 # A target that was already fuzzed for a while continues that session:
@@ -55,7 +55,7 @@ set -e
 after=$(crashes)
 cd ..
 if [ "$after" -gt "$before" ]; then
-    echo "AFL found $((after - before)) new crash(es) under test-fuzz/target/afl/output/" >&2
+    echo "AFL found $((after - before)) new crash(es) under testing/fuzz/test-fuzz/target/afl/output/" >&2
     exit 1
 fi
 case $status in

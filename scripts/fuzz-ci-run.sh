@@ -20,10 +20,10 @@ count() { find "$1" -type f 2>/dev/null | wc -l; }
 # scripts/fuzz-<driver>.sh counts; the rest of those directories is corpus).
 crash_count() {
     case $driver in
-        libfuzzer) find "fuzz/artifacts/$target" -maxdepth 1 -type f ;;
-        honggfuzz) find "hfuzz_workspace/$target" -maxdepth 1 -name '*.fuzz' ;;
-        fuzzcheck) find "fuzzcheck/fuzz/fuzz_$target/artifacts" -type f ;;
-        test-fuzz) find test-fuzz/target/afl/output -path "*fuzz_$target/*/crashes/*" \
+        libfuzzer) find "testing/fuzz/libfuzzer/artifacts/$target" -maxdepth 1 -type f ;;
+        honggfuzz) find "testing/fuzz/honggfuzz/hfuzz_workspace/$target" -maxdepth 1 -name '*.fuzz' ;;
+        fuzzcheck) find "testing/fuzz/fuzzcheck/fuzz/fuzz_$target/artifacts" -type f ;;
+        test-fuzz) find testing/fuzz/test-fuzz/target/afl/output -path "*fuzz_$target/*/crashes/*" \
             -type f ! -name README.txt ;;
     esac 2>/dev/null | wc -l
 }
@@ -53,7 +53,7 @@ case $driver in
         end=$(grep -oE 'cov: [0-9]+' "$log" | tail -1 | grep -oE '[0-9]+')
         unit=counters ;;
     test-fuzz)
-        stats=$(find test-fuzz/target -name fuzzer_stats 2>/dev/null | head -1)
+        stats=$(find testing/fuzz/test-fuzz/target -name fuzzer_stats 2>/dev/null | head -1)
         start=""
         end=$(sed -n 's/^edges_found *: *//p' "${stats:-/dev/null}" 2>/dev/null)
         unit=edges ;;

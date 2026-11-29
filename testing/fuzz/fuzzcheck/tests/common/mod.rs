@@ -10,7 +10,9 @@ use std::path::Path;
 pub fn observed(file: &Path, _function: &str) -> bool {
     let library = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("the fuzzcheck crate lives in the repository")
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .expect("the fuzzcheck crate lives at testing/fuzz/fuzzcheck")
         .join("src");
     file.starts_with(library)
 }

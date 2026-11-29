@@ -5,7 +5,7 @@ publish = false
 edition = "2024"
 
 [dependencies]
-bevy_markup = { path = "..", features = ["fuzzing"] }
+bevy_markup = { path = "../../..", features = ["fuzzing"] }
 
 [dev-dependencies]
 serde = "1.0.229"

@@ -239,6 +239,7 @@ use bevy::ui::UiSystems;
 #[cfg(feature = "fuzzing")]
 #[cfg_attr(docsrs, doc(cfg(feature = "fuzzing")))]
 #[doc(hidden)]
+#[path = "../testing/fuzz_glue.rs"]
 pub mod fuzz;
 
 pub mod anchor;

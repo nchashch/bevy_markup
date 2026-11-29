@@ -4,8 +4,8 @@ use std::fs;
 use std::path::PathBuf;
 
 /// The library's source files: every `.rs` under `src/`, subdirectories
-/// included (bug_0221: `src/cascade/selector.rs` was never linted), except
-/// `src/fuzz.rs` (the fuzz harness, feature-gated).
+/// included (bug_0221: `src/cascade/selector.rs` was never linted). Unit tests
+/// and fuzz glue live under `testing/`, so `src/` is pure library code.
 fn library_sources() -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut dirs = vec![PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
@@ -14,9 +14,7 @@ fn library_sources() -> Vec<PathBuf> {
             let path = entry.expect("an entry").path();
             if path.is_dir() {
                 dirs.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs")
-                && path != PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src/fuzz.rs"))
-            {
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
                 found.push(path);
             }
         }

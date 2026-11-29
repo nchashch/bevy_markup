@@ -1,10 +1,10 @@
 /target
-/hfuzz_target
-/hfuzz_workspace
-/fuzzcheck/target
-/fuzzcheck/fuzz
-/test-fuzz/target
-/honggfuzz/target
+/testing/fuzz/honggfuzz/hfuzz_target
+/testing/fuzz/honggfuzz/hfuzz_workspace
+/testing/fuzz/honggfuzz/target
+/testing/fuzz/fuzzcheck/target
+/testing/fuzz/fuzzcheck/fuzz
+/testing/fuzz/test-fuzz/target
 /scripts/fluent-oracle/node_modules
 /mcp_harness
 /docs/agents/bugs/private/

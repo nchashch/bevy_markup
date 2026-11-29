@@ -16,13 +16,13 @@ duration=${2:-60}
 # current nightly.
 toolchain=${BEVY_MARKUP_NIGHTLY:-nightly}
 
-cd fuzzcheck
+cd testing/fuzz/fuzzcheck
 # svg's corpus files are the raw bytes, so the committed cargo-fuzz seeds
 # can join it (random bytes almost never parse as XML); files already
 # there are kept. The other targets' corpora are fuzzcheck's own JSON.
 if [ "$target" = svg ]; then
     mkdir -p fuzz/fuzz_svg/corpus
-    cp -n ../fuzz/seeds/svg/* fuzz/fuzz_svg/corpus/ 2>/dev/null || true
+    cp -n ../libfuzzer/seeds/svg/* fuzz/fuzz_svg/corpus/ 2>/dev/null || true
 fi
 # `--stop-after-first-failure`: fuzzcheck then saves the failing input under
 # fuzz/fuzz_<target>/artifacts/ and exits non-zero (without the flag it
@@ -51,7 +51,7 @@ fi
 set -e
 after=$(failures)
 if [ "$after" -gt "$before" ]; then
-    echo "fuzzcheck found $((after - before)) new failing input(s) in fuzzcheck/fuzz/fuzz_$target/artifacts/" >&2
+    echo "fuzzcheck found $((after - before)) new failing input(s) in testing/fuzz/fuzzcheck/fuzz/fuzz_$target/artifacts/" >&2
     exit 1
 fi
 exit $status

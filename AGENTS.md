@@ -107,16 +107,19 @@ src/
                    1 MiB, bug_0244), decode_text / decode_attribute (htmlize, ADR 0036)
   md.rs            Markdown → HTML (ADR 0014, 0020): `to_html` / `to_html_template` (pulldown-cmark,
                    template syntax kept verbatim), `code_ranges`, `dedent_blocks` (ADR 0024)
-  fuzz.rs          (`fuzzing` feature, `#[doc(hidden)]`) the fuzz harness: the internal glue
-                   called directly per input (html, md, css, ftl, svg targets)
   ftl_check.rs     (ADR 0045) the load-time FTL safety check: a port of fluent-syntax 0.11.1's (unchanged in 0.12.0)
                    `parse_runtime` counting nesting (`MAX_FTL_NESTING` 64, UPSTREAM U2),
                    call width (`MAX_FTL_ARGUMENTS` 64, UPSTREAM U47), number literals'
                    fraction digits (`MAX_FTL_FRACTION_DIGITS` 19, `Stop::LongFraction`), and
                    refusing, in its string-literal path, an escape cut off by a non-ASCII byte
-                   (`Stop::BadEscape`, UPSTREAM U1; text isn't scanned, bug_0236);
-                   `ftl_check/tests.rs` (the port vs fluent-syntax's entries, the escape
-                   refusal vs fluent-syntax's panic, the limit on a 2 MB thread)
+                   (`Stop::BadEscape`, UPSTREAM U1; text isn't scanned, bug_0236)
+testing/
+  unit/            All `#[cfg(test)]` unit test modules (`#[path]`-included from `src/`, so `src/`
+                   contains production code only and `cloc ./src` measures business logic directly)
+  fuzz_glue.rs     (`fuzzing` feature, `#[doc(hidden)]`, `#[path]`-included as `bevy_markup::fuzz`)
+                   internal glue called directly per input (html, md, css, ftl, svg targets)
+  fuzz/            All 4 fuzz driver crates: `libfuzzer/` (cargo-fuzz + committed `seeds/`),
+                   `honggfuzz/`, `fuzzcheck/`, `test-fuzz/` (AFL++)
   l10n.rs          LocaleBundle asset + loader (`.ftl.ron`: manifest → Fluent resources, read as
                    dependencies), ActiveLocale, LocalizedText; localize system (data-l10n-id/-args);
                    with `markdown: true`, each cacheable message's pattern pre-converts at load

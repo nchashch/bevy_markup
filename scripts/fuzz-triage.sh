@@ -84,8 +84,8 @@ for dir in "$inbox"/*/; do
     case $driver in
         # Only where each driver saves crashing inputs: the bundles also
         # hold corpus files (honggfuzz's input/, AFL's queue/).
-        libfuzzer) files=$(find "$dir/fuzz/artifacts" -mindepth 2 -maxdepth 2 -type f 2>/dev/null) ;;
-        honggfuzz) files=$(find "$dir/hfuzz_workspace" -mindepth 2 -maxdepth 2 -name '*.fuzz' 2>/dev/null) ;;
+        libfuzzer) files=$(find "$dir/testing/fuzz/libfuzzer/artifacts" "$dir/fuzz/artifacts" -mindepth 2 -maxdepth 2 -type f 2>/dev/null || true) ;;
+        honggfuzz) files=$(find "$dir/testing/fuzz/honggfuzz/hfuzz_workspace" "$dir/hfuzz_workspace" -mindepth 2 -maxdepth 2 -name '*.fuzz' 2>/dev/null || true) ;;
         fuzzcheck | test-fuzz)
             while IFS= read -r file; do
                 [ -n "$file" ] && manual+=("$driver $target: $file")
@@ -100,7 +100,7 @@ for dir in "$inbox"/*/; do
         # a timeout or an out-of-memory reproduces as one; GNU time records
         # the peak memory of the fuzz binary (cargo's largest child).
         if /usr/bin/time -f '%M' -o "$out.rss" timeout 120 \
-            cargo "+$toolchain" fuzz run --target "$host" "$target" "$file" \
+            cargo "+$toolchain" fuzz run --fuzz-dir testing/fuzz/libfuzzer --target "$host" "$target" "$file" \
             -- -runs=1 -timeout=10 -rss_limit_mb=3072 >"$out" 2>&1; then
             sig="does not reproduce"
         else
@@ -157,8 +157,8 @@ done
         echo
         printf -- '- %s\n' "${manual[@]}"
         echo
-        echo "fuzzcheck: \`cd fuzzcheck && cargo +nightly fuzzcheck --test <target> fuzz_<target> --command minify --input-file <file>\`;"
-        echo "test-fuzz: \`cd test-fuzz && cargo +nightly test-fuzz tests::fuzz_<target> --replay\` with the file in its corpus."
+        echo "fuzzcheck: \`cd testing/fuzz/fuzzcheck && cargo +nightly fuzzcheck --test <target> fuzz_<target> --command minify --input-file <file>\`;"
+        echo "test-fuzz: \`cd testing/fuzz/test-fuzz && cargo +nightly test-fuzz tests::fuzz_<target> --replay\` with the file in its corpus."
     fi
 } >"$report"
 

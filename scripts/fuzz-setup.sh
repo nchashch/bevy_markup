@@ -29,7 +29,8 @@ case "$driver" in
     honggfuzz)
         install cargo-hfuzz honggfuzz 0.5.62
         # = scripts/fuzz-honggfuzz.sh (its RUSTFLAGS too: UPSTREAM U58)
-        export HFUZZ_BUILD_ARGS='--manifest-path honggfuzz/Cargo.toml --config target.x86_64-unknown-linux-gnu.linker="cc"'
+        cd testing/fuzz/honggfuzz
+        export HFUZZ_BUILD_ARGS='--config target.x86_64-unknown-linux-gnu.linker="cc"'
         export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=x86-64"
         for target in html md css ftl svg; do
             cargo "+$toolchain" hfuzz build --bin "$target"
@@ -38,7 +39,7 @@ case "$driver" in
     fuzzcheck)
         install cargo-fuzzcheck cargo-fuzzcheck 0.13.0
         # cargo-fuzzcheck has no build-only mode: a one-second run builds.
-        cd fuzzcheck
+        cd testing/fuzz/fuzzcheck
         for target in html md css ftl svg; do
             cargo "+$toolchain" fuzzcheck --test "$target" "fuzz_$target" \
                 --stop-after-duration 1
@@ -50,7 +51,7 @@ case "$driver" in
         # AFL++ itself, built per rustc version into the user's data
         # directory; `--build` fails when it is already there.
         cargo "+$toolchain" afl config --build 2>&1 || true
-        cd test-fuzz
+        cd testing/fuzz/test-fuzz
         # The corpus seeds: `#[test_fuzz]` records the arguments of
         # ordinary test runs under target/corpus.
         cargo "+$toolchain" test

@@ -68,7 +68,7 @@ jobs:
           status=0
           cargo mutants --in-place --shard ${{ matrix.shard }}/8 \
             --profile mutants --cargo-arg=--features=bevy/dynamic_linking \
-            -e src/fuzz.rs -e src/lib.rs \
+            -e testing/fuzz_glue.rs -e src/lib.rs \
             --cargo-arg=--lib --cargo-arg=--test=html_ui --cargo-arg=--test=stateful \
             --minimum-test-timeout 120 -o target || status=$?
           echo "cargo mutants exit status: $status"

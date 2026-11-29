@@ -25,8 +25,9 @@ host=$(rustc "+$toolchain" -vV | sed -n 's/^host: //p')
 
 # The working corpus (gitignored; in CI carried over between nights) comes
 # first: libFuzzer writes new inputs only there. The committed seeds
-# (fuzz/seeds/<target>, minimized) are read-only extra input.
-mkdir -p "fuzz/corpus/$target"
+# (testing/fuzz/libfuzzer/seeds/<target>, minimized) are read-only extra input.
+fuzz_dir="testing/fuzz/libfuzzer"
+mkdir -p "$fuzz_dir/corpus/$target"
 # Extra directories that don't exist are skipped: libFuzzer exits on a
 # missing corpus directory (the other driver's corpus cache misses on
 # the first night).
@@ -37,6 +38,6 @@ for dir in ${FUZZ_EXTRA_CORPUS:-}; do
     if [ -d "$dir" ]; then extra="$extra $dir"; fi
 done
 # shellcheck disable=SC2086 # $extra is a word list on purpose
-exec cargo "+$toolchain" fuzz run --target "$host" "$target" \
-    "fuzz/corpus/$target" "fuzz/seeds/$target" $extra -- \
+exec cargo "+$toolchain" fuzz run --fuzz-dir "$fuzz_dir" --target "$host" "$target" \
+    "$fuzz_dir/corpus/$target" "$fuzz_dir/seeds/$target" $extra -- \
     -max_total_time="$duration" -max_len=65536 -timeout=10 "$@"
