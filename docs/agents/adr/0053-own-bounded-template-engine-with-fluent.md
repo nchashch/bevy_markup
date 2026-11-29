@@ -41,26 +41,30 @@ This matches the pattern that already succeeded in ADR 0048 (own CSS parser), AD
 
 ## Decision
 
-*Proposed — not yet implemented. Specific syntax, value types, and Fluent pipeline integration are open design questions to settle before acceptance.*
+*Proposed — design resolved via design review on 2026-11-29; to be implemented and benchmarked on a trial branch against MiniJinja and Tera's ADR 0049 baselines before acceptance.*
 
-Replace MiniJinja with a small, purpose-built, security- and performance-oriented template engine owned by `bevy_markup` (`src/tpl/` or a standalone workspace crate, TBD), shifting complex data transformation into Rust + Bevy code and integrating Fluent as a first-class language feature:
+Replace MiniJinja with a small, purpose-built, security- and performance-oriented template engine owned by `bevy_markup` (`src/tpl/`), keeping the existing `template → HTML → tl → DOM` pipeline first so blast radius stays small (extractable into a standalone crate later if warranted):
 
-1. **No value-graph amplification by construction.**
-   - `TemplateContext` holds a finite, read-only tree of typed values built by Rust (`Null`, `Bool`, `Int`, `Float`, `Str`, `List`, `Map`—no cyclic or template-constructed shared DAGs).
-   - Templates **cannot** construct nested collections from variables, repeat strings/lists with `*`, concatenate unbounded strings in loops (`~`), or mutate bindings (`namespace` / `set_global`). Without template-built DAGs or lazy repetitions, the entire U56/U62/U65/U66 class of amplification attacks becomes unexpressible.
-2. **Direct streaming evaluation into a single bounded output.**
-   - Every expression and statement streams directly into `BoundedOutput` (`MAX_RENDERED_BYTES`, default 16 MiB) with HTML auto-escaping on by default.
-   - No intermediate `String`-allocating filter chains (`trim`, `upper`, `title`, `indent`, `format`, `pprint`, `sort`, `min`, `max`, `unique`, `groupby`) exist in the template engine. String formatting, sorting, filtering, and derived view-model state live in Rust + Bevy systems (or in Fluent for locale-dependent formatting and plurals).
-3. **One unified resource budget (compile and render).**
-   - Parse-time bounds: hard caps on input size, expression/block nesting depth, AST node count, and template reference cycles—eliminating stack-overflow classes like U57 and `bug_0182` on 2 MB worker threads.
-   - Render-time bounds: a single configurable budget (`HtmlTemplateLimits`: step limit, call/include depth limit, and output byte limit) checked at every loop iteration, component call, and output write.
-4. **Minimal, familiar syntax subset.**
-   - Keep Jinja-compatible delimiters (`{{ ... }}`, `{% ... %}`, `{# ... #}`) so `src/md.rs` (`dedent_blocks`, `code_ranges`), existing examples, and author/LLM familiarity carry over with minimal churn.
-   - Core constructs: path/index lookup (`a.b`, `a[i]`, `loop.index0`/`first`/`last`), literals, comparisons and boolean logic (`==`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not`), `if`/`elif`/`else`, `for` over context sequences (and bounded integer ranges), `include`/`extends`, and parameterized components with an optional body slot (replacing `macro`/`call`).
-   - Escape hatches kept intentionally tiny: `| raw` (trusted HTML, opt-in) and `| json` (streamed directly into `BoundedOutput` from read-only context values, safe because context values cannot be amplified by templates).
-5. **First-class Fluent support.**
-   - Native template syntax for localized messages with typed arguments passed straight from `TemplateContext` to `FluentArgs` (no `| json` → HTML escape → `tl` → `serde_json` round-trip), plus fallback text when no locale is active or a message is missing.
-   - Exact integration with `HtmlUiSystems::{Render, Localize, Build}`, `ActiveLocale` swaps, and `data-l10n-name` DOM overlays is an open question below.
+1. **Read-only value model (`TemplateValue`) — no value-graph amplification by construction.**
+   - `TemplateContext` wraps `BTreeMap<String, TemplateValue>` where `TemplateValue` is `Null | Bool(bool) | Int(i64) | Float(f64) | Str(String) | List(Vec<TemplateValue>) | Map(BTreeMap<String, TemplateValue>)`.
+   - A lightweight `serde::Serializer` keeps `TemplateContext::insert`, `with`, and `from_serialize` working unchanged for any `Serialize` type, while decoupling the public API from third-party value crates and converting `Int`/`Float`/`Str` cleanly into `FluentValue`.
+   - Expressions evaluate only to borrowed references into the finite `TemplateContext` or to scalars (`Null`, `Bool`, `Int`, `Float`, bounded literals). Templates **cannot** construct nested tuples/lists/maps from variables, repeat strings/lists with `*`, concatenate unbounded strings (`~`), or mutate bindings (`{% set %}` / `namespace`). Without template-built DAGs or lazy repetitions, the entire U56/U62/U65/U66 class of amplification attacks becomes unexpressible.
+2. **Strict, minimal Jinja-compatible syntax subset & direct streaming.**
+   - Keep Jinja-compatible delimiters (`{{ ... }}`, `{% ... %}`, `{# ... #}`) so `src/md.rs` (`dedent_blocks`, `code_ranges`), existing examples, and author/LLM ergonomics transfer cleanly.
+   - Expressions: path/index lookup (`a.b`, `a[0]`, `loop.index0`/`first`/`last`), literals, comparisons and boolean logic (`==`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not`, `is defined`), basic numeric arithmetic (`+`, `-`, `*`, `/` on numbers only—never `*` on strings/lists), `len(x)` / `x | length`, and step-budgeted `range(a, b)`.
+   - Statements: `if`/`elif`/`else`, `for x in path` (plus literal-only static lists like `for tab in ["items", "gear"]` and `range(...)`), `raw`/`endraw`.
+   - Output streams directly into `BoundedOutput` with HTML auto-escaping on by default. Only two escape-hatch helpers exist: `| raw` (trusted HTML, opt-in) and streaming JSON—both `{{ json(k=v, ...) }}` (for `data-with` without constructing a map `Value`) and `{{ val | json }}` (for existing read-only context values).
+   - No general string/collection transform filters (`trim`, `upper`, `title`, `indent`, `format`, `pprint`, `sort`, `min`, `max`, `unique`, `groupby`): data preparation lives in Rust + Bevy systems (e.g. `grid.html`'s `"slot-" ~ item.id == selected` becomes typed context fields `selected_kind`/`selected_id`), and locale-dependent formatting/plurals live in Fluent.
+3. **Jinja-compatible composition with hard depth bounds.**
+   - Keep `{% include %}`, `{% extends %}`/`{% block %}`, `{% import "..." as ns %}`, `{% macro name(params with defaults) %}`, and `{% call ns.name(...) %}...{% endcall %}` (`caller()` / `caller is defined`), reusing `resolve_references` (relative paths, loader dependency tracking, load-time cycle rejection).
+   - Enforce a hard call/include nesting depth cap (`max_depth`) alongside the shared step budget so recursive/fan-out macro calls cannot overflow the stack or stall a render.
+4. **First-class Fluent integrated into `Render` (while preserving `Localize` overlays).**
+   - Support both inline expression shorthand `{{ t("key", a=x, ...) }}` (for short labels and HTML attributes, falling back to key name or an optional fallback) and block form `{% t "key" a=x ... %}fallback body{% endt %}` (rendering rich fallback HTML/Markdown when `ActiveLocale` is `None` or the key is missing; `"t"`/`"endt"` added to `src/md.rs` `block_tag`).
+   - Native template Fluent calls resolve during `Render` against `ActiveLocale`, passing typed `TemplateValue`s directly into `FluentArgs` with zero JSON round-trip. String arguments are HTML-escaped before Fluent formatting while translator markup in `.ftl` passes through unescaped (matching `l10n.rs`). `render_templates` watches `ActiveLocale` changes/reloads (identical-render check + in-place DOM reconciliation keep entities intact).
+   - Existing `data-l10n-id` / `data-l10n-args` / `data-l10n-name` remain supported in `Localize` so attribute-preserving DOM overlays and `fluent_oracle` continue to work unchanged.
+5. **Undefined behavior and explicit resource limits.**
+   - Keep `SemiStrict` undefined behavior (`{% if missing %}` is `false`, `missing is defined` is supported, printing or iterating an undefined value fails the render as `RenderedHtml::Failed`).
+   - Replace opaque VM `fuel` with explicit domain-level bounds in `HtmlTemplateLimits { max_steps, max_output_bytes, max_depth }` (plus fixed compile-time caps on template source size, expression/block nesting depth, and AST node count so a 2 MB worker thread can never stack-overflow during load).
 
 ## Alternatives considered
 
@@ -84,16 +88,11 @@ Replace MiniJinja with a small, purpose-built, security- and performance-oriente
   - **Custom dialect:** users coming from Jinja2/Tera will hit parse errors on filters (`| upper`, `| sort`, `| format`), `{% set %}`, and list/dict expressions; clear error diagnostics directing them to Rust (`TemplateContext`) or Fluent will be essential.
   - **Owned maintenance & fuzzing surface:** `bevy_markup` owns the lexer, parser, evaluator, and error reporting (~600–1,200 LOC estimated `[INFERENCE]`), which must be covered by unit, property, differential, and `cargo-fuzz`/`honggfuzz` tests like `src/css/` and `src/cascade/selector.rs`.
 
-## Open questions (to resolve before acceptance)
+## Trial & acceptance criteria
 
-1. **Crate boundary:** internal module (`src/tpl/` inside `bevy_markup`) or a separate reusable crate (in-repo workspace member or standalone)?
-2. **Exact language surface:**
-   - Are `{% set %}` bindings forbidden completely, or allowed only as non-allocating aliases to existing paths/scalars?
-   - Are arithmetic (`+`, `-`, `*`, `/`), inline small static lists (`for tab in ["items", "gear"]`), or `range(start, end)` needed, or should all of those come from Rust?
-   - Component/macro syntax: keep Jinja's `{% macro %}`/`{% call %}` + `{% import %}`, or a cleaner component syntax?
-   - How should `data-with` work—keep `| json` on finite context values, or make `data-with` first-class/typed too?
-3. **First-class Fluent design:**
-   - Syntax (`{{ t("key", hp=hp) }}`, `{% t "key" hp=hp %}fallback{% endt %}`, or both) and whether `data-l10n-id` / `data-l10n-args` / `data-l10n-name` remain supported alongside it.
-   - Pipeline architecture: resolve Fluent during `Render` (re-rendering on `ActiveLocale` change) vs. keeping `Localize` separate via typed slot metadata (zero JSON round-trip *and* zero re-render on locale swap) vs. how DOM overlays (`data-l10n-name`) map into it.
-4. **Pipeline boundary:** keep `template → HTML string → tl → DOM` initially (lowest blast radius), or compile templates directly to DOM/slot instructions?
-5. **Migration & benchmarks:** port `examples/assets/` on a trial branch and measure against MiniJinja and Tera's ADR 0049 Criterion/Divan baselines before accepting.
+Before changing Status from `Proposed` to `Accepted`:
+
+1. Implement `src/tpl/` on a dedicated trial branch (`own-templates`), porting `src/template.rs`, `src/html.rs`, `src/md.rs`, `src/build.rs`, `src/fuzz.rs`, `examples/assets/`, and tests (removing `minijinja` and the five `[patch.crates-io]` entries).
+2. Measure against MiniJinja and Tera's ADR 0049 baselines with Criterion and Divan (`benches/pipeline.rs`, `benches/pipeline-divan.rs`, especially the 120-row and 600-row loop workloads where MiniJinja regressed +67–82% over Tera).
+3. Verify ADR 0044 bounds on a 2 MB thread (debug & release) across `bug_0253`, `bug_0256`, `bug_0258`, `bug_0265` shapes, proptest properties, and a fuzz run over the `html` corpus.
+4. Record measured results in a `## Results` section (as in ADR 0049) and supersede ADRs 0049 and 0052 upon acceptance.
