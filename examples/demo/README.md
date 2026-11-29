@@ -15,14 +15,14 @@ cargo run --example demo
 
 Five columns:
 
-1. **Inventory** — a rendered document: Tera variables, Fluent messages with
+1. **Inventory** — a rendered document: template variables, Fluent messages with
    inline markup and plurals, a code block, lists, and a long expedition log
    (long enough to scroll even on a 4K screen).
 2. **About, Language, Theme, Scrollbars** — four languages (English, Russian,
    German, Japanese), four themes (Crimson, Parchment, Terminal, Large
    print) and a scrollbar on/off toggle.
 3. – 5. **DOM outlines** — the parsed DOM of three documents (a plain HTML
-   page, a Tera template, and the localized inventory), shown as text.
+   page, a rendered template, and the localized inventory), shown as text.
 
 Panels whose content doesn't fit scroll, with styled scrollbars that appear
 only where something overflows.

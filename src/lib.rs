@@ -99,16 +99,21 @@
 //!   the `HtmlUi` node itself (the `html` rule, or the template's own
 //!   `<html class="…">`; what it stops declaring goes back to the app's
 //!   values).
-//! - **Fluent** ([`l10n`]): `data-l10n-id` / `data-l10n-args` /
-//!   `data-l10n-name` (fluent-dom convention) on any element; translations
-//!   may contain inline markup.
+//! - **Fluent** ([`l10n`]): both first-class template calls (`{{ t("key",
+//!   a=x) }}` and `{% t "key" a=x %}fallback{% endt %}`, zero JSON
+//!   round-trip) and `data-l10n-id` / `data-l10n-args` / `data-l10n-name`
+//!   (fluent-dom convention) on any element; translations may contain inline
+//!   markup.
 //! - **Templates** ([`template`](mod@template)): `bevy_markup`'s bounded
 //!   Jinja-style template engine ([`tpl`]) in `.html` files, rendered with the
 //!   entity's [`TemplateContext`](html::TemplateContext) and first-class Fluent
 //!   (`{{ t("key", a=x) }}` / `{% t "key" a=x %}fallback{% endt %}`).
-//!   Templates compose: `{% extends %}`, `{% include %}` and `{% import %}`
-//!   take paths relative to the template's file; `{% import "ui.html" as
-//!   ui %}` brings a macro library's `{{ ui.button(…) }}` widgets in.
+//!   Streaming JSON (`{{ json(name=player) }}` and `{{ args | json }}`)
+//!   builds argument attributes safely without allocating map values.
+//!   Templates compose: `{% extends %}`/`{% block %}`, `{% include %}`,
+//!   `{% import "ui.html" as ui %}` and `{% from "ui.html" import button %}`
+//!   take paths relative to the template's file, calling macros as
+//!   `{{ ui.button(…) }}` or `{% call ui.button(…) %}…{% endcall %}`.
 //!   Templates are untrusted input: compile-time bounds and render-time
 //!   step/depth/output limits ([`HtmlTemplateLimits`](template::HtmlTemplateLimits))
 //!   fail over-budget templates cleanly.
@@ -201,6 +206,14 @@
 //!   [`activate`](focus::HtmlFocus::activate) with the input you saw
 //!   (activation emits the same `ElementSignal` as a click, its source that
 //!   input — a key, a gamepad button, or `Synthetic` for harnesses).
+//! - **Render targets (`<canvas>`)** ([`canvas`]): `<canvas data-canvas="name">`
+//!   embeds a live camera ([`CanvasSource::Camera`](canvas::CanvasSource::Camera))
+//!   or image ([`CanvasSource::Image`](canvas::CanvasSource::Image)) registered
+//!   in [`HtmlCanvases`](canvas::HtmlCanvases), preserving CSS frames and
+//!   rounded corners.
+//! - **Windowed scrolling** ([`HtmlWindowed`](html::HtmlWindowed)): add to a
+//!   scrolling `HtmlUi` root to materialize only the visible viewport band
+//!   and replace off-screen subtrees with measured spacers.
 //! - **9-slice frames**: in CSS via `border-image` (see [`style`]), or for
 //!   nodes outside HTML via `*.slice.ron` assets and
 //!   [`NineSliceFrame`](nine_slice::NineSliceFrame) ([`nine_slice`]).
@@ -222,7 +235,7 @@
 //! - `hot-reload`: Bevy's asset file watcher, for editing an asset file and
 //!   restyling without a restart (the library already reacts to asset events).
 //! - `fuzzing`: exposes `bevy_markup::fuzz` (`#[doc(hidden)]`, not covered by
-//!   semver): internal glue for the fuzz targets in `fuzz/`.
+//!   semver): internal glue for the fuzz targets in `testing/fuzz/`.
 //! - `dev-tools`: QA only — serves the examples over localhost BRP + MCP so
 //!   agents can playtest them. Never enabled in a shipped build.
 //! - `hotpath`, `hotpath-alloc`, `hotpath-prometheus`, `hotpath-cloud`:

@@ -26,9 +26,9 @@ systems on your side.
 ```html
 <!-- examples/assets/quickstart/hello.html -->
 <h1 data-l10n-id="hello-title">Hello, HTML!</h1>
-<p data-l10n-id="hello-greeting" data-l10n-args='{{ {"name": player} | json }}'>Welcome, {{ player }}.</p>
+<p data-l10n-id="hello-greeting" data-l10n-args='{{ json(name=player) }}'>Welcome, {{ player }}.</p>
 <div class="wallet">
-  <p data-l10n-id="hello-coins" data-l10n-args='{{ {"coins": coins} | json }}'>You have {{ coins }} coins.</p>
+  <p data-l10n-id="hello-coins" data-l10n-args='{{ json(coins=coins) }}'>You have {{ coins }} coins.</p>
   <div class="actions">
     <p id="add-coin" class="action" autofocus data-on-click="add-coin" data-l10n-id="hello-add-coin">+ Add a coin</p>
     <p id="language" class="action" data-on-click="switch-language" data-l10n-id="hello-language">Language</p>
@@ -184,12 +184,41 @@ bevy_markup implements a useful subset of the web, not all of it:
   when it doesn't fit, kept on screen, gone when the element goes — and
   `HtmlWorldAnchor` keeps one over a 3D entity (nameplates, markers), with
   distance fade.
-- **Template composition:** `{% extends %}`, `{% include %}` and
-  `{% import %}` across files, by relative paths — keep your buttons and
-  panels in one macro library, `{% import "ui.html" as ui %}`, and call
-  `{{ ui.button(…) }}` (with a body: `{% call ui.button(…) %}…{% endcall %}`).
-- **Fluent:** messages, arguments, plurals and selectors, inline markup;
-  per-bundle `markdown: true` for Markdown-authored values.
+- **Render targets (`<canvas>`):** `<canvas data-canvas="portrait"
+  width="240" height="320">` embeds a live camera (`CanvasSource::Camera`,
+  with pointer input forwarded into its 3D/2D scene) or image
+  (`CanvasSource::Image`) registered in `HtmlCanvases`, keeping CSS frames
+  and rounded corners.
+- **SVG images (`svg` feature):** `.svg` files work in `<img src>`,
+  `border-image`, `background-image` and `*.slice.ron` frames, redrawn at
+  their displayed pixels (`UiScale` and HiDPI aware); inline `<svg>` in
+  HTML or Markdown inherits CSS `color` via `currentColor`. Static icon
+  subset only (shapes, paths, groups, `defs`/`symbol`/`use`, gradients,
+  clip paths).
+- **Windowed scrolling:** add `HtmlWindowed` to a scrolling `HtmlUi` root
+  to materialize only the visible viewport band (plus a configurable
+  margin) and replace off-screen subtrees with measured spacers.
+- **Templates:** `bevy_markup`'s bounded Jinja-style template engine
+  (`bevy_markup::tpl`, ADR 0053) — expressions (`{{ player }}`, paths,
+  indexing, comparisons, `and`/`or`/`not`, `is defined`, numeric math,
+  `len(x)` / `x | length`, `x | default(fallback)`), streaming JSON
+  (`{{ json(name=player) }}`, `{{ args | json }}`), `| raw` / `| safe`,
+  control flow (`if`/`elif`/`else`, `for` over context lists/maps,
+  `range(a, b)`, or static lists `["a", "b"]`, `break`/`continue`,
+  `{% raw %}…{% endraw %}`, whitespace trimming `{{-`/`-}}`), and
+  composition (`{% extends %}`/`{% block %}`, `{% include %}`,
+  `{% import "ui.html" as ui %}`, `{% from "ui.html" import button %}`,
+  `{% macro %}` and `{% call ui.button(…) %}…{% endcall %}` with
+  `caller()`). Data preparation lives in Rust (`TemplateContext`) and
+  locale formatting in Fluent, so templates have no `{% set %}`, string
+  concatenation (`~`), or collection-building expressions.
+- **Fluent:** two ways to localize, usable together — first-class template
+  calls (`{{ t("hello-title") }}`, `{% t "hello-coins" coins=coins %}You
+  have {{ coins }} coins.{% endt %}`) that pass typed context values
+  directly into Fluent with zero JSON round-trip, and `fluent-dom`-style
+  attributes (`data-l10n-id`, `data-l10n-args`, `data-l10n-name` overlays).
+  Supports arguments, plurals, selectors, inline markup, and per-bundle
+  `markdown: true` for Markdown-authored values.
 - **Fonts:** you register font files under CSS family names
   (`FontFamilies`), including bold and italic faces and the generic
   families (`serif`, `monospace`, …). A `font-family` list becomes a
@@ -199,7 +228,7 @@ bevy_markup implements a useful subset of the web, not all of it:
   bounds the font sizes a page may make Bevy rasterize (memory).
 
 The crate documentation (`cargo doc --open`) is the full guide, including
-the exact CSS subset.
+the exact CSS subset and template syntax.
 
 ### Not built yet
 
@@ -210,10 +239,11 @@ the exact CSS subset.
   Enter-in-a-field doesn't submit a form;
 - scrollbars as a built-in widget (the demo builds its own from HTML and
   CSS);
-- frame cost still scales with the whole document for *structural*
-  changes (elements appearing or disappearing) and for style-side changes
-  like a `:hover` or a stylesheet swap; value-only changes in a large
-  document are cheap (unchanged subtrees skip styling and diffing).
+- frame cost scales with the whole document for full stylesheet swaps and
+  large non-windowed structural rebuilds (value-only updates reuse
+  unchanged subtrees, `:hover`/`:active`/`:focus` restyles are scoped to
+  affected paths, and `HtmlWindowed` culls off-screen rows in long
+  scrolling lists).
 
 ### Untrusted content
 
@@ -237,17 +267,20 @@ underneath, and the reviews keep finding inputs they miss
   typed context values directly to Fluent with zero JSON round-trip.
 - **Fluent files** are checked once when they load
   (`bevy_markup::ftl_check`): placeables and function calls nested deeper
-  than `MAX_FTL_NESTING`, calls with more than `MAX_FTL_ARGUMENTS` (64)
-  arguments, and a broken `\u` escape in a string literal that
+  than `MAX_FTL_NESTING` (64), calls with more than `MAX_FTL_ARGUMENTS`
+  (64) arguments, number literals past `MAX_FTL_FRACTION_DIGITS` (19)
+  digits after `.`, and a broken `\u` escape in a string literal that
   would crash the Fluent parser, fail the bundle's load. No `[patch]` is
   needed in your app.
 - **CSS** is parsed by bevy_markup's own parser, which reads only the
   properties it maps and refuses infinite and NaN values: nesting,
-  `var()` substitution, `calc()`, grid tracks and selector forms whose
+  `var()` substitution, `calc()` (including flat operator chains), grid
+  tracks, computed font sizes (`HtmlFontLimits`), and selector forms whose
   matching cost explodes are bounded or skipped.
-- **SVG**: no external resources, size, depth, conversion-work (style
-  sheets and text included) and render-cost limits, and a memory budget for
-  all drawn rasters (`svg::MAX_SVG_RASTER_BYTES`).
+- **SVG**: static icon subset only (ADR 0051: no filters, masks, patterns,
+  markers, `<text>`, `<style>` or external `<image>`), size, depth,
+  stroke-reach, conversion-work and render-cost limits, and a memory budget
+  for all drawn rasters (`svg::MAX_SVG_RASTER_BYTES`).
 - **Raster images** (PNG and the others) go through Bevy's own image
   loader: bevy_markup adds no bound of its own there.
 
@@ -319,6 +352,8 @@ remain your app's choice. Optional features:
 | `text-input` | `<input type="text">` renders Bevy's editable-text widget (fields, form values) |
 | `system_fonts` | the OS's installed fonts join the font fallback chain |
 | `svg` | `.svg` files load as images (`<img src>`, `border-image`/`background-image: url()`) and inline `<svg>` draws (`currentColor` from CSS), on the CPU, in the icon subset (shapes, paths, groups, `use`, gradients, clip paths; ADR 0051); untrusted files are bounded (no external resources, a size cap, a depth and render-cost limit) |
+| `hot-reload` | enables Bevy's asset file watcher so edited templates, CSS, and FTL files reload at runtime |
+| `hotpath` / `hotpath-alloc` | optional [hotpath](https://hotpath.rs) instrumentation of the pipeline systems (zero dependency when off) |
 | `dev-tools` | examples-only: the localhost agent/QA surface (BRP + MCP) |
 
 ### Bevy compatibility
@@ -402,9 +437,10 @@ layers, each catching a different kind of mistake:
   guarantees), plus a state-machine test driving a UI through random
   sequences of changes against a model.
 - **Fuzzing** — four engines (libFuzzer, honggfuzz, fuzzcheck, AFL++)
-  feed malformed HTML, CSS and translations to the parsers nightly; crashes
-  found this way are fixed (in dependencies, locally patched where
-  upstream hasn't fixed them).
+  feed malformed HTML templates, Markdown, CSS, Fluent files, and SVGs
+  (`html`, `md`, `css`, `ftl`, `svg` targets) to the parsers nightly;
+  crashes and DoS inputs found this way are fixed and added as regression
+  tests.
 - **Content lint** — the shipped example content is rendered and checked:
   every translation key resolves in every locale, nothing hard-coded, CSS
   paths exist, and the UI survives pseudo-localization (longer, accented
@@ -414,12 +450,12 @@ layers, each catching a different kind of mistake:
 - **Mutation testing and coverage** — cargo-mutants plants hundreds of
   deliberate bugs and expects a test to catch each; coverage shows which
   lines no layer reaches. Every real defect found this way is written up
-  with its fix and regression test (`docs/agents/bugs/`, 30 reports so
-  far).
+  with its fix and regression test (`docs/agents/bugs/`).
 - **Benchmarks** — Criterion and Divan suites over the update pipeline
-  (idle, changing, rebuilding, localized and Markdown workloads) guard
-  the per-frame cost and its allocations; regression claims are measured,
-  not asserted.
+  (idle, changing, rebuilding, windowed scrolling, stylesheet parse & theme
+  swap, first-class Fluent vs `data-l10n-id`, macros, Markdown, world
+  anchors, canvases, and SVG) guard the per-frame cost and its allocations;
+  regression claims are measured, not asserted.
 
 ```sh
 cargo test                                  # unit tests, vectors, properties, state machine
@@ -430,23 +466,26 @@ scripts/coverage.py --html                  # coverage per testing layer
 
 CI runs the warning-free build, all tests and the docs on every push;
 nightly it renders the golden images, re-checks the oracles against the
-current Chrome, fuzzes each target for 15 minutes, runs both benchmark
-suites (reports as artifacts) and publishes a coverage report; twice a
-week it runs the full mutation-testing campaign. Dependency builds are
-cached between jobs. `docs/agents/skills/testing.md` explains
-every layer in detail.
+current Chrome, fuzzes all five targets (`html`, `md`, `css`, `ftl`, `svg`)
+across all four engines (libFuzzer and honggfuzz on 4 cores for 120 minutes
+on `html`/`css` and 60 minutes on `md`/`ftl`/`svg`, cross-seeding each
+other's corpora, plus fuzzcheck and AFL++ for 30 minutes each), runs both
+benchmark suites (reports as artifacts) and publishes a coverage report;
+twice a week it runs the full mutation-testing campaign. Dependency builds
+are cached between jobs. `docs/agents/skills/testing.md` explains every
+layer in detail.
 
 ## Project layout
 
 ```
-src/            the library
+src/            production library code only (`tpl/`, `css/`, `cascade/`, `build/`, …)
+testing/        inline unit tests (`unit/`), fuzz glue (`fuzz_glue.rs`), and
+                all four fuzz driver crates (`fuzz/{libfuzzer,honggfuzz,fuzzcheck,test-fuzz}/`)
+tests/          headless harness, test vectors, property, model, and state machine tests
+benches/        Criterion and Divan benchmark suites
 examples/       quickstart, grid, grid-names, combinators, calc, hot-reload,
-                menu, live, world, inline, markdown, inputs, links, forms
-                and demo, one directory and README each
-                (+ shared/input.rs, shared/harness.rs)
-tests/          headless harness, test vectors, property and state machine tests
-fuzz/           cargo-fuzz targets and committed seeds (other fuzzers in
-                honggfuzz/, fuzzcheck/, test-fuzz/)
+                menu, live, world, canvas, inline, markdown, inputs, links,
+                forms, svg, testbench, and demo (+ shared/input.rs, shared/harness.rs)
 scripts/        oracles, fuzzing, mutation testing, coverage, golden images
 docs/agents/    developer docs: design decisions (ADRs), testing guide, bug reports
 CHANGELOG.md    what changed in each release

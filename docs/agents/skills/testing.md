@@ -594,8 +594,9 @@ reporting upstream or removing a vendored patch.
   renderer; a manual `Update golden references (lavapipe)` job,
   workflow_dispatch only, re-records the references on it), the browser
   oracle against the runner's Chrome, cargo-fuzz and honggfuzz with four
-  workers (css and html 120 min, svg and ftl 60, each reading the other's
-  corpus), fuzzcheck and test-fuzz 30 min (`fuzz-drivers`; a job fails
+  workers (`css` and `html` 120 min, `md`, `svg`, and `ftl` 60 min, each
+  reading the other's corpus), fuzzcheck and test-fuzz 30 min across all 5
+  targets (`fuzz-drivers`; a job fails
   when its driver saves a new crashing input). Findings, logs and corpora
   are encrypted before upload (`fuzz-sealed-*`, see "Nightly findings"
   above); the job summaries show coverage start → end per campaign.
@@ -615,8 +616,8 @@ Shared build caches (`Swatinem/rust-cache` `shared-key`):
 |---|---|---|
 | `dev` | ci.yml `test` | nightly `golden`, `golden-update` |
 | `mutants` | cache.yml `mutants` | the 8 mutants shards |
-| `fuzz` | cache.yml `fuzz` | nightly `fuzz` (4 targets) |
-| `fuzz-honggfuzz`, `fuzz-fuzzcheck`, `fuzz-test-fuzz` | cache.yml `fuzz-drivers` (`scripts/fuzz-setup.sh <driver>`: the cargo subcommands in `~/.cargo/bin`, AFL++ for test-fuzz, every target built) | nightly `fuzz-drivers` (4 targets each) |
+| `fuzz` | cache.yml `fuzz` | nightly `fuzz` (5 targets) |
+| `fuzz-honggfuzz`, `fuzz-fuzzcheck`, `fuzz-test-fuzz` | cache.yml `fuzz-drivers` (`scripts/fuzz-setup.sh <driver>`: the cargo subcommands in `~/.cargo/bin`, AFL++ for test-fuzz, every target built) | nightly `fuzz-drivers` (5 targets each) |
 
 Consumers restore with `save-if: false`; the producer builds only when the
 exact entry is missing and otherwise just restores it, which also keeps it

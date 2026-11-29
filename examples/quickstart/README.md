@@ -24,7 +24,7 @@ buttons, **+ Add a coin** and **Language**.
 
 ## What it shows
 
-- **Tera templates** — `{{ player }}` and `{{ coins }}` come from the
+- **Templates** — `{{ player }}` and `{{ coins }}` come from the
   entity's `TemplateContext`; changing a value re-renders the template and
   updates the UI in place.
 - **Fluent localization** — every visible string is a `data-l10n-id`

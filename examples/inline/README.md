@@ -39,7 +39,7 @@ everything, wherever the window goes.
   text like a word: the quest seals. `src` resolves relative to the template
   (like `{% include %}`), the aspect ratio is kept.
 - **Markdown** — the **Loose notes** panel is a Markdown template
-  (`notes.md`: Tera + pulldown-cmark → HTML), and the bundles set
+  (`notes.md`: pulldown-cmark + template engine → HTML), and the bundles set
   `markdown: true` so message values are Markdown too: the notes' list and
   emphasis are written as `- list` / `**bold**` in the `.ftl`.
 - **Elliptical corners** — `border-radius: 28px … / 14px …` (the CSS `h / v`

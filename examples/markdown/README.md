@@ -29,7 +29,7 @@ switching the language switches the documents.
 
 ## What it shows
 
-- **Markdown templates** — the shell (`reader.md`) is Tera + Markdown:
+- **Markdown templates** — the shell (`reader.md`) combines template tags and Markdown:
   `{% include %}` pulls the active page in, `{% if active_tab %}` branches
   like in an HTML template.
 - **Fluent values in Markdown** — the bundle sets `markdown: true`; each

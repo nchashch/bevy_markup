@@ -12,7 +12,7 @@ own work is timed per call, in the real Bevy frame loop.
 # Interactive, with live profiling: run `hotpath console` in a second terminal
 # (cargo install hotpath --features=tui), then:
 cargo run --release --example testbench --features hotpath
-# The SVG scenarios (ADR 0038) need the feature (svg-text for SVG text):
+# The SVG scenarios (ADR 0038, ADR 0051) need the `svg` feature:
 cargo run --release --example testbench --features hotpath,svg
 
 # Scripted: one scenario, a fixed size, a bounded headless run; the checks'
@@ -48,7 +48,7 @@ fixed.
 | Performance | Big document | N rows; churn changes ~1 % of them per frame, so unchanged rows reuse the previous build (ADR 0021) | built, budget |
 | | All dirty | every row changes every frame: full render, parse, cascade, diff | built, budget |
 | | Restyle storm | a context `var()` recolours every row, a highlight moves | built, budget |
-| | Indented Markdown | a `.md` template with indented Tera blocks (ADR 0024), re-rendered | built, budget |
+| | Indented Markdown | a `.md` template with indented template blocks (ADR 0024), re-rendered | built, budget |
 | | Localized rows | Fluent rows in a `markdown: true` bundle, cached and per-value paths | built, budget |
 | | Many UIs | N separate small `HtmlUi`s; one updates per frame | built, budget |
 | | calc() layout | N cards sized by mixed-unit `calc()` | built, budget |
@@ -61,9 +61,9 @@ fixed.
 | | var() bombs | 2 000-link chains, doubling fallbacks, cycles, nested functions (bug_0092) | built |
 | | Grid bombs | track counts that overflowed (bug_0081, bug_0121), 1 000 names (bug_0099) | built |
 | | Hostile Fluent args | HTML, Markdown links and images, crafted markers, emoji in string args (bug_0088, bug_0107, bug_0128) | nothing forged, every payload localized |
-| | Args JSON injection | a hostile name through a Tera map literal and through a hand-written JSON splice (bug_0119) | map literal kept the value |
+| | Args JSON injection | a hostile name through `{{ json(...) }}` and through a hand-written JSON splice (bug_0119) | `json(...)` kept the value |
 | | Remote sources | an `https://` include and `border-image` (bug_0118) | include refused, image skipped |
-| | Markdown bombs | 20 000 `*` and `[`, 2 000 nested quotes, crafted markers, 30 nested indented Tera blocks, 10 000 indented lines | survived |
+| | Markdown bombs | 20 000 `*` and `[`, 2 000 nested quotes, crafted markers, 30 nested indented template blocks, 10 000 indented lines | survived |
 | | Selector bombs | extreme `An+B` offsets (bug_0133), a 10 000-character attribute value, 1 000 `~` rules, nested `:not()`, a 500-class compound, `]`/quotes/combinators inside quoted values (bug_0144) | built, quoted values match |
 | | Sibling bombs | one container of N siblings under `~`, `:nth-child`, `:last-of-type` rules while the `.hot` element moves (bug_0134) | built |
 | | Entity bombs | 50 000 references without `;` (bug_0135), a 100 000-letter name, references in attributes, `&#+65;` (bug_0146) | built, references decode |

@@ -1,10 +1,19 @@
-//! Fluent localization of HTML via `data-l10n-id` / `data-l10n-args`, the
-//! attribute convention from Fluent's DOM bindings (`fluent-dom`):
+//! Fluent localization of HTML, two ways:
 //!
-//! ```html
-//! <h1 data-l10n-id="inventory-title">Inventory</h1>
-//! <p data-l10n-id="hp-status" data-l10n-args='{"hp": 7, "max": 10}'></p>
-//! ```
+//! 1. **First-class template calls** (evaluated during `Render` with typed
+//!    [`TemplateValue`](crate::tpl::TemplateValue) args and zero JSON
+//!    round-trip):
+//!    ```html
+//!    <h1>{{ t("inventory-title") }}</h1>
+//!    <p>{% t "hp-status" hp=hp max=max %}HP: {{ hp }} / {{ max }}{% endt %}</p>
+//!    ```
+//! 2. **`data-l10n-id` / `data-l10n-args` / `data-l10n-name` attributes**
+//!    (the convention from Fluent's DOM bindings, `fluent-dom`, evaluated in
+//!    `Localize`):
+//!    ```html
+//!    <h1 data-l10n-id="inventory-title">Inventory</h1>
+//!    <p data-l10n-id="hp-status" data-l10n-args='{{ json(hp=hp, max=max) }}'></p>
+//!    ```
 //!
 //! Any element with `data-l10n-id` (block, container or inline) gets the
 //! message's formatted value as its content, replacing its children; its own

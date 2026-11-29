@@ -2,7 +2,7 @@
 //!
 //! ```html
 //! <div class="button" data-on-click="buy" data-tooltip="shop-buy-tooltip"
-//!      data-tooltip-args='{"price": {{ price }}}' data-tooltip-placement="above">…</div>
+//!      data-tooltip-args='{{ json(price=price) }}' data-tooltip-placement="above">…</div>
 //! ```
 //!
 //! Insert [`HtmlTooltips`] with the template tooltips are rendered from.

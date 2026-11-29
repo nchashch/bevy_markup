@@ -41,7 +41,7 @@ button. Submitting replaces the form with a receipt showing the values, and
 - **Buttons are blocks** — `<button>` is a block element: boxes, 9-slice
   frames, `:hover` and `:focus-visible` all work, with or without their own
   `data-on-click`.
-- **Tera structure** — `{% if submitted %}` swaps the form for the receipt;
+- **Template structure** — `{% if submitted %}` swaps the form for the receipt;
   the receipt's paragraphs take the submitted values as Fluent args.
   Submitting from the app is one context insert.
 - **The form is a container** — `<form>` lays out its children like a

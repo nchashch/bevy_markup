@@ -9,10 +9,27 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 ## [Unreleased]
 
 ### Added
-- `HtmlTemplateLimits { fuel }` (resource, in the prelude): the fuel one
-  template render may use (default 2²², about 4.2 million; the example
-  templates use at most a few thousand, a large generated document runs
-  out near the 16 MiB output cap). Read when a template loads.
+- **First-class Fluent in templates (ADR 0053):** `{{ t("key", a=x) }}`
+  (inline expression, falls back to the key name when missing or unlocalized)
+  and `{% t "key" a=x %}fallback{% endt %}` (block form with rich HTML or
+  Markdown fallback) pass typed `TemplateValue` arguments directly into
+  Fluent during rendering with zero JSON round-trip. String arguments are
+  HTML-escaped before Fluent formatting while translator markup passes
+  through unescaped, matching `data-l10n-id`. Existing `data-l10n-id` /
+  `data-l10n-args` / `data-l10n-name` DOM overlays continue to work.
+- **Streaming JSON in templates (ADR 0053):** `{{ json(name=player,
+  coins=coins) }}` streams a JSON object directly to output without
+  constructing a map value, alongside `{{ args | json }}` for context
+  values. Use these for `data-l10n-args`, `data-with`, and
+  `data-tooltip-args`.
+- **`bevy_markup::tpl` module (ADR 0053):** exposes `TemplateValue`,
+  `TemplateError`, `RenderLimits`, `ParseLimits`, `TemplateSet`,
+  `FluentLookup`, and `FluentArg` for `bevy_markup`'s bounded template
+  engine.
+- `HtmlTemplateLimits { max_steps, max_output_bytes, max_depth }` (resource,
+  in the prelude; defaults: 250,000 steps, 16 MiB output, call/include depth
+  32): bounds every template render. Read when a template loads (including
+  templates loaded during `Startup`).
 - `HtmlFontLimits` (resource, in the prelude): bounds the font sizes
   bevy_markup's text uses — `max_font_size` (default 2048 px) and
   `max_font_sizes`, the distinct sizes across the app (default 128; past
@@ -69,36 +86,49 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
     a renderer panic, which release builds hit too.
 
 ### Changed
-- **Breaking:** SVGs are drawn in an icon subset: shapes, paths, groups,
-  `defs`/`symbol`/`use`, gradients and clip paths, with their presentation
-  attributes and `style` declarations. An SVG with a filter (or a `filter`
-  property), mask, pattern, marker, `<text>`, `<style>` sheet or `<image>`
-  fails to load with an error naming it. Every document of seven popular
-  icon and emoji sets fits the subset and draws as before.
-- **Breaking:** templates are MiniJinja (Jinja2) instead of Tera 2
-  (ADR 0049). Every render runs on a fuel budget instead of a load-time
-  analysis, so templates the old check refused by shape (loops over context
-  data nested in others) now render, and a too-expensive render fails
-  (`RenderedHtml::Failed`) when it runs out. Most Tera syntax is Jinja
-  syntax; what changes:
+- **Breaking:** templates are rendered by `bevy_markup`'s own bounded,
+  streaming Jinja-style template engine (`bevy_markup::tpl`, ADR 0053)
+  instead of Tera 2 — zero external template dependency, 0 per-row heap
+  allocations, and ~1.7–2.2× faster than Tera on loop workloads. Every
+  render runs under explicit step, depth, and output-byte limits
+  (`HtmlTemplateLimits`), so templates that the old static check refused
+  by shape (such as nested loops over context data) now render cleanly and
+  over-budget renders fail as `RenderedHtml::Failed`.
+  What changes when upgrading from 0.8 (Tera 2):
 
-  | Tera 2 | MiniJinja |
+  | 0.8 (Tera 2) | New template engine (`bevy_markup::tpl`) |
   |---|---|
   | `{% component ui.button(id, …) %}…{% endcomponent ui.button %}` | `{% macro button(id, …) %}…{% endmacro %}` |
-  | `{% include "ui.html" %}` to share components | `{% import "ui.html" as ui %}` |
+  | `{% include "ui.html" %}` to share components | `{% import "ui.html" as ui %}` or `{% from "ui.html" import button %}` |
   | `{{ <ui.button id="x" /> }}` | `{{ ui.button(id="x") }}` |
   | `{% <ui.button id="x"> %}body{% </ui.button> %}`, `body` | `{% call ui.button(id="x") %}body{% endcall %}`, `caller()` |
-  | `range(end=n)`, `range(start=a, end=b)` | `range(n)`, `range(a, b)` |
-  | named filter arguments (`default(value=x)`) | positional (`default(x)`) |
-  | `{% set_global x = … %}` in a loop | `{% set ns = namespace(x=…) %}` … `{% set ns.x = … %}` |
-  | `{% for k, v in map %}` | `{% for k, v in map \| items %}` |
-  | `TemplateContext(tera::Context)`, `Deref` to it | `TemplateContext(BTreeMap<String, minijinja::Value>)` with `insert`/`with`/`get`/`remove`/`from_serialize` |
-  | `context.get(k).and_then(\|v\| v.as_bool())` | `context.get(k).map(\|v\| v.is_true())` (`as_str`, `as_i64` stay) |
-  | `bevy_markup::tera` | `bevy_markup::minijinja` |
+  | `{{ {"name": player} \| json }}` | `{{ json(name=player) }}` (or `{{ args \| json }}` for a context value) |
+  | `range(end=n)`, `range(start=a, end=b)` | `range(n)`, `range(a, b)` (in `{% for %}` loops) |
+  | named filter arguments (`default(value=x)`) | positional (`x \| default(fallback)`) |
+  | `{% set %}`, `{% set_global %}`, `~`, list/map literals, string/collection filters (`upper`, `sort`, `format`, …) | compute values in Rust (`TemplateContext`) or format in Fluent |
+  | `TemplateContext(tera::Context)`, `Deref` to it | `TemplateContext(BTreeMap<String, TemplateValue>)` with `insert`/`with`/`get`/`remove`/`from_serialize` |
+  | `context.get(k)` → `Option<&serde_json::Value>` | `context.get(k)` → `Option<&TemplateValue>` (`as_str`, `as_i64`, `as_f64`, `as_bool`, `is_true`) |
+  | `bevy_markup::tera` | `bevy_markup::tpl` |
 
-  Printing or iterating an undefined variable is still an error, testing
-  it in `{% if %}` is still false; a template that includes, extends or
-  imports itself still fails to load.
+  Supported expressions and statements: path/index lookup (`a.b`, `a[0]`,
+  `loop.index0`/`index`/`first`/`last`/`length`), literals, comparisons,
+  boolean logic (`and`/`or`/`not`, `is defined`/`is not defined`), numeric
+  arithmetic (`+`, `-`, `*`, `/`, `%`), `len(x)` / `x | length`,
+  `x | default(fallback)`, `| raw` / `| safe`, `| json`, `json(k=v, ...)`,
+  `t(...)` / `{% t %}...{% endt %}`, `if`/`elif`/`else`, `for` over context
+  lists/maps (1 or 2 loop variables), static literal lists (`for tab in
+  ["a", "b"]`), or `range(...)`, `break`/`continue`, `{% raw %}…{% endraw %}`,
+  whitespace trimming (`{{-`/`-}}`, `{%-`/`-%}`), `extends`/`block`,
+  `include`, `import`/`from`, `macro`, and `call`/`caller()`. Printing or
+  iterating an undefined variable is still an error, testing it in
+  `{% if %}` is still false, and include/extends/import cycles still fail
+  to load.
+- **Breaking:** SVGs are drawn in an icon subset (ADR 0051): shapes, paths,
+  groups, `defs`/`symbol`/`use`, gradients and clip paths, with their
+  presentation attributes and `style` declarations. An SVG with a filter
+  (or a `filter` property), mask, pattern, marker, `<text>`, `<style>`
+  sheet or `<image>` fails to load with an error naming it. Every document
+  of seven popular icon and emoji sets fits the subset and draws as before.
 - Selectors are parsed and matched by bevy_markup itself (ADR 0050);
   `parcel_selectors` and `static-self` are no longer dependencies (11
   fewer crates in a build, `syn` 1 among them). The same selectors are
@@ -130,47 +160,44 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
   Fluent files that would crash it (ADR 0045).
 
 ### Removed
-- **Breaking:** the `svg-text` cargo feature (SVG `<text>` is outside the
-  subset): enable `svg` instead, and put text over the image in HTML or
-  convert it to paths.
-- **Breaking:** `bevy_markup::tera_check` (the load-time template check)
-  and the `tera` re-export (see Changed).
+- **Breaking:** `bevy_markup::tera` (and the `tera` dependency) and
+  `bevy_markup::tera_check` (replaced by `bevy_markup::tpl` and
+  `HtmlTemplateLimits`; see Changed).
 - **Breaking:** the `bevy_markup::lightningcss` re-export and
   `Stylesheet::sheet()`. bevy_markup now parses CSS itself (see Changed);
   depend on `lightningcss` directly if your app used it.
 
 ### Security
+- **Bounded streaming template engine (ADR 0044, ADR 0053):** templates
+  operate on read-only `TemplateValue` trees and cannot construct
+  collections, repeat strings/lists with `*`, concatenate unbounded strings
+  with `~`, or mutate variables in loops — eliminating value-graph /
+  DAG-amplification DoS by construction. Compile-time `ParseLimits` cap
+  source size (2 MiB), token count (262,144), AST nodes (65,536), and
+  expression/block nesting depth (32) so untrusted templates stay safe on
+  2 MB worker threads; render-time `HtmlTemplateLimits` cap evaluation
+  steps (250,000), output bytes (16 MiB), and include/macro call depth
+  (32).
 - **Breaking:** an FTL resource with a number literal of more than 19
   digits after its `.` now fails to load (`MAX_FTL_FRACTION_DIGITS`), like
   the existing nesting and argument limits; an `f64` holds about 17
   significant digits, so longer fractions carry nothing a translation can
   show.
-- The `format` filter only accepts ASCII `%(key)` names and widths and
-  precisions up to 65535; a format string with anything else fails the
-  render (MiniJinja panics on them, UPSTREAM U59/U60).
-- Printing a list or map in a template that holds more items than the
-  rendered HTML could take (a list repeated millions of times with `*`) now
-  fails the render before reading it, instead of allocating gigabytes or
-  stalling; so do the `string`, `tojson`, `pprint` and `json` filters, and
-  `join` is charged before it collects. Values are escaped as they are
-  written. MiniJinja 3.1.0 still walks such lists without fuel when a
-  template compiles (constant expressions) and for `~`, `in` and `==`
-  (UPSTREAM U62, fixed in the MiniJinja this repository builds with,
-  ADR 0052): until MiniJinja releases the fix, add the same
-  `[patch.crates-io]` entry as bevy_markup's `Cargo.toml` to your app if it
-  loads untrusted templates.
+- **Fluent files are checked when they load** (ADR 0045, ADR 0047):
+  placeables and function calls nested deeper than
+  `ftl_check::MAX_FTL_NESTING` (64), calls with more than
+  `MAX_FTL_ARGUMENTS` (64) arguments, or an incomplete `\u`/`\U` escape
+  right before a non-ASCII character in a string literal (`{ "\u12é" }`;
+  in text, `C:\użytkownik` is fine) fail the bundle's load with the line,
+  instead of a stack overflow, quadratic stall, or panic in the Fluent
+  parser. **Possibly breaking:** such a file used to load (the deep
+  message dropped) under the patched parser.
 - CSS `var()` substitution counts what it reads toward its 64 KiB budget,
   not only what it writes, and resolves each declaration once per cascade
   instead of once per element: a few KB of nested fallbacks no longer
   stall styling for seconds.
-- **Breaking (`svg`):** a stroked path reaching more than 65,536 units from
-  its origin (in its own coordinates, half the stroke width included)
-  fails to load with an error saying so; scale it down and its transform
-  up. The 31,833 icons surveyed for ADR 0051 reach under 2,000.
-- Template renders are bounded by fuel (instructions, data produced,
-  items visited) instead of a load-time model of what a Tera render could
-  cost: hostile templates fail their render instead of stalling or
-  exhausting the app, with no shapes the model could miss.
+- Flat CSS `calc()` operator chains are bounded against stack overflow
+  (`bug_0257`).
 - CSS values so large that Bevy's layout overflows (`width: 3e38em`, a
   `calc()` adding up past the largest float, `font-size: 1e8px`) no longer
   crash or freeze the app inside Bevy UI's layout and text rendering
@@ -184,67 +211,63 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
   inputs that panicked lightningcss (a NaN in `min()`/`max()`/`clamp()`,
   which aborted apps built with `panic = "abort"`, and an infinite hue)
   are refused, and no value carries NaN or infinity into the cascade.
-- `tojson` counts its indent toward the printed size: `tojson(5E13)`
-  (any number converts) made MiniJinja write trillions of spaces and
-  exhaust memory (bug_0256, UPSTREAM U64); a value too large indented
-  fails the render like one with too many items.
+- A descendant or child combinator inside an `:is()`/`:where()`/`:not()`
+  that is itself inside one skips its rule: each level multiplied the
+  matching cost by the document's depth (104 bytes of CSS froze an app for
+  two minutes). One level (`:is(.a p) span`) still works. **Possibly
+  breaking** for such selectors.
+- One stylesheet may hold `MAX_COMBINATOR_ARGUMENTS` (64) combinators
+  inside `:is()`/`:where()`/`:not()` in all; the rules past it are
+  skipped (each costs the document's depth squared per element).
+- **Breaking (`svg`):** a stroked path reaching more than 65,536 units from
+  its origin (in its own coordinates, half the stroke width included)
+  fails to load with an error saying so; scale it down and its transform
+  up. The 31,833 icons surveyed for ADR 0051 reach under 2,000.
 - **`svg`:** paths whose arcs follow an arc of a huge radius are charged
   for what their conversion really does: a 4 KB SVG passed the load-time
   work bound and then converted for seconds (bug_0254). An SVG path that
   repeats a close (`Z`) more than 64 times in a row fails to load; the
   repeats draw nothing. No real icon is affected (the 31,833 surveyed
   for ADR 0051 load as before).
-- SVG documents with very many `<text>` elements are refused at load
-  instead of taking seconds and hundreds of MB to convert. Each `<text>`
-  now counts toward `MAX_SVG_WORK`, so an inline `<svg>` with more than
-  about 40 labels converts on a background task.
-- **Fluent files are checked when they load** (ADR 0045): placeables and
-  function calls nested deeper than `ftl_check::MAX_FTL_NESTING` (64), or
-  an incomplete `\u`/`\U` escape right before a non-ASCII character in a
-  string literal (`{ "\u12é" }`; in text, `C:\użytkownik` is fine), fail
-  the bundle's load with the line, instead of a stack overflow or a panic
-  in the Fluent parser. **Possibly breaking:** such a file used to load
-  (the deep message dropped) under the patched parser.
-- **Templates are checked when they load** (ADR 0044): every input is
-  treated as untrusted, templates included. A template whose own work or
-  built values could pass `tera_check::MAX_TEMPLATE_STEPS`,
-  `MAX_TEMPLATE_VALUE_BYTES` or `MAX_TEMPLATE_APP_COPIES` fails to load
-  with an error naming the limit (nested loops printing nothing ran for
-  minutes; doubling a string in a loop aborted the app). Loops over your
-  `TemplateContext` data count once per element, and a loop over context
-  data inside another may only run over the outer loop's element (`for
-  card in group.cards`, ADR 0046): `for a in items` around `for b in
-  items` is refused. A `range` bounded by a context number counts as its
-  largest (100 000 items). **Possibly breaking:** a
-  `set_global` value that grows through a filter in a loop, a filter
-  combining two context values, or a filter or function the check doesn't
-  know is refused, and so is a template the check can't read. Rendered
-  output is capped at `template::MAX_RENDERED_BYTES` (16 MiB).
-- A descendant or child combinator inside an `:is()`/`:where()`/`:not()`
-  that is itself inside one skips its rule: each level multiplied the
-  matching cost by the document's depth (104 bytes of CSS froze an app for
-  two minutes). One level (`:is(.a p) span`) still works. **Possibly
-  breaking** for such selectors.
 - SVG drawings share a memory budget, `svg::MAX_SVG_RASTER_BYTES` (256 MiB
   for display-size redraws, as much for inline `<svg>` images): past it
   an `<img>` or CSS image keeps its 1× drawing and an inline `<svg>` waits
-  for room (a hundred large `<img>` tags held gigabytes).
-
-- SVG `<style>` sheets count toward the conversion limit by what they cost
-  before anything runs: descendant selectors over deep nesting (555 bytes
-  parsed for 36 s), selectors with many class tests, and long sheets
-  (usvg's CSS parser is quadratic in a sheet's length). SVG `<text>`
-  counts its characters squared and its spans × characters (usvg's text
-  layout; a 100 000-character text converted for seconds). The drawing
+  for room (a hundred large `<img>` tags held gigabytes). The drawing
   estimate counts round and square caps per dash and per subpath, and the
-  rows every edge spans (round-capped dashes drew for 33 s at half the
-  budget). Such files now fail to load. **Possibly breaking** for very
-  long SVG texts or style sheets.
-- One stylesheet may hold `MAX_COMBINATOR_ARGUMENTS` (64) combinators
-  inside `:is()`/`:where()`/`:not()` in all; the rules past it are
-  skipped (each costs the document's depth squared per element).
+  rows every edge spans.
 
 ### Fixed
+- `HtmlTemplateLimits` inserted before `Startup` now applies to templates
+  loaded during `Startup` (bug_0259).
+- Unclosed or malformed `{% raw %}` and `{# … #}` tags (`{% raw %}{%`,
+  `{%}`, `{#}`) no longer panic on slice boundaries or scan quadratically.
+- Markdown templates: block dedenting now handles `macro`, `call`, and `t`
+  blocks (bug_0263), and raw HTML blocks containing `raw` + `%}` keep
+  their raw HTML unescaped.
+- First-class `{{ t(...) }}` / `{% t %}` calls against `markdown: true`
+  Fluent bundles now unwrap single `<p class="markdown">` wrappers
+  consistently with `data-l10n-id`, and placeholder safety checking detects
+  `\u{3}&gt;` in live HTML positions.
+- Containers gaining or losing `overflow: auto` during an in-place update
+  or restyle now add or remove `AutoScroll` so scrolling promotes and
+  demotes properly.
+- Skeleton reuse builds where both a reused subtree and a changed element
+  carry inline `var()` styles now deduplicate tracked variable names
+  instead of accumulating duplicates and triggering spurious restyles.
+- `HtmlUi` and `HtmlModal` roots inside a `Display::None` app container no
+  longer take focus, trap modal scope, or activate hidden controls
+  (bug_0262).
+- CSS `font-size` and `outline-offset` now accept all absolute units
+  (`pt`, `in`, `cm`, `mm`, `pc`, `Q`) (bug_0260).
+- Negative `calc()` results on non-negative properties (`width`, `height`,
+  `min-*`, `max-*`, `flex-basis`, `padding`, `border-width`, `gap`,
+  `border-radius`) clamp to `0px` (bug_0261).
+- CSS parser and cascade fixes for `background` layer colors,
+  non-rectangular `grid-template-areas`, `grid` shorthand, `transition`
+  (bug_0264), and rejecting `align-content: safe left` / `unsafe right`.
+- `SvgFrame` redraws when its SVG asset hot-reloads, and zero-sized
+  stretched SVG backgrounds keep their intrinsic image instead of clamping
+  to 1 × 1.
 - `:nth-child()` and friends with offsets near ±2³¹ (`n-2147483647`)
   match the elements CSS says they match (the old engine's 32-bit
   arithmetic overflowed and matched nothing).
@@ -256,29 +279,12 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 - `HtmlDebugOutline` no longer runs out of memory on deeply nested HTML:
   the outline stops at 1 MiB with a closing "outline truncated" note
   (bug_0244).
-- Template safety checks preserve bounds at `break`/`continue` exits and
-  include map keys in iteration bounds, closing two intermediate-value
-  memory-limit bypasses (bug_0239, bug_0240).
-- The template check charges `unique` for pairwise comparisons and refuses
-  it on context-sized collections; deduplicate those in app code
-  (bug_0241). Fluent calls with more than 64 arguments fail the bundle's
-  load before quadratic duplicate-name checks run (bug_0243, ADR 0047).
 - Hidden controls no longer receive initial, remembered or autofocus, and
   hiding the focused control repairs focus to a visible one (bug_0242).
 - CSS: an `hsl()` or `hwb()` colour whose hue overflows to infinity
   (`hsl(1e39 50% 50%)`, `calc(infinity)`) panicked in debug builds — in a
   stylesheet, a `style` attribute or a context `var()` value. Only the
   declaration is dropped now (bug_0238).
-- A template set nesting loops through a chain of includes no longer
-  crashes the app with a stack overflow while it loads; past
-  `MAX_DEPTH` levels (96, across includes) it fails to load.
-- Two ways around the template check's value limit are closed: a
-  `set_global` inside a component call's body (`{% <wrap> %}…{% </wrap> %}`)
-  in a loop, and `get`'s `default` argument (both could abort the app).
-- Building values in templates (`range()`, `~`, `in`, list literals)
-  counts toward `MAX_TEMPLATE_STEPS` by their size: accepted templates
-  rendered for minutes. A `set_global` counter or accumulator in two
-  nested loops is accepted again.
 - A `pointer-events: none` `<canvas>` lets clicks through to what's under
   it once it shows a source, and its picture follows the canvas's
   `border-radius` (both broke when the picture moved to a child node).
@@ -294,14 +300,8 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 - An `<img>` sized in `%` (`width: 50%`) now has that size on HiDPI
   displays and with `UiScale` other than 1; it was scaled by the factor
   (a `50%` image was full width at scale 2).
-- SVG `<text>` (`svg-text`) counts toward the drawing budget like the
-  shapes it draws: a pattern painted on text aborted the app on a failed
-  allocation, and long texts in huge fonts drew for minutes.
 - SVG dashed strokes count toward the drawing budget per dash: tiny
   `stroke-dasharray` intervals drew for minutes on an estimate under 1%.
-- An SVG's `<style>` sheet counts toward the conversion limit
-  (`MAX_SVG_WORK`) by rules × elements: a large file of rules and
-  elements took tens of seconds to parse.
 - An inline `<svg>` that can't be drawn is remembered instead of being
   parsed again on every update of its UI (each `:hover` took up to half
   a second), and one that's costly to convert converts on a background

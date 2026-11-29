@@ -3,7 +3,7 @@
 //!
 //! ```html
 //! <div class="opt" data-on-click="select-language"
-//!      data-with='{ "index": {{ loop.index0 }} }'>English</div>
+//!      data-with='{{ json(index=loop.index0) }}'>English</div>
 //! ```
 //!
 //! - **`data-on-click` / `-auxclick` / `-press` / `-release` / `-enter` /

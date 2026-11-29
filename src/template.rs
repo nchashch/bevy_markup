@@ -7,11 +7,48 @@
 //! step, depth, and output-byte limits ([`HtmlTemplateLimits`]), and templates
 //! cannot construct collections or amplify strings/lists.
 //!
-//! Templates support first-class Fluent (`{{ t("key", a=x) }}` and
-//! `{% t "key" a=x %}fallback{% endt %}`), streaming JSON for argument
-//! attributes (`{{ json(name=player) }}` and `{{ args | json }}`), and
-//! Jinja-compatible composition (`extends`/`block`, `include`, `import`,
-//! `from`, `macro`, `call`/`caller()`).
+//! # Template syntax
+//!
+//! Templates use a strict, Jinja-compatible subset (`{{ … }}`, `{% … %}`,
+//! `{# … #}`, plus whitespace-trimming `{{-`/`-}}` and `{%-`/`-%}`):
+//!
+//! - **Expressions:** variable lookup (`player`), field and index access
+//!   (`item.name`, `items[0]`, `items[-1]`, `map["key"]`), loop state
+//!   (`loop.index0`, `loop.index`, `loop.first`, `loop.last`, `loop.length`),
+//!   literals (strings, ints, floats, `true`/`false`, `none`/`null`),
+//!   comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), boolean logic (`and`,
+//!   `or`, `not`, `is defined`, `is not defined`), numeric arithmetic (`+`,
+//!   `-`, `*`, `/`, `%` on numbers only), `len(x)` / `x | length`, and
+//!   `x | default(fallback)`.
+//! - **Output helpers:** HTML autoescaping is on by default for markup files;
+//!   `| raw` / `| safe` skips escaping for trusted HTML; `{{ json(k=v, …) }}`
+//!   and `{{ val | json }}` stream compact JSON directly for `data-l10n-args`,
+//!   `data-with`, and `data-tooltip-args`.
+//! - **First-class Fluent:** `{{ t("key", a=x) }}` formats a Fluent message
+//!   from [`ActiveLocale`](crate::l10n::ActiveLocale) with typed arguments
+//!   (falling back to the key name when unlocalized or missing);
+//!   `{% t "key" a=x %}fallback{% endt %}` renders its body as HTML/Markdown
+//!   fallback. String arguments are HTML-escaped before formatting while
+//!   translator markup passes through unescaped.
+//! - **Control flow:** `{% if %}…{% elif %}…{% else %}…{% endif %}`,
+//!   `{% for x in list %}…{% else %}…{% endfor %}` (also `for k, v in map`,
+//!   `for i in range(n)` / `range(a, b)`, and static literal lists like
+//!   `for tab in ["items", "gear"]`), `{% break %}`, `{% continue %}`, and
+//!   `{% raw %}…{% endraw %}`.
+//! - **Composition:** `{% extends "base.html" %}` / `{% block name %}…{% endblock %}`,
+//!   `{% include "partial.html" %}`, `{% import "ui.html" as ui %}`,
+//!   `{% from "ui.html" import button as btn %}`, `{% macro name(a, b="x") %}…{% endmacro %}`,
+//!   and `{% call ui.button(…) %}…{% endcall %}` with `{{ caller() }}` and
+//!   `caller is defined`. Paths resolve relative to the template's file and
+//!   reference cycles fail at load.
+//! - **Undefined values:** testing an undefined variable in `{% if %}` is
+//!   false (`is defined` is false); printing or iterating it fails the render
+//!   (`RenderedHtml::Failed`).
+//! - **Intentionally omitted:** `{% set %}`, `~` string concatenation,
+//!   list/map literal expressions, `*` on strings/lists, and general string or
+//!   collection transform filters (`upper`, `sort`, `format`, …). Compute
+//!   derived values in Rust ([`TemplateContext`]) and locale formatting in
+//!   Fluent.
 
 use std::borrow::Cow;
 use std::fmt::Write;
