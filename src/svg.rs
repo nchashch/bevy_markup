@@ -136,10 +136,9 @@ pub const MAX_SVG_SIDE: u32 = 4096;
 
 /// The largest estimated render cost an SVG may have, in units of one
 /// pixel drawn once. A plain 4096×4096 document costs about 17 million;
-/// each offscreen layer (opacity, mask, clip path, filter) adds its area
-/// again, and each filter primitive its area times a weight for its kind.
-/// Calibrated in `docs/agents/performance/adr-0038-probe.md` §7: at most
-/// ~3.8 ns of release-build drawing per unit (0.5 s at the limit).
+/// each offscreen layer (opacity, clip path, blend mode) adds its area
+/// again. Calibrated in `docs/agents/performance/adr-0038-probe.md` §7: at
+/// most ~3.8 ns of release-build drawing per unit (0.5 s at the limit).
 pub const MAX_SVG_COST: u64 = 1 << 27;
 
 /// The largest estimated work usvg's conversion of an SVG may take, before
@@ -219,7 +218,7 @@ impl AssetLoader for SvgLoader {
     ) -> Result<Image, BevyError> {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
-        let raster = rasterize_with(&bytes, settings.scale, Limits::DEFAULT)
+        let raster = rasterize(&bytes, settings.scale, Limits::DEFAULT)
             .map_err(|err| format!("svg {}: {err}", load_context.path()))?;
         debug!(
             "svg {}: {}x{}, estimated cost {} of {MAX_SVG_COST}",
@@ -613,13 +612,7 @@ pub(crate) fn raster_size(
 }
 
 /// Parses, budgets and draws an SVG.
-#[cfg(test)]
 pub(crate) fn rasterize(bytes: &[u8], scale: f32, limits: Limits) -> Result<Raster, SvgError> {
-    rasterize_with(bytes, scale, limits)
-}
-
-/// [`rasterize`] with the fonts `<text>` resolves against.
-pub(crate) fn rasterize_with(bytes: &[u8], scale: f32, limits: Limits) -> Result<Raster, SvgError> {
     let tree = parse_within(bytes, limits.work)?;
     let (width, height, downscaled) = raster_size(&tree, scale, limits.side)?;
     let (image, cost) = draw(&tree, width, height, limits)?;
@@ -641,7 +634,19 @@ pub(crate) fn draw(
     height: u32,
     limits: Limits,
 ) -> Result<(Image, u64), SvgError> {
-    guarded(|| draw_unguarded(tree, width, height, limits))
+    guarded(|| draw_unguarded(tree, width, height, limits, None))
+}
+
+/// [`draw`] with a cost estimate already computed by the caller (so
+/// [`InlineSvgs::image`] doesn't walk the tree twice on the main thread).
+fn draw_with_cost(
+    tree: &usvg::Tree,
+    width: u32,
+    height: u32,
+    limits: Limits,
+    cost: u64,
+) -> Result<(Image, u64), SvgError> {
+    guarded(|| draw_unguarded(tree, width, height, limits, Some(cost)))
 }
 
 fn draw_unguarded(
@@ -649,28 +654,29 @@ fn draw_unguarded(
     width: u32,
     height: u32,
     limits: Limits,
+    precomputed_cost: Option<u64>,
 ) -> Result<(Image, u64), SvgError> {
     let (width, height) = (
         width.clamp(1, limits.side.max(1)),
         height.clamp(1, limits.side.max(1)),
     );
-    let cost = estimate_cost(tree, width, height, limits.cost);
+    let cost = precomputed_cost.unwrap_or_else(|| estimate_cost(tree, width, height, limits.cost));
     if cost > limits.cost {
         return Err(SvgError::TooExpensive {
             estimate: cost,
             max: limits.cost,
         });
     }
-    check_extent(tree, width, height)?;
-    // Checked before the allocation: tiny-skia aborts the process on a
-    // failed one rather than returning `None` (probe §4).
-    let mut pixmap =
-        tiny_skia::Pixmap::new(width, height).ok_or(SvgError::Allocation { width, height })?;
     let size = tree.size();
     let transform = tiny_skia::Transform::from_scale(
         width as f32 / size.width(),
         height as f32 / size.height(),
     );
+    check_extent(tree, transform)?;
+    // Checked before the allocation: tiny-skia aborts the process on a
+    // failed one rather than returning `None` (probe §4).
+    let mut pixmap =
+        tiny_skia::Pixmap::new(width, height).ok_or(SvgError::Allocation { width, height })?;
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     // tiny-skia stores premultiplied alpha; Bevy UI blends straight alpha.
     // The channels are sRGB-encoded (tiny-skia blends in sRGB, as browsers
@@ -779,6 +785,71 @@ impl SvgRasters {
             .map(|key| raster_bytes(key.1))
             .sum()
     }
+
+    /// Collects completed background draw tasks into `ready` or `refused`.
+    fn poll_finished(&mut self, images: &mut Assets<Image>) {
+        let finished: Vec<_> = self
+            .drawing
+            .iter_mut()
+            .filter_map(|(key, task)| {
+                bevy::tasks::futures::check_ready(task).map(|result| (*key, result))
+            })
+            .collect();
+        for (key, result) in finished {
+            self.drawing.remove(&key);
+            match result {
+                Ok(image) => {
+                    self.ready.insert(key, images.add(image));
+                }
+                Err(err) => {
+                    debug!("svg: not redrawn at {}x{}: {err}", key.1.x, key.1.y);
+                    self.refused.insert(key);
+                }
+            }
+        }
+    }
+
+    /// Drops every cached, refused, or in-flight raster for reloaded documents.
+    fn invalidate(&mut self, reloaded: &std::collections::HashSet<AssetId<SvgDocument>>) {
+        if reloaded.is_empty() {
+            return;
+        }
+        self.ready.retain(|key, _| !reloaded.contains(&key.0));
+        self.refused.retain(|key| !reloaded.contains(&key.0));
+        // A draw of the old tree would land in `ready` under the same key
+        // (bug_0212); dropping its task cancels it.
+        self.drawing.retain(|key, _| !reloaded.contains(&key.0));
+    }
+
+    /// Returns a ready raster for `key`, or spawns an async draw if the
+    /// document is loaded and the memory budget allows it.
+    fn request(
+        &mut self,
+        key: (AssetId<SvgDocument>, UVec2),
+        document: &Handle<SvgDocument>,
+        documents: &Assets<SvgDocument>,
+        used: &mut u64,
+    ) -> Option<Handle<Image>> {
+        if let Some(handle) = self.ready.get(&key) {
+            return Some(handle.clone());
+        }
+        let target = key.1;
+        if !self.refused.contains(&key)
+            && !self.drawing.contains_key(&key)
+            && *used + raster_bytes(target) <= MAX_SVG_RASTER_BYTES
+            && let Some(document) = documents.get(document)
+        {
+            *used += raster_bytes(target);
+            let tree = document.tree.clone();
+            let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                draw(&tree, target.x, target.y, Limits::DEFAULT)
+                    .map(|(image, _)| image)
+                    .map_err(|err| err.to_string())
+            });
+            self.drawing.insert(key, task);
+        }
+        None
+    }
 }
 
 /// Inline `<svg>` documents (ADR 0038 §4), keyed by their prepared source
@@ -845,6 +916,13 @@ struct InlineInner {
         String,
         bevy::tasks::Task<Result<(Image, std::sync::Arc<usvg::Tree>), InlineFailure>>,
     )>,
+}
+
+impl InlineInner {
+    fn hash(&self, key: &str) -> u64 {
+        use std::hash::BuildHasher;
+        self.hasher.hash_one(key)
+    }
 }
 
 /// Why an inline drawing task drew nothing.
@@ -923,39 +1001,32 @@ pub(crate) fn prepare_inline(raw: &str, color: Option<[u8; 4]>) -> Option<String
 /// (bug_0210).
 fn attribute_names(tag: &str) -> Option<Vec<&str>> {
     let bytes = tag.as_bytes();
+    let skip = |i: &mut usize, pred: fn(u8) -> bool| {
+        while bytes.get(*i).is_some_and(|&byte| pred(byte)) {
+            *i += 1;
+        }
+    };
     let mut names = Vec::new();
     let mut i = 0;
     loop {
-        while bytes
-            .get(i)
-            .is_some_and(|&byte| byte.is_ascii_whitespace() || byte == b'/')
-        {
-            i += 1;
-        }
-        match bytes.get(i)? {
-            b'>' => return Some(names),
-            _ => {}
+        skip(&mut i, |b| b.is_ascii_whitespace() || b == b'/');
+        if *bytes.get(i)? == b'>' {
+            return Some(names);
         }
         let start = i;
         // An attribute name runs up to whitespace, `/`, `>` or `=` (a
         // leading `=` is part of it, as HTML's tokenizer has it).
         i += 1;
-        while bytes.get(i).is_some_and(|&byte| {
-            !(byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>' | b'='))
-        }) {
-            i += 1;
-        }
+        skip(&mut i, |b| {
+            !(b.is_ascii_whitespace() || matches!(b, b'/' | b'>' | b'='))
+        });
         names.push(&tag[start..i]);
-        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
-            i += 1;
-        }
+        skip(&mut i, |b| b.is_ascii_whitespace());
         if bytes.get(i) != Some(&b'=') {
             continue;
         }
         i += 1;
-        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
-            i += 1;
-        }
+        skip(&mut i, |b| b.is_ascii_whitespace());
         match bytes.get(i) {
             Some(&quote @ (b'"' | b'\'')) => {
                 i += 1;
@@ -964,19 +1035,18 @@ fn attribute_names(tag: &str) -> Option<Vec<&str>> {
                 }
                 i += 1;
             }
-            _ => {
-                while bytes
-                    .get(i)
-                    .is_some_and(|&byte| !(byte.is_ascii_whitespace() || byte == b'>'))
-                {
-                    i += 1;
-                }
-            }
+            _ => skip(&mut i, |b| !(b.is_ascii_whitespace() || b == b'>')),
         }
     }
 }
 
 impl InlineSvgs {
+    fn lock(&self) -> std::sync::MutexGuard<'_, InlineInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
     /// The image for a prepared inline document and its intrinsic size
     /// (`None` while a large document parses). `None` if it doesn't parse
     /// or is refused (logged once per text at `debug`).
@@ -986,19 +1056,12 @@ impl InlineSvgs {
         text: String,
         images: &Assets<Image>,
     ) -> Option<(Handle<Image>, Option<Vec2>)> {
-        let key = text.clone();
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        if let Some(entry) = inner.entries.get_mut(&key) {
+        let mut inner = self.lock();
+        if let Some(entry) = inner.entries.get_mut(&text) {
             entry.unused = 0;
             return Some((entry.image.clone(), entry.intrinsic));
         }
-        let hash = {
-            use std::hash::BuildHasher;
-            inner.hasher.hash_one(&key)
-        };
+        let hash = inner.hash(&text);
         if inner.refused.contains(&hash) || inner.over_budget.contains(&hash) {
             return None;
         }
@@ -1051,9 +1114,8 @@ impl InlineSvgs {
                 return None;
             }
             entry.bytes = bytes;
-            let cheap = cost <= INLINE_SYNC_COST;
-            if cheap {
-                match draw(&tree, width, height, Limits::DEFAULT) {
+            if cost <= INLINE_SYNC_COST {
+                match draw_with_cost(&tree, width, height, Limits::DEFAULT, cost) {
                     Ok((drawn, _)) => inner.ready.push((image.id(), drawn)),
                     Err(err) => {
                         release(&self.bytes, bytes);
@@ -1063,11 +1125,11 @@ impl InlineSvgs {
             } else {
                 let task_tree = tree.clone();
                 let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                    draw(&task_tree, width, height, Limits::DEFAULT)
+                    draw_with_cost(&task_tree, width, height, Limits::DEFAULT, cost)
                         .map(|(image, _)| (image, task_tree))
                         .map_err(|err| InlineFailure::Failed(err.to_string()))
                 });
-                inner.drawing.push((key.clone(), task));
+                inner.drawing.push((text.clone(), task));
             }
             entry.tree = Some(tree);
         } else {
@@ -1091,20 +1153,16 @@ impl InlineSvgs {
                         failed(err)
                     })
             });
-            inner.drawing.push((key.clone(), task));
+            inner.drawing.push((text.clone(), task));
         }
         let intrinsic = entry.intrinsic;
-        inner.entries.insert(key, entry);
+        inner.entries.insert(text, entry);
         Some((image, intrinsic))
     }
 
     /// The parsed document behind an inline image, for the redraw.
     pub(crate) fn document_of(&self, image: AssetId<Image>) -> Option<Handle<SvgDocument>> {
-        let inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        inner.documents.get(&image).cloned()
+        self.lock().documents.get(&image).cloned()
     }
 }
 
@@ -1119,23 +1177,20 @@ pub(crate) fn finish_inline_svgs(
     mut documents: ResMut<Assets<SvgDocument>>,
     spans: Query<(&bevy::ui::widget::InlineImage, Option<&SvgRaster>)>,
 ) {
-    let mut inner = inline
-        .inner
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut inner = inline.lock();
     for (id, image) in std::mem::take(&mut inner.ready) {
         let _ = images.insert(id, image);
     }
     let mut finished = Vec::new();
-    inner.drawing.retain_mut(
-        |(text, task)| match bevy::tasks::futures::check_ready(task) {
-            Some(result) => {
-                finished.push((text.clone(), result));
-                false
-            }
-            None => true,
-        },
-    );
+    let mut i = 0;
+    while i < inner.drawing.len() {
+        if let Some(result) = bevy::tasks::futures::check_ready(&mut inner.drawing[i].1) {
+            let (text, _) = inner.drawing.swap_remove(i);
+            finished.push((text, result));
+        } else {
+            i += 1;
+        }
+    }
     for (text, result) in finished {
         let Some(entry) = inner.entries.get_mut(&text) else {
             continue;
@@ -1166,10 +1221,7 @@ pub(crate) fn finish_inline_svgs(
                 // build after memory frees up draws it (bug_0237: the
                 // imageless entry stayed and was shown blank for good).
                 inner.entries.remove(&text);
-                let hash = {
-                    use std::hash::BuildHasher;
-                    inner.hasher.hash_one(&text)
-                };
+                let hash = inner.hash(&text);
                 inner.over_budget.insert(hash);
             }
         }
@@ -1184,9 +1236,9 @@ pub(crate) fn finish_inline_svgs(
         })
         .flatten()
         .collect();
-    let drawing: std::collections::HashSet<String> =
-        inner.drawing.iter().map(|(text, _)| text.clone()).collect();
     let inner = &mut *inner;
+    let drawing: std::collections::HashSet<&str> =
+        inner.drawing.iter().map(|(text, _)| text.as_str()).collect();
     for (text, entry) in inner.entries.iter_mut() {
         if entry.document.is_none()
             && let Some(tree) = &entry.tree
@@ -1195,7 +1247,7 @@ pub(crate) fn finish_inline_svgs(
             inner.documents.insert(entry.image.id(), document.clone());
             entry.document = Some(document);
         }
-        if shown.contains(&entry.image.id()) || drawing.contains(text) {
+        if shown.contains(&entry.image.id()) || drawing.contains(text.as_str()) {
             entry.unused = 0;
         } else {
             entry.unused += 1;
@@ -1266,10 +1318,17 @@ pub(crate) fn scale_mode(mode: &NodeImageMode, scale: f32) -> NodeImageMode {
     }
 }
 
-/// Where a span's [`SvgDocument`] comes from.
-enum DocumentSource {
-    Path(bevy::asset::AssetPath<'static>),
-    Inline(Handle<SvgDocument>),
+fn is_svg_path(path: &bevy::asset::AssetPath<'_>) -> bool {
+    path.path()
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
+fn clamp_target(size: Vec2) -> UVec2 {
+    UVec2::new(
+        (size.x.ceil() as u32).clamp(1, MAX_SVG_SIDE),
+        (size.y.ceil() as u32).clamp(1, MAX_SVG_SIDE),
+    )
 }
 
 /// Draws each SVG `<img>` at the pixel size it's shown at (its inline
@@ -1314,27 +1373,7 @@ pub(crate) fn rasterize_svg_images(
         )>,
     >,
 ) {
-    // Finished draws.
-    let finished: Vec<_> = rasters
-        .drawing
-        .iter_mut()
-        .filter_map(|(key, task)| {
-            bevy::tasks::futures::check_ready(task).map(|result| (*key, result))
-        })
-        .collect();
-    for (key, result) in finished {
-        rasters.drawing.remove(&key);
-        match result {
-            Ok(image) => {
-                let handle = images.add(image);
-                rasters.ready.insert(key, handle);
-            }
-            Err(err) => {
-                debug!("svg: not redrawn at {}x{}: {err}", key.1.x, key.1.y);
-                rasters.refused.insert(key);
-            }
-        }
-    }
+    rasters.poll_finished(&mut images);
 
     // A document reloaded (the file changed): its rasters are stale.
     let reloaded: std::collections::HashSet<AssetId<SvgDocument>> = document_events
@@ -1344,13 +1383,7 @@ pub(crate) fn rasterize_svg_images(
             _ => None,
         })
         .collect();
-    if !reloaded.is_empty() {
-        rasters.ready.retain(|key, _| !reloaded.contains(&key.0));
-        rasters.refused.retain(|key| !reloaded.contains(&key.0));
-        // A draw of the old tree would land in `ready` under the same key
-        // (bug_0212); dropping its task cancels it.
-        rasters.drawing.retain(|key, _| !reloaded.contains(&key.0));
-    }
+    rasters.invalidate(&reloaded);
 
     // Over the budget, a span keeps its 1× drawing (bug_0209); a raster
     // dropped below frees room for the next frame.
@@ -1387,32 +1420,23 @@ pub(crate) fn rasterize_svg_images(
             raster => {
                 // An `<img src="….svg">` (its document loads by the same
                 // path), or an inline `<svg>` (its document is the cache's).
-                let document = match source.path() {
-                    Some(path)
-                        if path
-                            .path()
-                            .extension()
-                            .is_some_and(|extension| extension.eq_ignore_ascii_case("svg")) =>
-                    {
-                        Some(DocumentSource::Path(path.clone_owned()))
-                    }
-                    Some(_) => None,
-                    None => inline.document_of(source.id()).map(DocumentSource::Inline),
-                };
-                let Some(document) = document else {
+                let svg_path = source.path().filter(|path| is_svg_path(path));
+                let inline_doc = source.path().is_none().then(|| inline.document_of(source.id())).flatten();
+                if svg_path.is_none() && inline_doc.is_none() {
                     if raster.is_some() {
                         commands.entity(entity).remove::<SvgRaster>();
                     }
                     continue;
-                };
+                }
                 let Some(intrinsic) = images.get(&source).map(|image| image.size().as_vec2())
                 else {
                     continue;
                 };
                 // A new `<img>`, or its `src` changed: start over.
-                let document = match document {
-                    DocumentSource::Path(path) => server.load(path),
-                    DocumentSource::Inline(document) => document,
+                let document = match (svg_path, inline_doc) {
+                    (Some(path), _) => server.load(path.clone_owned()),
+                    (None, Some(document)) => document,
+                    (None, None) => unreachable!(),
                 };
                 commands.entity(entity).insert(SvgRaster {
                     source,
@@ -1435,11 +1459,7 @@ pub(crate) fn rasterize_svg_images(
             .get(parent.parent())
             .map_or(1.0, |node| node.inverse_scale_factor())
             .max(f32::EPSILON);
-        let physical = logical / inverse_scale;
-        let target = UVec2::new(
-            (physical.x.ceil() as u32).clamp(1, MAX_SVG_SIDE),
-            (physical.y.ceil() as u32).clamp(1, MAX_SVG_SIDE),
-        );
+        let target = clamp_target(logical / inverse_scale);
         let document = raster.document.id();
         // Put the shown raster back if the build reset the span.
         if let Some((size, shown)) = &raster.shown {
@@ -1468,26 +1488,11 @@ pub(crate) fn rasterize_svg_images(
             raster.wanted = Some(target);
             continue;
         }
-        if let Some(handle) = rasters.ready.get(&key).cloned() {
+        if let Some(handle) = rasters.request(key, &raster.document, &documents, &mut used) {
             image.image = handle.clone();
             image.width = Some(logical.x);
             image.height = Some(logical.y);
             raster.shown = Some((target, handle));
-        } else if !rasters.refused.contains(&key)
-            && !rasters.drawing.contains_key(&key)
-            && used + raster_bytes(target) <= MAX_SVG_RASTER_BYTES
-        {
-            let Some(document) = documents.get(&raster.document) else {
-                continue;
-            };
-            used += raster_bytes(target);
-            let tree = document.tree.clone();
-            let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                draw(&tree, target.x, target.y, Limits::DEFAULT)
-                    .map(|(image, _)| image)
-                    .map_err(|err| err.to_string())
-            });
-            rasters.drawing.insert(key, task);
         }
     }
     // CSS `border-image`/`background-image` SVGs (ADR 0038 §7) and
@@ -1495,9 +1500,19 @@ pub(crate) fn rasterize_svg_images(
     // × the node's scale factor (a sliced or tiled image keeps its logical
     // geometry: the mode's insets, corner cap and tile size are scaled to
     // match), or at the node's pixels when stretched over it.
-    for (entity, mut node_image, node, frame, root, nine_slice) in &mut frames {
+    for (entity, mut node_image, node, mut frame, root, nine_slice) in &mut frames {
         if root.is_some_and(|root| !root.owns_image()) && !nine_slice {
             continue;
+        }
+        if let Some(frame) = frame.as_mut()
+            && reloaded.contains(&frame.document.id())
+            && frame.shown.is_some()
+        {
+            // Back to the (also reloaded) 1x image until the redraw.
+            frame.shown = None;
+            frame.wanted = None;
+            node_image.image = frame.source.clone();
+            node_image.image_mode = frame.mode.clone();
         }
         let shown_handle = frame
             .as_ref()
@@ -1508,11 +1523,7 @@ pub(crate) fn rasterize_svg_images(
             }
             _ => (node_image.image.clone(), node_image.image_mode.clone()),
         };
-        let Some(path) = source.path().filter(|path| {
-            path.path()
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
-        }) else {
+        let Some(path) = source.path().filter(|path| is_svg_path(path)) else {
             if frame.is_some() {
                 commands.entity(entity).remove::<SvgFrame>();
             }
@@ -1539,16 +1550,20 @@ pub(crate) fn rasterize_svg_images(
             frame.mode = mode.clone();
         }
         let scale = 1.0 / node.inverse_scale_factor().max(f32::EPSILON);
-        let target = match mode {
+        let raw_target = match mode {
             NodeImageMode::Stretch | NodeImageMode::Auto => node.size(),
             _ => intrinsic * scale,
         };
-        let target = UVec2::new(
-            (target.x.ceil() as u32).clamp(1, MAX_SVG_SIDE),
-            (target.y.ceil() as u32).clamp(1, MAX_SVG_SIDE),
-        );
+        if !(raw_target.cmpgt(Vec2::ZERO).all() && raw_target.is_finite()) {
+            if frame.shown.take().is_some() {
+                node_image.image = frame.source.clone();
+                node_image.image_mode = frame.mode.clone();
+            }
+            continue;
+        }
+        let target = clamp_target(raw_target);
         let document = frame.document.id();
-        if target == intrinsic.as_uvec2() || !target.cmpgt(UVec2::ZERO).all() {
+        if target == intrinsic.as_uvec2() {
             if frame.shown.take().is_some() {
                 node_image.image = frame.source.clone();
                 node_image.image_mode = frame.mode.clone();
@@ -1572,25 +1587,10 @@ pub(crate) fn rasterize_svg_images(
             frame.wanted = Some(target);
             continue;
         }
-        if let Some(handle) = rasters.ready.get(&key).cloned() {
+        if let Some(handle) = rasters.request(key, &frame.document, &documents, &mut used) {
             node_image.image = handle.clone();
             node_image.image_mode = scale_mode(&frame.mode, target.x as f32 / intrinsic.x);
             frame.shown = Some((target, handle));
-        } else if !rasters.refused.contains(&key)
-            && !rasters.drawing.contains_key(&key)
-            && used + raster_bytes(target) <= MAX_SVG_RASTER_BYTES
-        {
-            let Some(document) = documents.get(&frame.document) else {
-                continue;
-            };
-            used += raster_bytes(target);
-            let tree = document.tree.clone();
-            let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                draw(&tree, target.x, target.y, Limits::DEFAULT)
-                    .map(|(image, _)| image)
-                    .map_err(|err| err.to_string())
-            });
-            rasters.drawing.insert(key, task);
         }
     }
 
@@ -1620,8 +1620,8 @@ const STROKE_CAP_EDGES: f64 = 4.0;
 /// tiny-skia's `MAX_DASH_COUNT`: a path that would cut into more dashes
 /// isn't dashed (nor drawn) at all.
 const MAX_DASH_COUNT: f64 = 1_000_000.0;
-/// Nesting deeper than this (groups, masks, clip paths, patterns) is
-/// refused: resvg recurses once per level.
+/// Nesting deeper than this (groups and clip paths) is refused: resvg recurses
+/// once per level.
 const MAX_COST_DEPTH: u32 = 512;
 
 /// Estimates the cost of drawing `tree` into a `width`×`height` image, in
@@ -1655,12 +1655,7 @@ pub(crate) fn estimate_cost(tree: &usvg::Tree, width: u32, height: u32, max: u64
 
 /// Refuses a tree with a path reaching farther than [`MAX_SVG_EXTENT`]
 /// pixels from the drawn image (tiny-skia panics on such paths).
-fn check_extent(tree: &usvg::Tree, width: u32, height: u32) -> Result<(), SvgError> {
-    let size = tree.size();
-    let canvas = tiny_skia::Transform::from_scale(
-        width as f32 / size.width(),
-        height as f32 / size.height(),
-    );
+fn check_extent(tree: &usvg::Tree, canvas: tiny_skia::Transform) -> Result<(), SvgError> {
     let mut walk = ExtentWalk { extent: 0.0 };
     walk.group(tree.root(), canvas, 0)
         .map_err(|Over| SvgError::TooFarOut {
@@ -1710,22 +1705,9 @@ impl ExtentWalk {
     }
 
     fn path(&mut self, path: &usvg::Path, transform: tiny_skia::Transform) -> Result<(), Over> {
-        let pad = path.stroke().map_or(0.0, stroke_pad);
-        let bounds = path.data().bounds();
-        let reach = tiny_skia::Rect::from_ltrb(
-            bounds.left() - pad,
-            bounds.top() - pad,
-            bounds.right() + pad,
-            bounds.bottom() + pad,
-        )
-        .and_then(|rect| rect.transform(transform))
-        .map_or(f32::INFINITY, |rect| {
-            rect.left()
-                .abs()
-                .max(rect.top().abs())
-                .max(rect.right().abs())
-                .max(rect.bottom().abs())
-        });
+        let reach = padded_bounds(path)
+            .and_then(|rect| rect.transform(transform))
+            .map_or(f32::INFINITY, rect_reach);
         // `!(<=)`: NaN is too far too.
         if !(reach <= MAX_SVG_EXTENT) {
             self.extent = reach;
@@ -1736,19 +1718,33 @@ impl ExtentWalk {
     }
 }
 
+/// `path`'s control bounds padded by its stroke's miter/cap reach.
+fn padded_bounds(path: &usvg::Path) -> Option<tiny_skia::Rect> {
+    let pad = path.stroke().map_or(0.0, stroke_pad);
+    let bounds = path.data().bounds();
+    tiny_skia::Rect::from_ltrb(
+        bounds.left() - pad,
+        bounds.top() - pad,
+        bounds.right() + pad,
+        bounds.bottom() + pad,
+    )
+}
+
+/// Farthest coordinate magnitude of `rect` from the origin.
+fn rect_reach(rect: tiny_skia::Rect) -> f32 {
+    rect.left()
+        .abs()
+        .max(rect.top().abs())
+        .max(rect.right().abs())
+        .max(rect.bottom().abs())
+}
+
 /// How far `path`'s stroke reaches from the origin of the path's own
 /// coordinates: its control bounds padded by half the width × the miter
 /// limit (at least √2, the square cap's corner). An upper bound on the
 /// stroke's outline, as [`ExtentWalk`] pads.
 fn stroke_reach(path: &usvg::Path, stroke: &usvg::Stroke) -> f32 {
-    let bounds = path.data().bounds();
-    stroke_pad(stroke)
-        + bounds
-            .left()
-            .abs()
-            .max(bounds.top().abs())
-            .max(bounds.right().abs())
-            .max(bounds.bottom().abs())
+    stroke_pad(stroke) + rect_reach(path.data().bounds())
 }
 
 /// How far a stroke's outline reaches past its path: half the width × the
@@ -1767,6 +1763,42 @@ fn stroke_points(reach: f32) -> f64 {
     128.0 + 12.0 * f64::from(reach).max(0.0).sqrt()
 }
 
+/// Walks every control-polygon edge of `path`, mapping each point with `map`
+/// once as it is visited.
+fn walk_path_edges<P: Copy>(
+    path: &usvg::Path,
+    zero: P,
+    map: impl Fn(tiny_skia::Point) -> P,
+    mut on_subpath: impl FnMut(),
+    mut on_edge: impl FnMut(P, P),
+) {
+    use tiny_skia::PathSegment;
+    let (mut start, mut at) = (zero, zero);
+    for segment in path.data().segments() {
+        let points: &[tiny_skia::Point] = match &segment {
+            PathSegment::MoveTo(point) => {
+                let p = map(*point);
+                (start, at) = (p, p);
+                on_subpath();
+                continue;
+            }
+            PathSegment::LineTo(point) => &[*point],
+            PathSegment::QuadTo(a, point) => &[*a, *point],
+            PathSegment::CubicTo(a, b, point) => &[*a, *b, *point],
+            PathSegment::Close => {
+                on_edge(at, start);
+                at = start;
+                continue;
+            }
+        };
+        for &point in points {
+            let next = map(point);
+            on_edge(at, next);
+            at = next;
+        }
+    }
+}
+
 /// How many dashes tiny-skia cuts `path`'s stroke into (bug_0205): the
 /// path's length × the dash pairs ÷ the pattern's length, as
 /// `tiny_skia_path::dash` counts them, at most [`MAX_DASH_COUNT`] (past
@@ -1774,29 +1806,17 @@ fn stroke_points(reach: f32) -> f64 {
 /// coordinates; the length is an upper bound, the control polygon's.
 /// `None` for an undashed stroke.
 fn dash_count(path: &usvg::Path, stroke: &usvg::Stroke) -> Option<u64> {
-    use tiny_skia::PathSegment;
     let array = stroke.dasharray()?;
     let interval: f64 = array.iter().map(|&len| f64::from(len)).sum();
     let pairs = (array.len() / 2) as f64;
-    let distance =
-        |a: tiny_skia::Point, b: tiny_skia::Point| f64::from(b.x - a.x).hypot(f64::from(b.y - a.y));
-    let (mut length, mut start, mut at) = (0.0, tiny_skia::Point::zero(), tiny_skia::Point::zero());
-    for segment in path.data().segments() {
-        let points: &[tiny_skia::Point] = match &segment {
-            PathSegment::MoveTo(point) => {
-                (start, at) = (*point, *point);
-                continue;
-            }
-            PathSegment::LineTo(point) => &[*point],
-            PathSegment::QuadTo(a, point) => &[*a, *point],
-            PathSegment::CubicTo(a, b, point) => &[*a, *b, *point],
-            PathSegment::Close => &[start],
-        };
-        for &point in points {
-            length += distance(at, point);
-            at = point;
-        }
-    }
+    let mut length = 0.0;
+    walk_path_edges(
+        path,
+        tiny_skia::Point::zero(),
+        |point| point,
+        || {},
+        |a, b| length += f64::from(b.x - a.x).hypot(f64::from(b.y - a.y)),
+    );
     let dashes = length * pairs / interval;
     // A NaN count (infinite length over an infinite interval) counts as
     // the maximum; tiny-skia refuses a non-positive interval itself.
@@ -1829,6 +1849,15 @@ struct CostWalk {
 }
 
 impl CostWalk {
+    fn check_depth(&mut self, depth: u32) -> Result<(), Over> {
+        if depth > MAX_COST_DEPTH {
+            self.total = self.max.saturating_add(1);
+            Err(Over)
+        } else {
+            Ok(())
+        }
+    }
+
     fn add(&mut self, cost: u64) -> Result<(), Over> {
         self.total = self.total.saturating_add(cost);
         if self.total > self.max {
@@ -1848,45 +1877,26 @@ impl CostWalk {
     /// length, and its subpaths. A Bézier curve travels no farther than
     /// its control polygon, so both are upper bounds.
     fn measure(&self, path: &usvg::Path) -> PathShape {
-        use tiny_skia::PathSegment;
         let transform = path.abs_transform();
-        let device = |point: tiny_skia::Point| {
-            let mut point = point;
-            transform.map_point(&mut point);
-            (
-                f64::from(point.x) * self.scale_x,
-                f64::from(point.y) * self.scale_y,
-            )
-        };
         let mut shape = PathShape::default();
-        let (mut start, mut at) = ((0.0, 0.0), (0.0, 0.0));
         let max_rows = self.max_height.max(1.0);
-        for segment in path.data().segments() {
-            let points: &[tiny_skia::Point] = match &segment {
-                PathSegment::MoveTo(point) => {
-                    (start, at) = (device(*point), device(*point));
-                    shape.subpaths += 1;
-                    continue;
-                }
-                PathSegment::LineTo(point) => &[*point],
-                PathSegment::QuadTo(a, point) => &[*a, *point],
-                PathSegment::CubicTo(a, b, point) => &[*a, *b, *point],
-                PathSegment::Close => {
-                    let (dx, dy): (f64, f64) = (start.0 - at.0, start.1 - at.1);
-                    shape.rows += dy.abs().min(max_rows) + 1.0;
-                    shape.length += dx.hypot(dy);
-                    at = start;
-                    continue;
-                }
-            };
-            for &point in points {
-                let next = device(point);
-                let (dx, dy): (f64, f64) = (next.0 - at.0, next.1 - at.1);
+        walk_path_edges(
+            path,
+            (0.0f64, 0.0f64),
+            |mut point| {
+                transform.map_point(&mut point);
+                (
+                    f64::from(point.x) * self.scale_x,
+                    f64::from(point.y) * self.scale_y,
+                )
+            },
+            || shape.subpaths += 1,
+            |a, b| {
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
                 shape.rows += dy.abs().min(max_rows) + 1.0;
                 shape.length += dx.hypot(dy);
-                at = next;
-            }
-        }
+            },
+        );
         if !shape.rows.is_finite() || !shape.length.is_finite() {
             shape.rows = f64::MAX;
             shape.length = f64::MAX;
@@ -1915,10 +1925,7 @@ impl CostWalk {
         isolated: bool,
         depth: u32,
     ) -> Result<(), Over> {
-        if depth > MAX_COST_DEPTH {
-            self.total = self.max.saturating_add(1);
-            return Err(Over);
-        }
+        self.check_depth(depth)?;
         let isolated = isolated || group.should_isolate();
         let mut clip = group.clip_path();
         while let Some(path) = clip {
@@ -1942,10 +1949,7 @@ impl CostWalk {
     }
 
     fn group(&mut self, group: &usvg::Group, depth: u32) -> Result<(), Over> {
-        if depth > MAX_COST_DEPTH {
-            self.total = self.max.saturating_add(1);
-            return Err(Over);
-        }
+        self.check_depth(depth)?;
         self.add(NODE_COST)?;
         if group.should_isolate() {
             // usvg 0.50 has no box for an empty group: `area` charges its
@@ -1961,18 +1965,14 @@ impl CostWalk {
             }
         }
         for child in group.children() {
-            self.node(child, depth + 1)?;
+            match child {
+                usvg::Node::Group(group) => self.group(group, depth + 1)?,
+                usvg::Node::Path(path) => self.path(path)?,
+                // Refused by `check_tree`.
+                usvg::Node::Text(_) | usvg::Node::Image(_) => self.add(NODE_COST)?,
+            }
         }
         Ok(())
-    }
-
-    fn node(&mut self, node: &usvg::Node, depth: u32) -> Result<(), Over> {
-        match node {
-            usvg::Node::Group(group) => self.group(group, depth),
-            usvg::Node::Path(path) => self.path(path),
-            // Refused by `check_tree`.
-            usvg::Node::Text(_) | usvg::Node::Image(_) => self.add(NODE_COST),
-        }
     }
 
     fn path(&mut self, path: &usvg::Path) -> Result<(), Over> {
@@ -2009,25 +2009,16 @@ impl CostWalk {
         }
         // The control bounds padded by the stroke, transformed: a
         // conservative box that costs nothing to compute.
-        let pad = path.stroke().map_or(0.0, stroke_pad);
-        let bounds = path.data().bounds();
-        let (width, height) = tiny_skia::Rect::from_ltrb(
-            bounds.left() - pad,
-            bounds.top() - pad,
-            bounds.right() + pad,
-            bounds.bottom() + pad,
-        )
-        .and_then(|rect| rect.transform(path.abs_transform()))
-        .map_or((0.0, 0.0), |rect| (rect.width(), rect.height()));
+        let (width, height) = padded_bounds(path)
+            .and_then(|rect| rect.transform(path.abs_transform()))
+            .map_or((0.0, 0.0), |rect| (rect.width(), rect.height()));
         let area = self.area(width, height);
         let paints = u8::from(path.fill().is_some()) + u8::from(path.stroke().is_some());
         self.add_area(area, f64::from(paints))
     }
+
     fn clip(&mut self, clip: &usvg::ClipPath, layer: f64, depth: u32) -> Result<(), Over> {
-        if depth > MAX_COST_DEPTH {
-            self.total = self.max.saturating_add(1);
-            return Err(Over);
-        }
+        self.check_depth(depth)?;
         // A layer-sized pixmap, filled, drawn into, applied.
         self.add_area(layer, 3.0)?;
         self.group(clip.root(), depth + 1)?;

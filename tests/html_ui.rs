@@ -11694,6 +11694,57 @@ mod svg_css_images {
         assert_eq!(slicer.border.min_inset, Vec2::new(10.0, 5.0));
         assert_eq!(slicer.max_corner_scale, 1.0);
     }
+
+    /// Hot-reloading an SVG used by `border-image` invalidates the frame's
+    /// cached raster and redraws at the same pixel size with the new art.
+    #[test]
+    fn a_reloaded_border_image_svg_redraws_its_frame() {
+        let mut ui = page("svg-css-reload", FRAMED, 2.0);
+        until(&mut ui, UVec2::new(80, 40));
+        let box_pixel = |ui: &mut TestUi| -> Option<(UVec2, [u8; 4])> {
+            let world = ui.world_mut();
+            let mut nodes = world.query::<(&ImageNode, &HtmlElement)>();
+            let (node, _) = nodes
+                .iter(world)
+                .find(|(_, element)| element.classes.iter().any(|class| class == "box"))?;
+            let image = world.resource::<Assets<Image>>().get(&node.image)?;
+            let data = image.data.as_ref()?;
+            let size = image.size();
+            // Center pixel (40, 20) on an 80x40 frame: transparent before,
+            // solid green after the reload fills the entire viewBox.
+            let i = ((size.y / 2) * size.x + (size.x / 2)) as usize * 4;
+            Some((size, [data[i], data[i + 1], data[i + 2], data[i + 3]]))
+        };
+        let (size, before) = box_pixel(&mut ui).expect("initial raster");
+        assert_eq!(size, UVec2::new(80, 40));
+        assert_eq!(before[3], 0, "initial hollow frame center is transparent");
+
+        ui.write(
+            "frame.svg",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect width="40" height="20" fill="#00ff00"/></svg>"##,
+        );
+        ui.world_mut().resource::<AssetServer>().reload("frame.svg");
+        let mut redrawn = false;
+        ui.wait_until(|ui| {
+            redrawn = box_pixel(ui)
+                .is_some_and(|(size, px)| size == UVec2::new(80, 40) && px == [0, 255, 0, 255]);
+            redrawn
+        });
+        assert!(redrawn, "frame raster never redrew after reload");
+    }
+
+    /// A stretched background SVG on a zero-sized node is not clamped to 1×1
+    /// and redrawn as a 1×1 texture.
+    #[test]
+    fn a_zero_sized_stretched_background_svg_keeps_intrinsic_image() {
+        let mut ui = page(
+            "svg-css-zero",
+            "html { color: #ffffff } .box { background-image: url(tile.svg); background-repeat: no-repeat; width: 0px; height: 0px }",
+            2.0,
+        );
+        ui.update(20);
+        assert_eq!(shown(&mut ui).map(|(size, _)| size), Some(UVec2::new(8, 8)));
+    }
 }
 
 /// bug_0187: adding `BevyMarkupPlugin` with `svg` after Bevy's image and

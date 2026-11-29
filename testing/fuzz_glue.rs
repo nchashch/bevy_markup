@@ -598,9 +598,9 @@ pub fn svg(source: &[u8]) -> Result<String, String> {
         .ok()
         .and_then(|text| crate::svg::prepare_inline(text, Some([255, 0, 0, 255])))
     {
-        let _ = crate::svg::rasterize_with(prepared.as_bytes(), 1.0, limits);
+        let _ = crate::svg::rasterize(prepared.as_bytes(), 1.0, limits);
     }
-    let raster = crate::svg::rasterize_with(source, 1.0, limits).map_err(|err| err.to_string())?;
+    let raster = crate::svg::rasterize(source, 1.0, limits).map_err(|err| err.to_string())?;
     Ok(format!(
         "{}x{} cost {}",
         raster.width, raster.height, raster.cost

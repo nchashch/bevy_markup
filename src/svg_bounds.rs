@@ -110,8 +110,10 @@ enum Kind {
     /// A gradient: its stops are copied per shape whose `fill`/`stroke`
     /// names it.
     PaintServer,
-    /// Starts a viewport: `%` lengths below resolve against it.
-    Viewport,
+    /// `<svg>` starts a viewport and adds [`DEPTH_SVG`] recursion depth.
+    Svg,
+    /// `<symbol>` starts a viewport with regular element depth.
+    Symbol,
     /// A gradient stop: copied per shape the gradient paints, which is a
     /// copy of a small struct, not a conversion.
     Stop,
@@ -129,7 +131,8 @@ impl Kind {
             "circle" => Kind::Circle,
             "ellipse" => Kind::Ellipse,
             "linearGradient" | "radialGradient" => Kind::PaintServer,
-            "svg" | "symbol" => Kind::Viewport,
+            "svg" => Kind::Svg,
+            "symbol" => Kind::Symbol,
             "stop" => Kind::Stop,
             "use" => Kind::Use,
             _ => Kind::Other,
@@ -141,6 +144,18 @@ impl Kind {
             self,
             Kind::Path | Kind::Polyline | Kind::Line | Kind::Rect | Kind::Circle | Kind::Ellipse
         )
+    }
+
+    fn is_viewport(self) -> bool {
+        matches!(self, Kind::Svg | Kind::Symbol)
+    }
+
+    fn depth_weight(self) -> u32 {
+        if self == Kind::Svg {
+            DEPTH_SVG
+        } else {
+            DEPTH_ELEMENT
+        }
     }
 }
 
@@ -181,17 +196,15 @@ impl<'a, 'input> Graph<'a, 'input> {
             .collect();
         let mut index = vec![
             u32::MAX;
-            document
-                .descendants()
+            elements
+                .iter()
                 .map(|node| node.id().get_usize() + 1)
                 .max()
                 .unwrap_or(0)
         ];
-        for (i, element) in elements.iter().enumerate() {
-            index[element.id().get_usize()] = i as u32;
-        }
         let mut ids: HashMap<&str, Vec<u32>> = HashMap::new();
         for (i, element) in elements.iter().enumerate() {
+            index[element.id().get_usize()] = i as u32;
             if let Some(id) = element.attribute("id") {
                 ids.entry(id).or_default().push(i as u32);
             }
@@ -223,7 +236,7 @@ impl<'a, 'input> Graph<'a, 'input> {
                 let to = index[child.id().get_usize()];
                 graph.edges[i].push(Edge {
                     to,
-                    depth: depth_weight(graph.kinds[to as usize], &child),
+                    depth: graph.kinds[to as usize].depth_weight(),
                     times: 1,
                     inherits: true,
                 });
@@ -244,7 +257,7 @@ impl<'a, 'input> Graph<'a, 'input> {
                     let kind = graph.kinds[to as usize];
                     graph.edges[i].push(Edge {
                         to,
-                        depth: DEPTH_REFERENCE + depth_weight(kind, &graph.elements[to as usize]),
+                        depth: DEPTH_REFERENCE + kind.depth_weight(),
                         times: 1,
                         inherits: hrefs.contains(target),
                     });
@@ -320,7 +333,7 @@ impl<'a, 'input> Graph<'a, 'input> {
                 };
                 font[i] = font[i].max(size);
             }
-            if self.kinds[i] == Kind::Viewport {
+            if self.kinds[i].is_viewport() {
                 for &(name, value) in declarations {
                     let size = match name {
                         "viewBox" => value
@@ -346,7 +359,7 @@ impl<'a, 'input> Graph<'a, 'input> {
                     painted.push((i as u32, to));
                     self.edges[i].push(Edge {
                         to,
-                        depth: DEPTH_REFERENCE + depth_weight(target, &self.elements[to as usize]),
+                        depth: DEPTH_REFERENCE + target.depth_weight(),
                         times: 0,
                         inherits: false,
                     });
@@ -434,32 +447,20 @@ impl<'a, 'input> Graph<'a, 'input> {
     /// The longest weighted path and the total work, over a topological
     /// order of the graph with the inherited edges.
     fn measure(&self) -> Result<Bounds, SvgError> {
+        let order = self.order().ok_or(SvgError::ReferenceCycle)?;
         let len = self.elements.len();
-        let mut incoming = vec![0u32; len];
+        let mut has_incoming = vec![false; len];
         for list in &self.edges {
             for edge in list {
-                incoming[edge.to as usize] += 1;
+                has_incoming[edge.to as usize] = true;
             }
         }
-        let mut depth: Vec<u32> = self
-            .elements
-            .iter()
-            .zip(&self.kinds)
-            .map(|(element, &kind)| depth_weight(kind, element))
-            .collect();
-        let mut instances = vec![0u64; len];
-        let mut ready: Vec<u32> = (0..len as u32)
-            .filter(|&i| incoming[i as usize] == 0)
-            .collect();
-        for &root in &ready {
-            instances[root as usize] = 1;
-        }
-        let mut done = 0usize;
+        let mut depth: Vec<u32> = self.kinds.iter().map(|kind| kind.depth_weight()).collect();
+        let mut instances: Vec<u64> = has_incoming.iter().map(|&inc| u64::from(!inc)).collect();
         let mut deepest = 0;
         let mut work = 0u64;
-        while let Some(from) = ready.pop() {
+        for from in order {
             let from = from as usize;
-            done += 1;
             deepest = deepest.max(depth[from]);
             work = work.saturating_add(instances[from].saturating_mul(self.work[from]));
             for edge in &self.edges[from] {
@@ -467,27 +468,12 @@ impl<'a, 'input> Graph<'a, 'input> {
                 depth[to] = depth[to].max(depth[from].saturating_add(edge.depth));
                 instances[to] =
                     instances[to].saturating_add(instances[from].saturating_mul(edge.times));
-                incoming[to] -= 1;
-                if incoming[to] == 0 {
-                    ready.push(to as u32);
-                }
             }
-        }
-        if done < len {
-            return Err(SvgError::ReferenceCycle);
         }
         Ok(Bounds {
             depth: deepest,
             work,
         })
-    }
-}
-
-fn depth_weight(kind: Kind, element: &roxmltree::Node) -> u32 {
-    if kind == Kind::Viewport && element.has_tag_name("svg") {
-        DEPTH_SVG
-    } else {
-        DEPTH_ELEMENT
     }
 }
 
@@ -731,17 +717,14 @@ fn arc_curves(
         }
         return (whole(subdivisions(reach)), Some(2.0 * reach + chord));
     }
-    // Past `EXACT_SWEEP_SUBDIVISIONS`, the point the arc ends at is
-    // trusted no more (see below).
-    let drift_after = |radius: f64| {
-        if subdivisions(radius) <= EXACT_SWEEP_SUBDIVISIONS {
-            Some(0.0)
-        } else {
-            Some(2.0 * radius + chord)
-        }
-    };
     if from == to {
-        return (whole(subdivisions(max_r)), drift_after(max_r));
+        let full = subdivisions(max_r);
+        let end_drift = if full <= EXACT_SWEEP_SUBDIVISIONS {
+            0.0
+        } else {
+            2.0 * max_r + chord
+        };
+        return (whole(full), Some(end_drift));
     }
     // The simplifier starts the arc where kurbo's previous cubic ended, a
     // rounding error from `from`. The sweep angle below is computed from
@@ -766,9 +749,10 @@ fn arc_curves(
         rx *= scale;
         ry *= scale;
     }
-    let full_turn = subdivisions(rx.max(ry));
+    let scaled_max = rx.max(ry);
+    let full_turn = subdivisions(scaled_max);
     if !(full_turn <= EXACT_SWEEP_SUBDIVISIONS) {
-        return (whole(full_turn), drift_after(rx.max(ry)));
+        return (whole(full_turn), Some(2.0 * scaled_max + chord));
     }
     let rxry = rx * ry;
     let rxpy = rx * p_y;
@@ -787,8 +771,7 @@ fn arc_curves(
         sweep_angle -= 2.0 * PI;
     }
     // `Arc::append_iter`.
-    let n_err = (1.1163 * (rx.max(ry) / 0.1)).powf(1.0 / 6.0).max(3.999_999);
-    let n = n_err * sweep_angle.abs() * (1.0 / (2.0 * PI));
+    let n = full_turn * sweep_angle.abs() * (1.0 / (2.0 * PI));
     if n.is_nan() {
         // `as usize` makes NaN 0 cubics.
         (0.0, Some(0.0))
