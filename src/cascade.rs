@@ -1626,6 +1626,27 @@ pub(crate) fn node_field_mut(node: &mut Node, prop: CalcProp) -> &mut Val {
     }
 }
 
+/// Read-only counterpart of [`node_field_mut`].
+pub(crate) fn node_field(node: &Node, prop: CalcProp) -> Val {
+    match prop {
+        CalcProp::Width => node.width,
+        CalcProp::Height => node.height,
+        CalcProp::MinWidth => node.min_width,
+        CalcProp::MinHeight => node.min_height,
+        CalcProp::MaxWidth => node.max_width,
+        CalcProp::MaxHeight => node.max_height,
+        CalcProp::FlexBasis => node.flex_basis,
+        CalcProp::MarginTop => node.margin.top,
+        CalcProp::MarginRight => node.margin.right,
+        CalcProp::MarginBottom => node.margin.bottom,
+        CalcProp::MarginLeft => node.margin.left,
+        CalcProp::Left => node.left,
+        CalcProp::Top => node.top,
+        CalcProp::Right => node.right,
+        CalcProp::Bottom => node.bottom,
+    }
+}
+
 impl HtmlStyles<'_> {
     /// Applies `declaration`, resolving its `var()` references first: from
     /// the UI's context (`context`, a `TemplateContext` lookup), then the

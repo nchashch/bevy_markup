@@ -133,7 +133,9 @@ testing/
   cascade.rs       (internal) stylesheet → declared style per element (+ unit tests)
   cascade/selector.rs (internal) selector allowlist + bevy_markup's matcher (ADR 0034, 0050)
   fonts.rs         FontFamilies, FontFaces, GenericFamily, HtmlFontLimits + FontSizeBudget
-  build.rs         (internal) DOM + styles → Bevy UI children; HtmlUiBuilt trigger
+  build/           (internal) DOM + styles → Bevy UI children (`mod.rs`, `style.rs`,
+                   `transitions.rs`, `layout_passes.rs`, `window.rs`, `skeleton.rs`,
+                   `text.rs`, `collect.rs`, `spec.rs`, `diff.rs`); `HtmlUiBuilt` trigger
   rebuild.rs       (internal) pure rebuild decision: Frame (load phases + change signals) → Build/Skip/Wait
   signals.rs       `data-on-*`/`data-with` → ElementSignal messages (picking observers, hover tracking)
                    + `pick_inline_boxes` (PreUpdate, after `PickingSystems::Backend`, before

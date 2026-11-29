@@ -1181,6 +1181,70 @@ fn reuse_with_inline_vars_forces_no_extra_restyles() {
     assert_eq!(reused.dump(), fresh.dump());
 }
 
+/// Regression test: when BOTH a reused subtree and a changed node carry inline
+/// `var()` references, merging `inline_vars` must sort and deduplicate so the
+/// tracked list does not accumulate duplicates and trigger spurious restyles on
+/// every content change.
+#[test]
+fn reuse_with_inline_vars_on_both_reused_and_changed_nodes_dedups_and_avoids_restyles() {
+    #[derive(Resource, Default, Debug)]
+    struct Events {
+        built: usize,
+        restyled: usize,
+    }
+    let files = [
+        (
+            "page.html",
+            r#"<div style="color: var(--c)"><p>one</p><p>two</p><p>three</p></div><p style="color: var(--b)">{{ n }}</p>"#,
+        ),
+        ("style.css", "html { color: #ffffff }"),
+    ];
+    let mut ui = TestUi::new("inline-var-reuse-dedup", &files)
+        .stylesheet("style.css")
+        .spawn(
+            "page.html",
+            TemplateContext::new()
+                .with("--c", &"#ff0000")
+                .with("--b", &"#0000ff")
+                .with("n", &1),
+            Node::default(),
+        );
+    ui.settle();
+    ui.world_mut().init_resource::<Events>();
+    ui.world_mut().add_observer(
+        |_: On<bevy_markup::prelude::HtmlUiBuilt>, mut events: ResMut<Events>| events.built += 1,
+    );
+    ui.world_mut().add_observer(
+        |_: On<bevy_markup::prelude::HtmlUiRestyled>, mut events: ResMut<Events>| {
+            events.restyled += 1
+        },
+    );
+    let root = ui.root();
+    for n in [2, 3, 4] {
+        *ui.world_mut().resource_mut::<Events>() = Events::default();
+        ui.world_mut()
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert("n", &n);
+        ui.settle();
+        let events = ui.world_mut().resource::<Events>();
+        assert_eq!(
+            events.restyled, 0,
+            "n={n}: spurious restyles: built={} restyled={}",
+            events.built, events.restyled
+        );
+    }
+    ui.world_mut()
+        .get_mut::<TemplateContext>(root)
+        .unwrap()
+        .insert("--b", &"#00ff00");
+    ui.settle();
+    assert!(
+        ui.dump().contains("#00ff00"),
+        "changed node's inline var still restyles"
+    );
+}
+
 /// A render change that lands while the build waits for a stylesheet is
 /// not lost across a *reuse* (R05's Wait variant, bug_0034): two
 /// elements change twice during the wait; the build that finally runs
@@ -8186,6 +8250,70 @@ mod review_0005 {
             "the panel's Node was rewritten with the same axis"
         );
         assert_eq!(overflow_y(&mut ui, "panel"), OverflowAxis::Scroll);
+    }
+
+    /// Regression test: containers (`spec.text.is_none()`) gaining or losing
+    /// `overflow: auto` on an in-place update/restyle must add or remove their
+    /// `AutoScroll` marker so `promote_auto_scroll` tracks them.
+    #[test]
+    fn container_gaining_and_losing_overflow_auto_on_update_promotes_and_demotes() {
+        let page = r#"<div id="panel" class="panel {{ c }}"><p>one</p><p>two</p><p>three</p><p>four</p><p>five</p><p>six</p></div>"#;
+        let css = "html { color: #ffffff; font-size: 16px } \
+                   .panel { height: 40px; overflow-y: hidden } \
+                   .auto { overflow-y: auto }";
+        let mut ui = TestUi::with_pointer(
+            "container-auto-scroll-toggle",
+            &[("page.html", page), ("a.css", css)],
+            UVec2::new(400, 300),
+        )
+        .stylesheet("a.css")
+        .spawn(
+            "page.html",
+            TemplateContext::new().with("c", "off"),
+            Node {
+                width: Val::Px(400.0),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+        );
+        ui.settle();
+        ui.update(5);
+        assert_eq!(
+            overflow_y(&mut ui, "panel"),
+            OverflowAxis::Hidden,
+            "starts with overflow-y: hidden (no AutoScroll)"
+        );
+
+        let root = ui.root();
+        let panel_before = element_by_id(ui.world_mut(), root, "panel");
+        ui.world_mut()
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert("c", &"auto");
+        ui.settle();
+        ui.update(10);
+        assert_eq!(
+            element_by_id(ui.world_mut(), root, "panel"),
+            panel_before,
+            "panel updated in place"
+        );
+        assert_eq!(
+            overflow_y(&mut ui, "panel"),
+            OverflowAxis::Scroll,
+            "gaining overflow-y: auto on an in-place container update promotes to scrolling"
+        );
+
+        ui.world_mut()
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert("c", &"off");
+        ui.settle();
+        ui.update(10);
+        assert_eq!(
+            overflow_y(&mut ui, "panel"),
+            OverflowAxis::Hidden,
+            "losing overflow-y: auto removes AutoScroll and stays hidden"
+        );
     }
 
     // ---- found while fixing --------------------------------------------
