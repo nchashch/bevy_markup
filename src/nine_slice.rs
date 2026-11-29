@@ -20,7 +20,6 @@
 //! be enabled in the app's Bevy features.
 
 use bevy::asset::{AssetLoader, LoadContext, io::Reader};
-use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use serde::Deserialize;
 
@@ -184,13 +183,7 @@ pub(crate) fn apply_nine_slices(
     slices: Res<Assets<NineSlice>>,
     mut frames: Query<(Entity, Ref<NineSliceFrame>, Option<&mut ImageNode>)>,
 ) {
-    let reloaded: HashSet<AssetId<NineSlice>> = events
-        .read()
-        .filter_map(|event| match event {
-            AssetEvent::LoadedWithDependencies { id } | AssetEvent::Modified { id } => Some(*id),
-            _ => None,
-        })
-        .collect();
+    let reloaded = crate::reloaded_ids(&mut events);
 
     for (entity, frame, image_node) in &mut frames {
         if !frame.is_changed() && !reloaded.contains(&frame.0.id()) {

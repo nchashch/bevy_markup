@@ -106,39 +106,15 @@ fn deeper_bound_element_wins() {
         .id();
     let unrelated = world.spawn_empty().id();
 
+    world.init_resource::<Messages<ElementSignal>>();
     let (click, enter, outside) = world
-        .run_system_once(
-            move |signals: Query<&ElementSignals>,
-                  parents: Query<&ChildOf>,
-                  submits: Query<(), With<FormSubmitButton>>| {
-                (
-                    covered_by_deeper(
-                        hit,
-                        parent,
-                        SignalTrigger::Click,
-                        &signals,
-                        &submits,
-                        &parents,
-                    ),
-                    covered_by_deeper(
-                        hit,
-                        parent,
-                        SignalTrigger::Enter,
-                        &signals,
-                        &submits,
-                        &parents,
-                    ),
-                    covered_by_deeper(
-                        hit,
-                        unrelated,
-                        SignalTrigger::Click,
-                        &signals,
-                        &submits,
-                        &parents,
-                    ),
-                )
-            },
-        )
+        .run_system_once(move |params: SignalEmitParams| {
+            (
+                params.covered_by_deeper(hit, parent, SignalTrigger::Click),
+                params.covered_by_deeper(hit, parent, SignalTrigger::Enter),
+                params.covered_by_deeper(hit, unrelated, SignalTrigger::Click),
+            )
+        })
         .unwrap();
     // The child is bound for click: the parent's click is suppressed,
     // its enter isn't. An unrelated hit suppresses nothing.

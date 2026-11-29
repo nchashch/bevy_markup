@@ -205,12 +205,12 @@ pub(crate) fn mark_canvas(
     }
 }
 
-/// What `sync_canvases` reads of a picture.
+/// What `sync_canvases` reads/updates on a picture.
 type PictureItems = (
     &'static ComputedNode,
     Option<&'static ViewportNode>,
     Option<&'static ImageNode>,
-    &'static Node,
+    &'static mut Node,
     Option<&'static Pickable>,
 );
 
@@ -242,7 +242,7 @@ pub(crate) fn sync_canvases(
         Option<&Children>,
         Option<&Pickable>,
     )>,
-    pictures: Query<PictureItems, With<CanvasPicture>>,
+    mut pictures: Query<PictureItems, With<CanvasPicture>>,
     targets: Query<&RenderTarget>,
     images: Res<Assets<Image>>,
     parents: Query<&ChildOf>,
@@ -326,21 +326,19 @@ pub(crate) fn sync_canvases(
 
     let mut shown = HashSet::new();
     let mut missing = HashSet::new();
+    let target = |camera: Entity| targets.get(camera).ok().and_then(RenderTarget::as_image);
     for canvas in found {
-        if canvas.visible
-            && let Some(name) = &canvas.name
-        {
-            shown.insert(name.clone());
-        }
-        if canvas.source.is_none()
-            && let Some(name) = &canvas.name
-        {
-            missing.insert(name.clone());
-            if unregistered.insert(name.clone()) {
-                debug!("html canvas: no source registered as {name:?}; the canvas stays empty");
+        if let Some(name) = &canvas.name {
+            if canvas.visible {
+                shown.insert(name.clone());
+            }
+            if canvas.source.is_none() {
+                missing.insert(name.clone());
+                if unregistered.insert(name.clone()) {
+                    debug!("html canvas: no source registered as {name:?}; the canvas stays empty");
+                }
             }
         }
-        let target = |camera: Entity| targets.get(camera).ok().and_then(RenderTarget::as_image);
         let showing = match canvas.source {
             None => CanvasShowing::Nothing,
             Some(CanvasSource::Image(image)) => CanvasShowing::Image(image),
@@ -376,11 +374,11 @@ pub(crate) fn sync_canvases(
 
         bind(
             &mut commands,
-            &canvas.entity,
+            canvas.entity,
             canvas.picture,
             &showing,
             &canvas.looks,
-            &pictures,
+            &mut pictures,
         );
         if let Ok((.., mut current, _, _, _, _)) = canvases.get_mut(canvas.entity) {
             current.set_if_neq(HtmlCanvas {
@@ -430,11 +428,11 @@ fn inner_radius(computed: &ComputedNode) -> BorderRadius {
 /// despawning it as needed.
 fn bind(
     commands: &mut Commands,
-    canvas: &Entity,
+    canvas: Entity,
     picture: Option<Entity>,
     showing: &CanvasShowing,
     looks: &PictureLooks,
-    pictures: &Query<PictureItems, With<CanvasPicture>>,
+    pictures: &mut Query<PictureItems, With<CanvasPicture>>,
 ) {
     let picture = match (showing, picture) {
         (CanvasShowing::Nothing, Some(picture)) => {
@@ -457,7 +455,7 @@ fn bind(
                         border_radius: looks.radius,
                         ..default()
                     },
-                    ChildOf(*canvas),
+                    ChildOf(canvas),
                 ))
                 .id();
             if let Some(pickable) = looks.pickable {
@@ -471,18 +469,13 @@ fn bind(
             return;
         }
     };
-    let Ok((computed, viewport, image_node, node, pickable)) = pictures.get(picture) else {
+    let Ok((computed, viewport, image_node, mut node, pickable)) = pictures.get_mut(picture) else {
         return;
     };
-    let mut entity = commands.entity(picture);
     if node.border_radius != looks.radius {
-        let radius = looks.radius;
-        entity.queue(move |mut entity: EntityWorldMut| {
-            if let Some(mut node) = entity.get_mut::<Node>() {
-                node.border_radius = radius;
-            }
-        });
+        node.border_radius = looks.radius;
     }
+    let mut entity = commands.entity(picture);
     match (looks.pickable, pickable) {
         (Some(wanted), current) if current != Some(&wanted) => {
             entity.try_insert(wanted);

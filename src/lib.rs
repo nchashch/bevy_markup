@@ -339,6 +339,47 @@ fn init_asset_once<A: Asset>(app: &mut App) {
     }
 }
 
+/// Adds `plugin` unless `P` was already added by the app.
+pub(crate) fn add_plugin_once<P: Plugin>(app: &mut App, plugin: P) {
+    if !app.is_plugin_added::<P>() {
+        app.add_plugins(plugin);
+    }
+}
+
+/// Every asset id whose `LoadedWithDependencies` or `Modified` event arrived
+/// this frame.
+pub(crate) fn reloaded_ids<A: Asset>(
+    events: &mut MessageReader<AssetEvent<A>>,
+) -> std::collections::HashSet<AssetId<A>> {
+    events
+        .read()
+        .filter_map(|event| match event {
+            AssetEvent::LoadedWithDependencies { id } | AssetEvent::Modified { id } => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `target` (re)loaded this frame; always drains `events` so stale
+/// events aren't left unread for a later frame.
+pub(crate) fn asset_reloaded<A: Asset>(
+    events: &mut MessageReader<AssetEvent<A>>,
+    target: Option<AssetId<A>>,
+) -> bool {
+    let Some(target) = target else {
+        events.clear();
+        return false;
+    };
+    events.read().fold(false, |ready, event| {
+        ready
+            || matches!(
+                event,
+                AssetEvent::LoadedWithDependencies { id } | AssetEvent::Modified { id }
+                    if *id == target
+            )
+    })
+}
+
 impl Plugin for BevyMarkupPlugin {
     fn build(&self, app: &mut App) {
         // The loaders read includes and Fluent resources themselves
@@ -430,15 +471,9 @@ impl Plugin for BevyMarkupPlugin {
             // The widget's keyboard editing keys off Bevy's
             // `InputFocus`: the focus plugin (already the crate's
             // model) plus the dispatcher for `FocusedInput` events.
-            if !app.is_plugin_added::<bevy::input_focus::InputFocusPlugin>() {
-                app.add_plugins(bevy::input_focus::InputFocusPlugin);
-            }
-            if !app.is_plugin_added::<bevy::input_focus::InputDispatchPlugin>() {
-                app.add_plugins(bevy::input_focus::InputDispatchPlugin);
-            }
-            if !app.is_plugin_added::<bevy::ui_widgets::TextInputPlugin>() {
-                app.add_plugins(bevy::ui_widgets::TextInputPlugin);
-            }
+            add_plugin_once(app, bevy::input_focus::InputFocusPlugin);
+            add_plugin_once(app, bevy::input_focus::InputDispatchPlugin);
+            add_plugin_once(app, bevy::ui_widgets::TextInputPlugin);
             // The widget's systems read these; a real app has them via
             // `WindowPlugin`/`UiScale`/picking, but headless apps don't —
             // without `PointerState` the autoscroll system failed
@@ -486,13 +521,11 @@ impl Plugin for BevyMarkupPlugin {
                     anchor::place_anchored
                         .in_set(UiSystems::Layout)
                         .after(bevy::ui::ui_layout_system),
-                    build::size_images
-                        .after(HtmlUiSystems::Build)
-                        .before(UiSystems::Prepare),
-                    build::resolve_calc
-                        .after(HtmlUiSystems::Build)
-                        .before(UiSystems::Prepare),
-                    build::advance_transitions
+                    (
+                        build::size_images,
+                        build::resolve_calc,
+                        build::advance_transitions,
+                    )
                         .after(HtmlUiSystems::Build)
                         .before(UiSystems::Prepare),
                     // ADR 0027: `overflow: auto` promotes after layout

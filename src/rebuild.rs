@@ -136,12 +136,6 @@ impl RebuildState {
 
     pub fn decide(&mut self, frame: Frame) -> Decision {
         let own_ready = frame.own == Some(Phase::Ready);
-        let style = frame.own_changed
-            || (!own_ready && frame.default_changed)
-            || frame.fonts_changed
-            || frame.state_changed
-            || frame.images_changed
-            || frame.vars_changed;
         // ADR 0029: a full-page style change (a sheet, font, image or
         // var() change — an interaction flip scopes) latches its
         // full-page-ness across a `Wait`, alongside the pending update.
@@ -150,9 +144,8 @@ impl RebuildState {
             || frame.fonts_changed
             || frame.images_changed
             || frame.vars_changed;
-        if style && full_style {
-            self.pending_full_style = true;
-        }
+        let style = full_style || frame.state_changed;
+        self.pending_full_style |= full_style;
         // The bit is consumed by the consumer when the update runs, not
         // here: a style change seen during a `Wait` must still be visible
         // in the build that finally runs for it.

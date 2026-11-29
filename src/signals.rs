@@ -17,8 +17,9 @@
 //!   (logged at `debug`), as are hooks on elements that produce no entity
 //!   (`html`, `body`, unknown tags outside blocks; `button` is not a
 //!   container — use `div`).
-//! - **`data-with`** is a JSON object rendered by MiniJinja with the template's
-//!   context, like `data-l10n-args`: a snapshot of the data at render time.
+//! - **`data-with`** is a JSON object rendered by the template engine with the
+//!   template's context, like `data-l10n-args`: a snapshot of the data at render
+//!   time.
 //!   Numbers stay numbers; invalid JSON becomes `null` (logged at `debug`).
 //!   It applies to all of the element's hooks; absent means [`Value::Null`].
 //! - **`data-*`**: every signal also carries its element, with the element's
@@ -87,21 +88,14 @@ pub(crate) fn pick_inline_boxes(
                 continue;
             };
             let point = position.truncate() * node.size() - node.content_box().min;
-            let Some(&(image, _, _)) = layout
-                .inline_boxes
-                .iter()
-                .find(|(image, _, rect)| rect.contains(point) && bound.contains(*image))
-            else {
+            let Some(&(image, _, _)) = layout.inline_boxes.iter().find(|(image, _, rect)| {
+                rect.contains(point)
+                    && bound
+                        .get(*image)
+                        .is_ok_and(|pickable| pickable.is_none_or(|p| p.is_hoverable))
+            }) else {
                 continue;
             };
-            if bound
-                .get(image)
-                .ok()
-                .flatten()
-                .is_some_and(|pickable| !pickable.is_hoverable)
-            {
-                continue;
-            }
             found.push(PointerHits::new(
                 message.pointer,
                 vec![(
@@ -226,8 +220,7 @@ const TRIGGERS: [(&str, SignalTrigger); 7] = [
 pub(crate) fn signal_bindings(tag: &tl::HTMLTag) -> Vec<SignalBinding> {
     let attributes = tag.attributes();
     let mut bindings = Vec::new();
-    let mut payload = Value::Null;
-    let mut payload_parsed = false;
+    let mut payload: Option<Value> = None;
     for (attribute, trigger) in TRIGGERS {
         let Some(Some(value)) = attributes.get(attribute) else {
             continue;
@@ -237,26 +230,26 @@ pub(crate) fn signal_bindings(tag: &tl::HTMLTag) -> Vec<SignalBinding> {
             debug!("html signals: empty {attribute} value; skipped");
             continue;
         }
-        if !payload_parsed {
-            payload = match attributes.get("data-with").flatten() {
-                Some(value) => {
-                    let json = decode_attribute(value.as_utf8_str());
-                    match crate::template::parse_attribute_json(&json) {
-                        Ok(payload) => payload,
-                        Err(error) => {
-                            debug!("html signals: invalid data-with JSON ({error}): {json:?}");
-                            Value::Null
-                        }
-                    }
-                }
-                None => Value::Null,
-            };
-            payload_parsed = true;
-        }
+        let payload = payload
+            .get_or_insert_with(|| {
+                attributes
+                    .get("data-with")
+                    .flatten()
+                    .and_then(|value| {
+                        let json = decode_attribute(value.as_utf8_str());
+                        crate::template::parse_attribute_json(&json)
+                            .inspect_err(|error| {
+                                debug!("html signals: invalid data-with JSON ({error}): {json:?}");
+                            })
+                            .ok()
+                    })
+                    .unwrap_or(Value::Null)
+            })
+            .clone();
         bindings.push(SignalBinding {
             trigger,
             name,
-            payload: payload.clone(),
+            payload,
         });
     }
     bindings
@@ -270,7 +263,7 @@ pub(crate) struct PointerSignalObservers;
 /// An `<input>`'s form identity: submissions collect the field's value
 /// under this name (unnamed inputs are excluded from submissions).
 /// Constructed behind the `text-input` feature.
-#[derive(Component, Debug, Deref)]
+#[derive(Component, Debug, Deref, PartialEq, Eq)]
 #[cfg_attr(not(feature = "text-input"), expect(dead_code))]
 pub(crate) struct InputName(pub String);
 
@@ -278,7 +271,7 @@ pub(crate) struct InputName(pub String);
 /// the enclosing form's named inputs and emits the form's `Submit` signal.
 /// For the deepest-bound-element rule it counts as bound for `click`: a
 /// bound ancestor's `click` doesn't fire for a click on it.
-#[derive(Component)]
+#[derive(Component, Default)]
 pub(crate) struct FormSubmitButton;
 
 /// Attaches the click/press/release observers to `entity` once. They read
@@ -335,14 +328,15 @@ impl PointerSignal for PointerRelease {
     }
 }
 
-/// System params shared by the three pointer observers.
+/// System params shared by the pointer observers and focus activation
+/// (Enter / gamepad A), so both emit signals and submit forms the same way.
 #[derive(SystemParam)]
-struct PointerParams<'w, 's> {
+pub(crate) struct SignalEmitParams<'w, 's> {
     writer: MessageWriter<'w, ElementSignal>,
     signals: Query<'w, 's, &'static ElementSignals>,
     parents: Query<'w, 's, &'static ChildOf>,
     elements: Query<'w, 's, &'static HtmlElement>,
-    submits: Query<'w, 's, (), With<FormSubmitButton>>,
+    pub(crate) submits: Query<'w, 's, (), With<FormSubmitButton>>,
     #[cfg(feature = "text-input")]
     children: Query<'w, 's, &'static Children>,
     #[cfg(feature = "text-input")]
@@ -351,61 +345,122 @@ struct PointerParams<'w, 's> {
     names: Query<'w, 's, &'static InputName>,
 }
 
-fn on_click(event: On<PointerClick>, params: PointerParams) {
+impl SignalEmitParams<'_, '_> {
+    /// Emits every binding on `target` matching `trigger`.
+    pub(crate) fn emit_bindings(
+        &mut self,
+        target: Entity,
+        trigger: SignalTrigger,
+        source: SignalSource,
+    ) {
+        let Ok(bound) = self.signals.get(target) else {
+            return;
+        };
+        let element = self.elements.get(target).ok();
+        for binding in bound.0.iter().filter(|binding| binding.trigger == trigger) {
+            self.writer.write(ElementSignal {
+                name: Cow::Owned(binding.name.clone()),
+                trigger,
+                target,
+                element: element.cloned().unwrap_or_default(),
+                payload: binding.payload.clone(),
+                source,
+            });
+        }
+    }
+
+    /// Submits `button`'s enclosing form: finds the nearest `<form>` ancestor
+    /// with a `Submit` hook, collects its named inputs' values, and emits the
+    /// form's `Submit` signal.
+    pub(crate) fn emit_form(&mut self, button: Entity, source: SignalSource) {
+        let Some((form, name)) = self.parents.iter_ancestors(button).find_map(|form| {
+            let element = self.elements.get(form).ok()?;
+            if element.tag != "form" {
+                return None;
+            }
+            let signals = self.signals.get(form).ok()?;
+            let binding = signals
+                .0
+                .iter()
+                .find(|binding| binding.trigger == SignalTrigger::Submit)?;
+            Some((form, binding.name.clone()))
+        }) else {
+            return;
+        };
+
+        // The named inputs' values in the form's subtree, in tree order.
+        // Without the `text-input` feature, `<input>`s don't spawn: the form
+        // submits with an empty payload.
+        #[allow(unused_mut)]
+        let mut payload = serde_json::Map::new();
+        #[cfg(feature = "text-input")]
+        collect_input_values(
+            form,
+            &self.children,
+            &self.editable,
+            &self.names,
+            &mut payload,
+        );
+
+        self.writer.write(ElementSignal {
+            name: Cow::Owned(name),
+            trigger: SignalTrigger::Submit,
+            target: form,
+            element: self.elements.get(form).cloned().unwrap_or_default(),
+            payload: serde_json::Value::Object(payload),
+            source,
+        });
+    }
+
+    /// Whether the interaction hit a bound element between `hit` and `target`
+    /// (excluding `target`, which is checked by its own invocation): that
+    /// element is deeper and owns the interaction. A form's submit button
+    /// counts as bound for `click` (its click is the form's submit). `false`
+    /// when `target` isn't an ancestor of `hit` at all.
+    fn covered_by_deeper(&self, hit: Entity, target: Entity, trigger: SignalTrigger) -> bool {
+        let mut current = hit;
+        let mut deeper = false;
+        loop {
+            if current == target {
+                return deeper;
+            }
+            deeper |= self
+                .signals
+                .get(current)
+                .is_ok_and(|signals| signals.0.iter().any(|binding| binding.trigger == trigger))
+                || (trigger == SignalTrigger::Click && self.submits.contains(current));
+            match self.parents.get(current) {
+                Ok(parent) => current = parent.0,
+                // `target` isn't an ancestor of `hit`; don't suppress.
+                Err(_) => return false,
+            }
+        }
+    }
+}
+
+fn on_click(event: On<PointerClick>, params: SignalEmitParams) {
     let hit = event.original_event_target();
     on_pointer(&*event, hit, params)
 }
 
-fn on_press(event: On<PointerPress>, params: PointerParams) {
+fn on_press(event: On<PointerPress>, params: SignalEmitParams) {
     let hit = event.original_event_target();
     on_pointer(&*event, hit, params)
 }
 
-fn on_release(event: On<PointerRelease>, params: PointerParams) {
+fn on_release(event: On<PointerRelease>, params: SignalEmitParams) {
     let hit = event.original_event_target();
     on_pointer(&*event, hit, params)
-}
-
-/// System params for activation (Enter / gamepad A): the same queries the
-/// pointer observers use, so activation on a submit button submits its
-/// form and activation bindings write like click bindings.
-#[derive(SystemParam)]
-pub(crate) struct ActivationParams<'w, 's> {
-    pub(crate) writer: MessageWriter<'w, ElementSignal>,
-    pub(crate) signals: Query<'w, 's, &'static ElementSignals>,
-    pub(crate) parents: Query<'w, 's, &'static ChildOf>,
-    pub(crate) elements: Query<'w, 's, &'static HtmlElement>,
-    /// The elements paired with their `Option<&HtmlElement>` (the
-    /// `activate_element` observer's shape).
-    pub(crate) elements_and_state:
-        Query<'w, 's, (&'static ElementSignals, Option<&'static HtmlElement>)>,
-    pub(crate) submits: Query<'w, 's, (), With<FormSubmitButton>>,
-    #[cfg(feature = "text-input")]
-    pub(crate) children: Query<'w, 's, &'static Children>,
-    #[cfg(feature = "text-input")]
-    pub(crate) editable: Query<'w, 's, &'static EditableText>,
-    #[cfg(feature = "text-input")]
-    pub(crate) names: Query<'w, 's, &'static InputName>,
 }
 
 /// Emits the observed element's bindings for the event's trigger, unless a
 /// deeper bound element under the pointer owns it. `event_target()` is the
 /// entity this invocation runs for; `hit` the deepest picked entity
 /// (`On::original_event_target`), extracted by the concrete observer.
-fn on_pointer<E: PointerSignal>(event: &E, hit: Entity, mut params: PointerParams) {
+fn on_pointer<E: PointerSignal>(event: &E, hit: Entity, mut params: SignalEmitParams) {
     let target = event.event_target();
     let (trigger, button) = event.signal_trigger();
-    let Ok(bound) = params.signals.get(target) else {
-        return;
-    };
-    if covered_by_deeper(
-        hit,
-        target,
-        trigger,
-        &params.signals,
-        &params.submits,
-        &params.parents,
-    ) {
+    if !params.signals.contains(target) || params.covered_by_deeper(hit, target, trigger) {
         return;
     }
     let pointer = event.pointer();
@@ -415,16 +470,7 @@ fn on_pointer<E: PointerSignal>(event: &E, hit: Entity, mut params: PointerParam
         position: pointer.position,
         count: event.count(),
     };
-    for binding in bound.0.iter().filter(|binding| binding.trigger == trigger) {
-        params.writer.write(ElementSignal {
-            name: Cow::Owned(binding.name.clone()),
-            trigger,
-            target,
-            element: params.elements.get(target).cloned().unwrap_or_default(),
-            payload: binding.payload.clone(),
-            source,
-        });
-    }
+    params.emit_bindings(target, trigger, source);
 
     // A submit button clicked: collect the enclosing form's named inputs
     // and emit the form's `Submit` signal with their values (ADR: form
@@ -432,81 +478,8 @@ fn on_pointer<E: PointerSignal>(event: &E, hit: Entity, mut params: PointerParam
     // what submitting means). Only submit buttons: any other bound element
     // in a form (`type="button"`, a link, a bound wrapper) just clicks.
     if trigger == SignalTrigger::Click && params.submits.contains(target) {
-        emit_form_submit(target, source.clone(), &mut params);
+        params.emit_form(target, source);
     }
-}
-
-/// Finds the enclosing form of `button` (a `<form>` whose bindings include
-/// a `Submit` hook), collects the named inputs' values from its subtree,
-/// and emits the form's `Submit` signal.
-fn emit_form_submit(button: Entity, source: SignalSource, params: &mut PointerParams) {
-    emit_form(
-        button,
-        source,
-        &mut params.writer,
-        &params.parents,
-        &params.elements,
-        &params.signals,
-        #[cfg(feature = "text-input")]
-        &params.children,
-        #[cfg(feature = "text-input")]
-        &params.editable,
-        #[cfg(feature = "text-input")]
-        &params.names,
-    );
-}
-
-/// Submits `button`'s enclosing form: the form's `Submit` signal with the
-/// named inputs' values. Called by the pointer observers (the click's
-/// source) and by activation on a submit button (Enter / gamepad A).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_form(
-    button: Entity,
-    source: SignalSource,
-    writer: &mut MessageWriter<ElementSignal>,
-    parents: &Query<'_, '_, &'static ChildOf>,
-    elements: &Query<'_, '_, &'static HtmlElement>,
-    signals: &Query<'_, '_, &'static ElementSignals>,
-    #[cfg(feature = "text-input")] children: &Query<'_, '_, &'static Children>,
-    #[cfg(feature = "text-input")] editable: &Query<'_, '_, &'static EditableText>,
-    #[cfg(feature = "text-input")] names: &Query<'_, '_, &'static InputName>,
-) {
-    // The nearest form ancestor with a `data-on-submit` hook.
-    let Some((form, name)) = std::iter::successors(
-        parents.get(button).ok().map(|child_of| child_of.parent()),
-        |current| parents.get(*current).ok().map(|child_of| child_of.parent()),
-    )
-    .find_map(|form| {
-        let element = elements.get(form).ok()?;
-        if element.tag != "form" {
-            return None;
-        }
-        let signals = signals.get(form).ok()?;
-        let binding = signals
-            .0
-            .iter()
-            .find(|binding| binding.trigger == SignalTrigger::Submit)?;
-        Some((form, binding.name.clone()))
-    }) else {
-        return;
-    };
-
-    // The named inputs' values in the form's subtree, in tree order.
-    // Without the `text-input` feature, `<input>`s don't spawn: the form
-    // submits with an empty payload.
-    #[allow(unused_mut)]
-    let mut payload = serde_json::Map::new();
-    #[cfg(feature = "text-input")]
-    collect_input_values(form, children, editable, names, &mut payload);
-
-    writer.write(ElementSignal {
-        name: Cow::Owned(name),
-        trigger: SignalTrigger::Submit,
-        target: form,
-        element: elements.get(form).cloned().unwrap_or_default(),
-        payload: serde_json::Value::Object(payload),
-        source,
-    });
 }
 
 /// Walks `form`'s subtree and inserts each named input's live text under
@@ -531,37 +504,6 @@ fn collect_input_values(
                 name.0.clone(),
                 serde_json::json!(editable.editor.text().to_string()),
             );
-        }
-    }
-}
-
-/// Whether the interaction hit a bound element between `hit` and `target`
-/// (excluding `target`, which is checked by its own invocation): that
-/// element is deeper and owns the interaction. A form's submit button
-/// counts as bound for `click` (its click is the form's submit). `false`
-/// when `target` isn't an ancestor of `hit` at all.
-fn covered_by_deeper(
-    hit: Entity,
-    target: Entity,
-    trigger: SignalTrigger,
-    signals: &Query<&ElementSignals>,
-    submits: &Query<(), With<FormSubmitButton>>,
-    parents: &Query<&ChildOf>,
-) -> bool {
-    let mut current = hit;
-    let mut deeper = false;
-    loop {
-        if current == target {
-            return deeper;
-        }
-        deeper |= signals
-            .get(current)
-            .is_ok_and(|signals| signals.0.iter().any(|binding| binding.trigger == trigger))
-            || (trigger == SignalTrigger::Click && submits.contains(current));
-        match parents.get(current) {
-            Ok(parent) => current = parent.0,
-            // `target` isn't an ancestor of `hit`; don't suppress.
-            Err(_) => return false,
         }
     }
 }
@@ -676,7 +618,7 @@ pub(crate) fn dispatch_signals(
     }
 }
 
-/// Tracks pointers over `data-on-enter`/`-leave` elements and emits their/// Tracks pointers over `data-on-enter`/`-leave` elements and emits their
+/// Tracks pointers over `data-on-enter`/`-leave` elements and emits their
 /// signals. An element counts as hovered while the pointer is over it *or
 /// any descendant* (like CSS `:hover`): the hover map only holds the
 /// deepest picked node, so ancestors are matched by hand.
@@ -703,9 +645,8 @@ pub(crate) fn hover_signals(
     let mut now: HashMap<PointerId, HashSet<Entity>> = HashMap::new();
     for (pointer, hovered) in hover_map.iter() {
         let set = now.entry(*pointer).or_default();
-        for entity in hovered.keys() {
-            let mut current = Some(*entity);
-            while let Some(node) = current {
+        for &entity in hovered.keys() {
+            for node in std::iter::once(entity).chain(parents.iter_ancestors(entity)) {
                 if let Ok((_, signals)) = bound.get(node)
                     && signals.0.iter().any(|binding| {
                         matches!(binding.trigger, SignalTrigger::Enter | SignalTrigger::Leave)
@@ -713,7 +654,6 @@ pub(crate) fn hover_signals(
                 {
                     set.insert(node);
                 }
-                current = parents.get(node).ok().map(|parent| parent.0);
             }
         }
     }
@@ -761,23 +701,9 @@ pub(crate) fn hover_signals(
     // is dropped itself, so the outer map doesn't grow by one empty
     // entry per touch.
     entered.retain(|pointer, previous| {
-        let Some(set) = now.get(pointer) else {
-            for (entity, hovering) in previous.drain() {
-                for binding in &hovering.leaves {
-                    writer.write(ElementSignal {
-                        name: Cow::Owned(binding.name.clone()),
-                        trigger: SignalTrigger::Leave,
-                        target: entity,
-                        element: hovering.element.clone(),
-                        payload: binding.payload.clone(),
-                        source: SignalSource::Hover { pointer: *pointer },
-                    });
-                }
-            }
-            return false;
-        };
+        let set = now.get(pointer);
         previous.retain(|entity, hovering| {
-            if set.contains(entity) {
+            if set.is_some_and(|set| set.contains(entity)) {
                 return true;
             }
             for binding in &hovering.leaves {
@@ -792,7 +718,7 @@ pub(crate) fn hover_signals(
             }
             false
         });
-        true
+        set.is_some()
     });
 }
 
@@ -832,16 +758,12 @@ pub(crate) fn update_pseudo_states(
         return;
     };
     let chain = |root: Entity, set: &mut HashSet<Entity>| {
-        let mut current = Some(root);
-        while let Some(node) = current {
-            set.insert(node);
-            current = parents.get(node).ok().map(|parent| parent.0);
-        }
+        set.extend(std::iter::once(root).chain(parents.iter_ancestors(root)));
     };
     let mut hovered = HashSet::new();
     for hovered_entities in hover_map.values() {
-        for entity in hovered_entities.keys() {
-            chain(*entity, &mut hovered);
+        for &entity in hovered_entities.keys() {
+            chain(entity, &mut hovered);
         }
     }
     let mut active = HashSet::new();
@@ -859,11 +781,8 @@ pub(crate) fn update_pseudo_states(
         };
         // An all-default state on an element without the component is the
         // same as no component (CSS matching treats both as unhovered):
-        // inserting it would only fire a spurious change on first build.
-        if desired == PseudoState::default() && state.is_none() {
-            continue;
-        }
-        if state.copied() != Some(desired) {
+        // skipping equal states avoids a spurious change on first build.
+        if desired != current {
             // `try_`: an app system may despawn the UI this frame, its
             // commands applied before these (bug_0021).
             commands.entity(entity).try_insert(desired);

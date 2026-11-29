@@ -41,13 +41,11 @@
 //!   own input and call [`HtmlFocus::navigate`] / [`HtmlFocus::tab`] /
 //!   [`HtmlFocus::activate`].
 //!   Activation emits the element's `data-on-click` signals as
-//!   [`ElementSignal`] messages, like a pointer click, with the input the
+//!   [`ElementSignal`](crate::signals::ElementSignal) messages, like a pointer click, with the input the
 //!   app reports as the source ([`SignalSource::Activation`]: a key, a
 //!   gamepad button, or [`ActivationInput::Synthetic`] for harnesses). Navigating off the edge in a direction with no
 //!   neighbour triggers [`FocusEdge`] on the focused element (e.g. to page a
 //!   list).
-
-use std::borrow::Cow;
 
 use bevy::ecs::system::SystemParam;
 use bevy::input_focus::directional_navigation::DirectionalNavigationPlugin;
@@ -65,8 +63,8 @@ use bevy::ui::auto_directional_navigation::{AutoDirectionalNavigation, AutoDirec
 use crate::HtmlUiSystems;
 use crate::html::{HtmlElement, HtmlUi};
 use crate::signals::{
-    ActivationInput, ActivationParams, ElementSignal, ElementSignals, PseudoState, SignalBinding,
-    SignalSource, SignalTrigger,
+    ActivationInput, ElementSignals, PseudoState, SignalBinding, SignalEmitParams, SignalSource,
+    SignalTrigger,
 };
 
 /// A focusable element (see the [module docs](self)). `autofocus` is the
@@ -113,7 +111,7 @@ pub struct FocusEdge {
 }
 
 /// Trigger on an element to activate it: emits its `data-on-click` signals
-/// as [`ElementSignal`]s, like a pointer click, with
+/// as [`ElementSignal`](crate::signals::ElementSignal)s, like a pointer click, with
 /// [`SignalSource::Activation`]`(input)`. [`HtmlFocus::activate`] triggers
 /// it on the focused element.
 #[derive(EntityEvent, Clone, Copy, Debug)]
@@ -291,55 +289,111 @@ pub(crate) fn plugin(app: &mut App) {
 /// plugin's `finish`, after every plugin's `build`: an app adding the
 /// plugin itself anywhere in its `build` is detected here.
 pub(crate) fn add_navigation_plugin(app: &mut App) {
-    if !app.is_plugin_added::<DirectionalNavigationPlugin>() {
-        app.add_plugins(DirectionalNavigationPlugin);
-    }
+    crate::add_plugin_once(app, DirectionalNavigationPlugin);
 }
 
-/// The first navigable element in scope, in document order: a depth-first
-/// walk of each in-scope root's subtree (the same order the build
-/// spawns/updates in). `Entity`-ordered `.min()` picked recycled ids by
-/// generation, which could be the page's *last* element.
-fn first_focusable_in_scope(
-    roots_in_scope: &Query<ScopeRoot, (With<HtmlUi>, Without<HtmlNoFocus>)>,
-    navigable: &Query<(Entity, &HtmlElement, &Focusable), With<AutoDirectionalNavigation>>,
-    children: &Query<&'static Children>,
-    visibility: &Query<&Visibility>,
-    nodes: &Query<&Node>,
-    parents: &Query<&ChildOf>,
-    roots: &Query<(), With<HtmlUi>>,
-) -> Option<Entity> {
-    let in_scope = |entity: Entity| {
-        eligible(entity, visibility, nodes, parents, roots)
-            && html_root(entity, parents, roots).is_some_and(|root| {
-                active_modal(roots_in_scope, visibility, nodes, parents)
-                    .is_none_or(|modal| root == modal)
+/// Shared queries for determining which `HtmlUi` roots and elements are
+/// currently visible and in focus scope.
+#[derive(SystemParam)]
+struct FocusScope<'w, 's> {
+    roots_in_scope: Query<'w, 's, ScopeRoot, FocusRoots>,
+    visibility: Query<'w, 's, &'static Visibility>,
+    nodes: Query<'w, 's, &'static Node>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    roots: Query<'w, 's, (), With<HtmlUi>>,
+}
+
+impl FocusScope<'_, '_> {
+    /// The `HtmlUi` `entity` belongs to (itself included).
+    fn html_root(&self, entity: Entity) -> Option<Entity> {
+        html_root(entity, &self.parents, &self.roots)
+    }
+
+    /// Whether `entity` is visible in the hierarchy, resolved from `Visibility`
+    /// directly (the nearest non-`Inherited` value up the tree decides; all
+    /// `Inherited` = visible) rather than `InheritedVisibility`, which lags a
+    /// frame behind spawns and needs the render-side propagation systems.
+    fn visible_in_hierarchy(&self, entity: Entity) -> bool {
+        for ancestor in std::iter::once(entity).chain(self.parents.iter_ancestors(entity)) {
+            match self.visibility.get(ancestor) {
+                Ok(Visibility::Hidden) => return false,
+                Ok(Visibility::Visible) => return true,
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// Whether `entity` or any ancestor in the UI hierarchy is `display: none`
+    /// (walking above the `HtmlUi` root into app-owned containers too, bug_0262).
+    fn displayed_none(&self, entity: Entity) -> bool {
+        std::iter::once(entity)
+            .chain(self.parents.iter_ancestors(entity))
+            .any(|a| self.nodes.get(a).is_ok_and(|n| n.display == Display::None))
+    }
+
+    /// Display and visibility must agree for Tab, directional navigation and
+    /// focus repair, including explicitly focused inline link spans.
+    fn eligible(&self, entity: Entity) -> bool {
+        self.visible_in_hierarchy(entity) && !self.displayed_none(entity)
+    }
+
+    /// The visible modal root in scope, if any (Bevy's order of UI roots:
+    /// `GlobalZIndex`, then `ZIndex` — CSS `z-index` on the root rule).
+    fn active_modal(&self) -> Option<Entity> {
+        self.roots_in_scope
+            .iter()
+            .filter(|&(entity, modal, ..)| {
+                modal && self.nodes.contains(entity) && self.eligible(entity)
             })
-    };
-    // Nothing is navigable: the walk below (a stack of every in-scope
-    // entity) costs nothing to skip, and repair_focus runs it every frame
-    // while nothing is focused (HUD-only UIs).
-    if navigable.is_empty() {
-        return None;
+            .max_by_key(|(_, _, global, local)| {
+                (global.map_or(0, |z| z.0), local.map_or(0, |z| z.0))
+            })
+            .map(|(entity, ..)| entity)
     }
-    let mut stack: Vec<Entity> = roots_in_scope
-        .iter()
-        .map(|(root, ..)| root)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    while let Some(entity) = stack.pop() {
-        if navigable.contains(entity) && in_scope(entity) {
-            return Some(entity);
-        }
-        if let Ok(children) = children.get(entity) {
-            // Depth-first, document order: children in order, revisited
-            // after the current level (hence the reverse push).
-            stack.extend(children.iter().rev());
-        }
+
+    /// Whether `entity` is eligible and inside `modal` (when one is open).
+    fn in_modal_scope(&self, entity: Entity, modal: Option<Entity>) -> bool {
+        self.eligible(entity)
+            && self
+                .html_root(entity)
+                .is_some_and(|root| modal.is_none_or(|modal| root == modal))
     }
-    None
+
+    /// The first navigable element in scope, in document order: a depth-first
+    /// walk of each in-scope root's subtree (the same order the build
+    /// spawns/updates in). `Entity`-ordered `.min()` picked recycled ids by
+    /// generation, which could be the page's *last* element.
+    fn first_focusable(
+        &self,
+        navigable: &Query<(Entity, &HtmlElement, &Focusable), With<AutoDirectionalNavigation>>,
+        children: &Query<&'static Children>,
+        modal: Option<Entity>,
+    ) -> Option<Entity> {
+        // Nothing is navigable: the walk below (a stack of every in-scope
+        // entity) costs nothing to skip, and repair_focus runs it every frame
+        // while nothing is focused (HUD-only UIs).
+        if navigable.is_empty() {
+            return None;
+        }
+        let mut stack: Vec<Entity> = self
+            .roots_in_scope
+            .iter()
+            .map(|(root, ..)| root)
+            .collect();
+        stack.reverse();
+        while let Some(entity) = stack.pop() {
+            if navigable.contains(entity) && self.in_modal_scope(entity, modal) {
+                return Some(entity);
+            }
+            if let Ok(children) = children.get(entity) {
+                // Depth-first, document order: children in order, revisited
+                // after the current level (hence the reverse push).
+                stack.extend(children.iter().rev());
+            }
+        }
+        None
+    }
 }
 
 /// The `HtmlUi` `entity` belongs to (itself included).
@@ -351,25 +405,6 @@ fn html_root(
     std::iter::once(entity)
         .chain(parents.iter_ancestors(entity))
         .find(|&ancestor| roots.contains(ancestor))
-}
-
-/// Whether `entity` is visible in the hierarchy, resolved from `Visibility`
-/// directly (the nearest non-`Inherited` value up the tree decides; all
-/// `Inherited` = visible) rather than `InheritedVisibility`, which lags a
-/// frame behind spawns and needs the render-side propagation systems.
-fn visible_in_hierarchy(
-    entity: Entity,
-    visibility: &Query<&Visibility>,
-    parents: &Query<&ChildOf>,
-) -> bool {
-    for ancestor in std::iter::once(entity).chain(parents.iter_ancestors(entity)) {
-        match visibility.get(ancestor) {
-            Ok(Visibility::Hidden) => return false,
-            Ok(Visibility::Visible) => return true,
-            _ => {}
-        }
-    }
-    true
 }
 
 /// The last focused element by root and `id`, to restore after a rebuild.
@@ -397,26 +432,6 @@ fn remember_focus(
     memory.id = element.id.clone();
 }
 
-/// The visible modal root in scope, if any (Bevy's order of UI roots:
-/// `GlobalZIndex`, then `ZIndex` — CSS `z-index` on the root rule).
-fn active_modal(
-    roots_in_scope: &Query<ScopeRoot, (With<HtmlUi>, Without<HtmlNoFocus>)>,
-    visibility: &Query<&Visibility>,
-    nodes: &Query<&Node>,
-    parents: &Query<&ChildOf>,
-) -> Option<Entity> {
-    let visible = |entity| {
-        visible_in_hierarchy(entity, visibility, parents)
-            && nodes.contains(entity)
-            && !displayed_none(entity, nodes, parents)
-    };
-    roots_in_scope
-        .iter()
-        .filter(|&(entity, modal, ..)| modal && visible(entity))
-        .max_by_key(|(_, _, global, local)| (global.map_or(0, |z| z.0), local.map_or(0, |z| z.0)))
-        .map(|(entity, ..)| entity)
-}
-
 /// Keeps `PseudoState`'s focus bits in step with `InputFocus` /
 /// `InputFocusVisible` (a change restyles in place).
 fn update_focus_states(
@@ -437,7 +452,7 @@ fn update_focus_states(
             focus_visible: focused && visible.0,
             ..current
         };
-        if state.copied() != Some(desired) && (state.is_some() || focused) {
+        if desired != current {
             // `try_insert`, not `insert`: a signal handler that despawned
             // the UI this frame (same frame as a focus change) leaves dead
             // entities here — the bug_0021 class, which missed this
@@ -474,35 +489,33 @@ type ScopeRoot = (
 /// skips like a browser), and every root in scope a [`TabGroup`] — modal
 /// on the active [`HtmlModal`] only, so Bevy's tab navigation (ours, or
 /// its own `TabNavigationPlugin`) stays inside it.
-#[allow(clippy::too_many_arguments)] // a Bevy system
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn sync_navigation(
-    roots_in_scope: Query<ScopeRoot, (With<HtmlUi>, Without<HtmlNoFocus>)>,
+    scope: FocusScope,
     all_roots: Query<RootTabGroup, With<HtmlUi>>,
     elements: Query<FocusableNavigation>,
-    visibility: Query<&Visibility>,
-    nodes: Query<&Node>,
-    parents: Query<&ChildOf>,
-    roots: Query<(), With<HtmlUi>>,
     mut commands: Commands,
 ) {
-    let visible = |entity| visible_in_hierarchy(entity, &visibility, &parents);
-    let modal = active_modal(&roots_in_scope, &visibility, &nodes, &parents);
+    let modal = scope.active_modal();
     for (entity, focusable, navigable, tab_index) in &elements {
-        let wanted = eligible(entity, &visibility, &nodes, &parents, &roots)
-            && html_root(entity, &parents, &roots).is_some_and(|root| match modal {
+        let wanted = scope.eligible(entity)
+            && scope.html_root(entity).is_some_and(|root| match modal {
                 Some(modal) => root == modal,
-                None => roots_in_scope.contains(root) && visible(root),
+                None => {
+                    scope.roots_in_scope.contains(root) && scope.visible_in_hierarchy(root)
+                }
             });
         // `try_`: the app may despawn the UI in the same frame (bug_0021).
-        if wanted && !navigable {
-            commands
-                .entity(entity)
-                .try_insert(AutoDirectionalNavigation::default());
-        } else if !wanted && navigable {
-            commands
-                .entity(entity)
-                .try_remove::<AutoDirectionalNavigation>();
+        if wanted != navigable {
+            if wanted {
+                commands
+                    .entity(entity)
+                    .try_insert(AutoDirectionalNavigation::default());
+            } else {
+                commands
+                    .entity(entity)
+                    .try_remove::<AutoDirectionalNavigation>();
+            }
         }
         let tab_wanted = wanted.then(|| focusable.bevy_tab_index());
         if tab_wanted != tab_index.copied() {
@@ -528,32 +541,6 @@ fn sync_navigation(
     }
 }
 
-/// Whether `entity` or any ancestor in the UI hierarchy is `display: none`
-/// (walking above the `HtmlUi` root into app-owned containers too, bug_0262).
-fn displayed_none(entity: Entity, nodes: &Query<&Node>, parents: &Query<&ChildOf>) -> bool {
-    for ancestor in std::iter::once(entity).chain(parents.iter_ancestors(entity)) {
-        if nodes
-            .get(ancestor)
-            .is_ok_and(|node| node.display == Display::None)
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// Display and visibility must agree for Tab, directional navigation and
-/// focus repair, including explicitly focused inline link spans.
-fn eligible(
-    entity: Entity,
-    visibility: &Query<&Visibility>,
-    nodes: &Query<&Node>,
-    parents: &Query<&ChildOf>,
-    _roots: &Query<(), With<HtmlUi>>,
-) -> bool {
-    visible_in_hierarchy(entity, visibility, parents) && !displayed_none(entity, nodes, parents)
-}
-
 /// Puts focus back on a focusable element in scope when it isn't on one:
 /// the remembered element (same root and `id`), else the `autofocus`
 /// element, else the first one. Focus on another UI node (the app's own UI)
@@ -567,36 +554,24 @@ fn repair_focus(
     navigable: Query<(Entity, &HtmlElement, &Focusable), With<AutoDirectionalNavigation>>,
     markup: Query<(), With<Focusable>>,
     targets: Query<(), With<ElementSignals>>,
-    ui_nodes: Query<(), With<Node>>,
-    nodes: Query<&Node>,
-    roots_in_scope: Query<ScopeRoot, (With<HtmlUi>, Without<HtmlNoFocus>)>,
+    scope: FocusScope,
     children: Query<&'static Children>,
-    visibility: Query<&Visibility>,
-    parents: Query<&ChildOf>,
-    roots: Query<(), With<HtmlUi>>,
 ) {
     let current = focus.get();
+    let modal = scope.active_modal();
     // An activation target the app focused itself (a link span, which has
     // bindings but no box to navigate by) keeps the focus — but only in
     // scope: an open modal takes it, like it takes a navigable element's.
-    let in_scope = |entity| {
-        eligible(entity, &visibility, &nodes, &parents, &roots)
-            && html_root(entity, &parents, &roots).is_some_and(|root| {
-                active_modal(&roots_in_scope, &visibility, &nodes, &parents)
-                    .is_none_or(|modal| root == modal)
-            })
-    };
     if current.is_some_and(|entity| {
         navigable.contains(entity)
-            || (ui_nodes.contains(entity) && !markup.contains(entity))
-            || (targets.contains(entity) && in_scope(entity))
+            || (scope.nodes.contains(entity) && !markup.contains(entity))
+            || (targets.contains(entity) && scope.in_modal_scope(entity, modal))
     }) {
         return;
     }
     let remembered = memory.id.as_deref().and_then(|id| {
         navigable.iter().find_map(|(entity, element, _)| {
-            (element.id.as_deref() == Some(id)
-                && html_root(entity, &parents, &roots) == memory.root)
+            (element.id.as_deref() == Some(id) && scope.html_root(entity) == memory.root)
                 .then_some(entity)
         })
     });
@@ -610,17 +585,7 @@ fn repair_focus(
         // (a depth-first walk of the in-scope roots), not `Entity` order —
         // recycled ids sort by generation, and the old `.min()` could
         // focus the last element of the page.
-        .or_else(|| {
-            first_focusable_in_scope(
-                &roots_in_scope,
-                &navigable,
-                &children,
-                &visibility,
-                &nodes,
-                &parents,
-                &roots,
-            )
-        });
+        .or_else(|| scope.first_focusable(&navigable, &children, modal));
     match target {
         Some(entity) => focus.set(entity, FocusCause::Navigated),
         None if current.is_some() => focus.clear(),
@@ -659,42 +624,13 @@ fn focus_on_press(
     }
 }
 
-fn activate_element(activate: On<ActivateElement>, mut params: ActivationParams) {
-    let target = activate.entity;
+fn activate_element(activate: On<ActivateElement>, mut params: SignalEmitParams) {
+    let source = SignalSource::Activation(activate.input);
     // A submit button's activation is the form's submit (Enter / gamepad A
     // on `<button type="submit">`), with the activation as its source —
     // the same path a click on it takes.
-    if params.submits.get(target).is_ok() {
-        crate::signals::emit_form(
-            target,
-            SignalSource::Activation(activate.input),
-            &mut params.writer,
-            &params.parents,
-            &params.elements,
-            &params.signals,
-            #[cfg(feature = "text-input")]
-            &params.children,
-            #[cfg(feature = "text-input")]
-            &params.editable,
-            #[cfg(feature = "text-input")]
-            &params.names,
-        );
+    if params.submits.contains(activate.entity) {
+        params.emit_form(activate.entity, source);
     }
-    let Ok((signals, element)) = params.elements_and_state.get(target) else {
-        return;
-    };
-    for binding in signals
-        .0
-        .iter()
-        .filter(|binding| binding.trigger == SignalTrigger::Click)
-    {
-        params.writer.write(ElementSignal {
-            name: Cow::Owned(binding.name.clone()),
-            trigger: SignalTrigger::Click,
-            target: activate.entity,
-            element: element.cloned().unwrap_or_default(),
-            payload: binding.payload.clone(),
-            source: SignalSource::Activation(activate.input),
-        });
-    }
+    params.emit_bindings(activate.entity, SignalTrigger::Click, source);
 }

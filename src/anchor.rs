@@ -167,9 +167,11 @@ pub(crate) fn place_anchored(
             commands.entity(overlay).try_despawn();
             continue;
         };
-        let (element, transform, element_camera) = (*element, *transform, element_camera.cloned());
-        let element_camera = element_camera.as_ref();
-        let camera = element_camera.and_then(ComputedUiTargetCamera::get);
+        let (element, transform, camera) = (
+            *element,
+            *transform,
+            element_camera.and_then(ComputedUiTargetCamera::get),
+        );
         if let Some(camera) = camera
             && target.map(|target| target.entity()) != Some(camera)
         {
@@ -216,12 +218,8 @@ pub(crate) fn place_anchored(
 
         // The rect, clamped into the viewport once both sizes are known
         // (the overlay overlaps its element rather than leave the screen).
-        let unclamped = rect_on(
-            chosen,
-            element_rect,
-            own_size.unwrap_or(Vec2::ZERO),
-            anchor.gap,
-        );
+        let extent = own_size.unwrap_or(Vec2::ZERO);
+        let unclamped = rect_on(chosen, element_rect, extent, anchor.gap);
         let placed_min = match (own_size, viewport) {
             (Some(own_size), Some(viewport)) => {
                 unclamped.min.min(viewport - own_size).max(Vec2::ZERO)
@@ -232,24 +230,26 @@ pub(crate) fn place_anchored(
         // Insets. `Above`/`Left` anchor by `bottom`/`right` (the far edge)
         // when there's a viewport, so the overlay's own size doesn't
         // depend on where it starts (an auto-width overlay near an edge).
-        let extent = own_size.unwrap_or(Vec2::ZERO);
-        let [left, top, right, bottom] = match (chosen, viewport) {
-            (AnchorPlacement::Above, Some(viewport)) => [
-                Some(placed_min.x),
-                None,
-                None,
-                Some(viewport.y - placed_min.y - extent.y),
-            ],
-            (AnchorPlacement::Left, Some(viewport)) => [
-                None,
-                Some(placed_min.y),
-                Some(viewport.x - placed_min.x - extent.x),
-                None,
-            ],
-            _ => [Some(placed_min.x), Some(placed_min.y), None, None],
+        let (left, top, right, bottom) = match (chosen, viewport) {
+            (AnchorPlacement::Above, Some(viewport)) => (
+                Val::Px(placed_min.x),
+                Val::Auto,
+                Val::Auto,
+                Val::Px(viewport.y - placed_min.y - extent.y),
+            ),
+            (AnchorPlacement::Left, Some(viewport)) => (
+                Val::Auto,
+                Val::Px(placed_min.y),
+                Val::Px(viewport.x - placed_min.x - extent.x),
+                Val::Auto,
+            ),
+            _ => (
+                Val::Px(placed_min.x),
+                Val::Px(placed_min.y),
+                Val::Auto,
+                Val::Auto,
+            ),
         };
-        let inset = |value: Option<f32>| value.map_or(Val::Auto, Val::Px);
-        let (left, top, right, bottom) = (inset(left), inset(top), inset(right), inset(bottom));
         if (node.left, node.top, node.right, node.bottom) != (left, top, right, bottom) {
             node.left = left;
             node.top = top;
@@ -391,10 +391,10 @@ pub(crate) fn place_world_anchored(
             commands.entity(overlay).try_despawn();
             continue;
         };
-        let camera = anchor
-            .camera
-            .or(ui_camera.map(UiTargetCamera::entity))
+        let ui_cam = ui_camera
+            .map(UiTargetCamera::entity)
             .or_else(|| default_camera.get());
+        let camera = anchor.camera.or(ui_cam);
         let Some((camera, camera_transform)) = camera.and_then(|camera| cameras.get(camera).ok())
         else {
             visibility.set_if_neq(Visibility::Hidden);
@@ -404,9 +404,7 @@ pub(crate) fn place_world_anchored(
         // The UI camera's viewport: the root's `Val::Px` coordinates are
         // relative to its top-left (a split-screen UI camera differs from
         // the projecting one).
-        let ui_rect = ui_camera
-            .map(UiTargetCamera::entity)
-            .or_else(|| default_camera.get())
+        let ui_rect = ui_cam
             .and_then(|camera| cameras.get(camera).ok())
             .and_then(|(camera, _)| camera.logical_viewport_rect());
         let projected = camera
@@ -419,8 +417,7 @@ pub(crate) fn place_world_anchored(
                 // both sides in the same units (dividing by UiScale
                 // before the test mixed them: a visible point hid with
                 // UiScale < 1, an off-screen one showed with UiScale > 1).
-                let local = position - rect.min;
-                let on_screen = local.cmpge(Vec2::ZERO).all() && local.cmple(rect.size()).all();
+                let on_screen = rect.contains(position);
                 // UI px: relative to the UI camera's viewport top-left,
                 // divided by UiScale (Bevy multiplies `Val::Px` back by
                 // the scale factor × UiScale).
@@ -433,9 +430,7 @@ pub(crate) fn place_world_anchored(
             distance: camera_transform.translation().distance(point),
             on_screen: projected.is_some(),
         };
-        if *view != measured {
-            *view = measured;
-        }
+        view.set_if_neq(measured);
         let shown = target_visibility.is_none_or(|visible| visible.get());
         let Some(position) = projected.filter(|_| shown) else {
             visibility.set_if_neq(Visibility::Hidden);

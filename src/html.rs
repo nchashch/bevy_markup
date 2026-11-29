@@ -26,7 +26,6 @@
 
 use bevy::asset::LoadState;
 use bevy::ecs::system::SystemParam;
-use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use serde::Serialize;
 
@@ -80,11 +79,6 @@ impl From<Handle<HtmlTemplate>> for HtmlUi {
 #[derive(Component, Default, Clone, Debug, PartialEq)]
 pub struct TemplateContext(pub std::collections::BTreeMap<String, TemplateValue>);
 
-/// A `Serialize` value as a template value.
-pub(crate) fn to_value<T: Serialize + ?Sized>(value: &T) -> TemplateValue {
-    to_template_value(value)
-}
-
 impl TemplateContext {
     pub fn new() -> Self {
         Self::default()
@@ -93,7 +87,7 @@ impl TemplateContext {
     /// A context from any `Serialize` map-like value (a struct, a map, a
     /// `serde_json::Value` object); anything else gives an empty context.
     pub fn from_serialize<T: Serialize + ?Sized>(value: &T) -> Self {
-        match to_value(value) {
+        match to_template_value(value) {
             TemplateValue::Map(map) => Self(map),
             _ => Self::default(),
         }
@@ -101,7 +95,7 @@ impl TemplateContext {
 
     /// Sets `key` to `value`.
     pub fn insert<T: Serialize + ?Sized>(&mut self, key: impl Into<String>, value: &T) {
-        self.0.insert(key.into(), to_value(value));
+        self.0.insert(key.into(), to_template_value(value));
     }
 
     /// Builder form of [`insert`](Self::insert).
@@ -313,30 +307,9 @@ pub(crate) fn render_templates(
     server: Res<AssetServer>,
     mut views: Query<(Ref<HtmlUi>, Ref<TemplateContext>, &mut RenderedHtml)>,
 ) {
-    let reloaded: HashSet<AssetId<HtmlTemplate>> = events
-        .read()
-        .filter_map(|event| match event {
-            AssetEvent::LoadedWithDependencies { id } | AssetEvent::Modified { id } => Some(*id),
-            _ => None,
-        })
-        .collect();
-
+    let reloaded = crate::reloaded_ids(&mut events);
     let active_bundle = locale.0.as_ref().and_then(|handle| bundles.get(handle));
-    let locale_ready = match &locale.0 {
-        Some(handle) => locale_events.read().fold(false, |ready, event| {
-            ready
-                || match event {
-                    AssetEvent::LoadedWithDependencies { id } | AssetEvent::Modified { id } => {
-                        *id == handle.id()
-                    }
-                    _ => false,
-                }
-        }),
-        None => {
-            locale_events.clear();
-            false
-        }
-    };
+    let locale_ready = crate::asset_reloaded(&mut locale_events, locale.0.as_ref().map(Handle::id));
     let locale_changed = locale.is_changed() || locale_ready;
 
     for (html, context, mut rendered) in &mut views {
