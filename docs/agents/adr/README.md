@@ -70,5 +70,6 @@ as `[INFERENCE]`.
 | [0050](./0050-own-selector-engine.md) | Selectors are parsed and matched by bevy_markup; parcel_selectors is removed | Accepted |
 | [0051](./0051-svg-icon-subset.md) | SVG is drawn in an icon subset; filters, masks, patterns, markers, text and style sheets are refused | Accepted |
 | [0052](./0052-patched-minijinja-until-upstream-releases.md) | MiniJinja is patched in this repository until upstream releases the fixes; bevy_markup keeps its own checks | Accepted |
+| [0053](./0053-own-bounded-template-engine-with-fluent.md) | Own a small, bounded template engine with first-class Fluent instead of MiniJinja | Proposed |
 
 Add new records to this index in the same commit that adds the file.
