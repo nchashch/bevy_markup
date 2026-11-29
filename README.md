@@ -173,7 +173,7 @@ controls, gamepad mapping notes, and `dev-tools`.
 
 Every `HtmlUi` entity flows through three `PostUpdate` stages:
 
-![bevy_markup rendering pipeline](./docs/pipeline.svg)
+![bevy_markup rendering pipeline](./docs/diagram.svg)
 
 1. **Render** — Runs the bounded template engine against `TemplateContext` (and
    `ActiveLocale` for inline `{{ t(...) }}` calls). Markdown templates are
