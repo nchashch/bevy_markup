@@ -1,0 +1,144 @@
+# Follow-up mutation testing with the slow property suites, `properties`
+# (7.5 s a run locally) and `windowing_model` (14 s), which mutants.yml
+# leaves out: with them a css or build shard there would take ~4 h. They run
+# after each Mutants run, over the mutants it left (survivors only:
+# cargo-mutants' `--iterate`, seeded with that run's caught, timed-out and
+# unviable lists), at the run's commit, so the 20 concurrent jobs are never
+# shared. Groups and shards: scripts/mutants-groups.sh (`css-slow`,
+# `build-slow`). Informational, as mutants.yml.
+name: Mutants (slow suites)
+
+on:
+  workflow_run:
+    workflows: [Mutants]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "The Mutants run whose survivors to test (its id in the run URL)"
+        required: true
+
+# Reading the repository and the Mutants run's artifacts.
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    name: Plan the shards
+    # A cancelled Mutants run has no full outcome lists to continue.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      run_id: ${{ steps.plan.outputs.run_id }}
+      sha: ${{ steps.plan.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+        run: |
+          sha=$(gh api "repos/${{ github.repository }}/actions/runs/$RUN_ID" --jq .head_sha)
+          {
+            echo "run_id=$RUN_ID"
+            echo "sha=$sha"
+            echo "matrix=$(scripts/mutants-groups.sh matrix slow)"
+          } >> "$GITHUB_OUTPUT"
+          echo "Continuing Mutants run $RUN_ID at $sha" >> "$GITHUB_STEP_SUMMARY"
+
+  mutants:
+    name: Mutants ${{ matrix.group }} ${{ matrix.shard }}/${{ matrix.shards }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      # The Mutants run's commit: its outcome lists name mutants by line.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+      - name: Download the ${{ matrix.after }} group's outcome lists
+        uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ needs.plan.outputs.run_id }}
+          github-token: ${{ github.token }}
+          pattern: mutants-${{ matrix.after }}-*
+          path: previous
+      - name: Seed --iterate with what the run caught
+        # Every shard of the main group must have reported, or the missing
+        # shard's caught mutants would all run here.
+        run: |
+          expected=$(scripts/mutants-groups.sh matrix | jq '[.[] | select(.group == "${{ matrix.after }}")] | length')
+          found=$(find previous -name caught.txt | wc -l)
+          if [ "$found" -ne "$expected" ]; then
+            echo "::error::$found of $expected ${{ matrix.after }} shards left outcome lists in run ${{ needs.plan.outputs.run_id }}"
+            exit 1
+          fi
+          mkdir -p target/mutants.out
+          # A timeout is a caught mutant (an endless loop), unviable ones don't build.
+          # (A shard may have no timeouts or unviable mutants: no such file.)
+          { cat previous/*/caught.txt previous/*/timeout.txt previous/*/unviable.txt 2>/dev/null || true; } \
+            | sort -u > target/mutants.out/caught.txt
+          echo "$(wc -l < target/mutants.out/caught.txt) mutants caught or unviable in the ${{ matrix.after }} group"
+      # From here on as in mutants.yml (same env: the `mutants` cache).
+      - name: Free disk space (full-Bevy test builds are large)
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install Bevy's Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libfontconfig-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - id: cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: mutants
+          save-if: false
+      - name: Warn on a build-cache miss
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: echo "::warning::no exact 'mutants' build cache (dependencies or toolchain changed since cache.yml last ran, or this job's env differs from cache.yml's); building from scratch"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+      - name: Mutate and test the survivors (${{ matrix.group }})
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: prlimit --as=8589934592 --
+        run: |
+          mapfile -t args < <(scripts/mutants-groups.sh args ${{ matrix.group }})
+          status=0
+          cargo mutants --in-place --iterate --shard ${{ matrix.shard }}/${{ matrix.shards }} \
+            --profile mutants "${args[@]}" \
+            --minimum-test-timeout 60 -o target || status=$?
+          echo "cargo mutants exit status: $status"
+          case $status in 0|2|3) ;; *) exit "$status" ;; esac
+      - name: Summarize survivors
+        if: always()
+        run: |
+          {
+            echo "### Mutants ${{ matrix.group }} ${{ matrix.shard }}/${{ matrix.shards }} (survivors of run ${{ needs.plan.outputs.run_id }})"
+            for kind in missed timeout; do
+              file=target/mutants.out/$kind.txt
+              if [ -s "$file" ]; then
+                echo "**$kind** ($(wc -l < "$file")):"
+                echo '```'
+                cat "$file"
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutants-${{ matrix.group }}-${{ matrix.shard }}
+          path: |
+            target/mutants.out/*.txt
+            target/mutants.out/*.json
+          if-no-files-found: ignore

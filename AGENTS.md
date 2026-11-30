@@ -506,6 +506,9 @@ tests/
                    artifacts, not a gate; fuzz on pinned BEVY_MARKUP_NIGHTLY)
   mutants.yml      twice-weekly mutation testing in groups (scripts/mutants-groups.sh), 20 shards,
                    --in-place, fast settings, informational
+  mutants-slow.yml after each Mutants run: its css and build survivors (`--iterate`
+                   seeded with its outcome lists) against `properties` and
+                   `windowing_model`, 6 shards, at the run's commit
   cache.yml        builds the shared `mutants`, `fuzz` and `bench` (both harnesses)
                    dependency caches once (push to main, daily); scheduled jobs only
                    restore them (see Testing, CI)
@@ -1664,8 +1667,13 @@ known gaps:
     tooltips: lib, html_ui, signals, canvas, signal_properties;
     `text-input`), `svg` (svg, svg_bounds: lib, html_ui, content_lint;
     `svg`). 20 shards (GitHub's concurrent-job limit), sized for ~2.5 h
-    each from measured test times (in the script); `properties` (7.5 s)
-    and `windowing_model` (14 s) are left out of CI for time. Line numbers
+    each from measured test times (in the script). `properties` (7.5 s)
+    and `windowing_model` (14 s) would put a css or build shard near 4 h:
+    `mutants-slow.yml` runs them after each Mutants run, over its css and
+    build survivors only (groups `css-slow`, `build-slow`; 3 shards each,
+    `--iterate` seeded with the run's caught, timed-out and unviable lists),
+    so the two never share the 20 concurrent jobs; its summaries list what
+    survives both. Line numbers
     below are from `e1b910c`.
   - [x] Triage of the runs 2026-11-03 to 11-29 (`41709521269` …
     `46254681411`, at `28d1ca8` last; none had been read):
@@ -1697,7 +1705,8 @@ known gaps:
       `parse_literal_token`, `lex_inner`, `find_endraw`, `ValRef::equals`,
       JSON writing), `build.rs` (338: transitions, windowing, `item_shell`,
       `collect_node`, `size_images`; the windowing ones are probably
-      caught by `windowing_model`, which CI doesn't run). Tests added after
+      caught by `windowing_model`, which CI didn't run until
+      `mutants-slow.yml`). Tests added after
       `28d1ca8` (`testing/unit/css/`, `testing/unit/tpl/`) cover part of
       them. Added on 2026-11-30: `tests/vectors/named_colors` (all 148
       named colors vs Chromium; fails on one wrong channel) and the

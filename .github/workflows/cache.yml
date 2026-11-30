@@ -1,6 +1,6 @@
 # Builds the dependency caches the scheduled workflows restore, once per
 # dependency or toolchain change instead of once per job: `mutants` for the
-# mutation shards (mutants.yml), `fuzz` for the cargo-fuzz jobs and
+# mutation shards (mutants.yml, mutants-slow.yml), `fuzz` for the cargo-fuzz jobs and
 # `fuzz-<driver>` for the other fuzz drivers' jobs (nightly.yml). The CI `test` job produces the third, `dev`, which the
 # golden job restores. Consumers only restore (`save-if: false`).
 #
@@ -84,7 +84,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libfontconfig-dev
-      # Exactly each mutants group's baseline build (scripts/mutants-groups.sh;
+      # Exactly each mutants group's baseline build, the slow-suite follow-ups
+      # included (scripts/mutants-groups.sh names;
       # cargo-mutants' log shows the command): with this cache no shard's
       # baseline compiles a dependency.
       - name: Build what the mutants baselines build

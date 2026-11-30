@@ -9,7 +9,9 @@
 # Usage: scripts/mutants.sh [--group <name> | --full] [extra cargo-mutants args,
 #        e.g. --file src/cascade.rs, --shard 0/4]
 #   --group: one of CI's groups (scripts/mutants-groups.sh: css, templates,
-#            build, interaction, svg): its files, test binaries and features
+#            build, interaction, svg; css-slow and build-slow: the slow
+#            property suites over those files): its files, test binaries
+#            and features
 #   default: unit tests + tests/html_ui.rs (vectors and oracles) + tests/stateful.rs
 #            over the whole library
 #   --full:  also proptest, quickcheck and layout properties

@@ -616,6 +616,13 @@ reporting upstream or removing a vendored patch.
   shard's job summary and the `mutants-<group>-<shard>` artifacts. Test binaries run
   under an 8 GB address-space cap (`prlimit`), so a mutant that allocates
   without bound is caught instead of taking the runner down.
+- `mutants-slow.yml` (after each Mutants run, or `gh workflow run
+  mutants-slow.yml -f run_id=<Mutants run id>`): that run's css and build
+  survivors against the slow suites, `properties` and `windowing_model`
+  (groups `css-slow`, `build-slow`, 6 shards; cargo-mutants `--iterate`
+  seeded with the run's outcome lists, at its commit). A mutant only
+  survives a run when it's in a follow-up's missed list too (or in a main
+  group without a follow-up).
 - `cache.yml` (every push to main, and daily before the schedules): builds
   dependency caches once so jobs don't each build Bevy from scratch.
 
@@ -624,7 +631,7 @@ Shared build caches (`Swatinem/rust-cache` `shared-key`):
 | Cache | Built by | Restored by |
 |---|---|---|
 | `dev` | ci.yml `test` | nightly `golden`, `golden-update` |
-| `mutants` | cache.yml `mutants` (every group's baseline) | the 20 mutants shards |
+| `mutants` | cache.yml `mutants` (every group's baseline) | the 20 mutants shards and the 6 slow-suite shards |
 | `fuzz` | cache.yml `fuzz` | nightly `fuzz` (5 targets) |
 | `fuzz-honggfuzz`, `fuzz-fuzzcheck`, `fuzz-test-fuzz` | cache.yml `fuzz-drivers` (`scripts/fuzz-setup.sh <driver>`: the cargo subcommands in `~/.cargo/bin`, AFL++ for test-fuzz, every target built) | nightly `fuzz-drivers` (5 targets each) |
 
