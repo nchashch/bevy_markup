@@ -3801,3 +3801,118 @@ fn align_content_rejects_safe_left_and_right() {
     let style = declared("justify-content: center; justify-content: safe left;");
     assert_eq!(style.layout.justify_content, Some(JustifyContent::Center));
 }
+
+/// Every property's CSS-wide keyword resets exactly what its values set:
+/// `P: V` then `P: <keyword>` declares the same style as leaving `P` out
+/// (and `P: V` alone declares something, so the row tests a reset). Rows
+/// with a base set it before both (a longhand resetting part of what its
+/// shorthand set). The keywords cycle through the four.
+#[test]
+fn every_property_keyword_resets_what_its_values_set() {
+    let rows: &[(&str, &str, &str)] = &[
+        ("", "background-color", "#ff0000"),
+        ("", "opacity", "0.5"),
+        ("", "z-index", "3"),
+        ("", "font-family", "serif"),
+        ("", "font-size", "20px"),
+        ("", "font-weight", "bold"),
+        ("", "font-style", "italic"),
+        ("", "text-decoration", "underline"),
+        ("", "text-decoration-line", "underline"),
+        (
+            "text-decoration: underline",
+            "text-decoration-color",
+            "#ff0000",
+        ),
+        ("", "outline", "2px solid #ff0000"),
+        ("", "outline-width", "2px"),
+        ("", "outline-color", "#ff0000"),
+        ("", "outline-style", "solid"),
+        ("", "border-image", "url(f.png) 10 stretch"),
+        ("", "border-image-source", "url(f.png)"),
+        ("", "border-width", "1px"),
+        ("", "border-top-width", "1px"),
+        ("", "border-right-width", "1px"),
+        ("", "border-bottom-width", "1px"),
+        ("", "border-left-width", "1px"),
+        ("", "border-color", "#ff0000"),
+        ("", "border-top-color", "#ff0000"),
+        ("", "border-right-color", "#ff0000"),
+        ("", "border-bottom-color", "#ff0000"),
+        ("", "border-left-color", "#ff0000"),
+        ("", "border-radius", "4px"),
+        ("", "border-top-left-radius", "4px"),
+        ("", "border-top-right-radius", "4px"),
+        ("", "border-bottom-right-radius", "4px"),
+        ("", "border-bottom-left-radius", "4px"),
+        ("", "padding", "1px"),
+        ("", "padding-top", "1px"),
+        ("", "padding-right", "1px"),
+        ("", "padding-bottom", "1px"),
+        ("", "padding-left", "1px"),
+        ("", "row-gap", "4px"),
+        ("", "grid-row-gap", "4px"),
+        ("", "column-gap", "4px"),
+        ("", "grid-column-gap", "4px"),
+        ("", "gap", "4px"),
+        ("", "grid-gap", "4px"),
+        ("", "display", "flex"),
+        ("", "visibility", "hidden"),
+        ("", "flex-direction", "row"),
+        ("", "flex-wrap", "wrap"),
+        ("", "flex-flow", "row wrap"),
+        ("", "flex-grow", "2"),
+        ("", "flex-shrink", "2"),
+        ("", "flex", "2 3"),
+        ("", "overflow", "hidden"),
+        ("", "overflow-x", "hidden"),
+        ("", "overflow-y", "scroll"),
+        ("", "justify-content", "center"),
+        ("", "align-items", "center"),
+        ("", "align-content", "center"),
+        ("", "align-self", "center"),
+        ("", "justify-items", "center"),
+        ("", "justify-self", "center"),
+        ("", "box-sizing", "border-box"),
+        ("", "grid-template-rows", "10px 1fr"),
+        ("", "grid-template-columns", "10px 1fr"),
+        ("", "grid-template", "10px / 20px"),
+        ("", "grid-auto-rows", "10px"),
+        ("", "grid-auto-columns", "10px"),
+        ("", "grid-auto-flow", "column"),
+        ("", "grid", "10px / 20px"),
+        ("", "grid-template-areas", "\"a b\""),
+        ("", "grid-row", "1 / 3"),
+        ("", "grid-row-start", "2"),
+        ("", "grid-row-end", "3"),
+        ("", "grid-column", "1 / 3"),
+        ("", "grid-column-start", "2"),
+        ("", "grid-column-end", "3"),
+        ("", "grid-area", "1 / 2 / 3 / 4"),
+        ("", "position", "absolute"),
+        ("", "transition", "color 1s"),
+        ("", "list-style-type", "square"),
+        ("", "list-style", "square"),
+        ("", "white-space", "pre"),
+    ];
+    // A track list leaves an empty grid-name table where its axis's names
+    // were: it names nothing, like no table.
+    let show = |style: ElementStyle| {
+        format!("{style:?}").replace(
+            "grid_names: Some(GridNames { rows: {}, columns: {}, areas: {}, \
+             implied_rows: 0, implied_columns: 0 })",
+            "grid_names: None",
+        )
+    };
+    let keywords = ["initial", "inherit", "unset", "revert"];
+    for (i, (base, property, value)) in rows.iter().enumerate() {
+        let keyword = keywords[i % keywords.len()];
+        let without = show(declared(base));
+        let set = show(declared(&format!("{base}; {property}: {value}")));
+        let reset = show(declared(&format!(
+            "{base}; {property}: {value}; {property}: {keyword}"
+        )));
+        assert_ne!(set, without, "`{property}: {value}` declares nothing");
+        assert_eq!(reset, without, "`{property}: {keyword}` after `{value}`");
+    }
+}

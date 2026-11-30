@@ -615,12 +615,16 @@ reporting upstream or removing a vendored patch.
   `scripts/mutants-groups.sh`): informational. Survivors are in each
   shard's job summary and the `mutants-<group>-<shard>` artifacts. Test binaries run
   under an 8 GB address-space cap (`prlimit`), so a mutant that allocates
-  without bound is caught instead of taking the runner down.
+  without bound is caught instead of taking the runner down. Shards are
+  round-robin and the test timeout is 2× the baseline's (see the workflow's
+  comment); resize a group's shards from a run's `outcomes.json` (each
+  mutant's phase durations).
 - `mutants-slow.yml` (after each Mutants run, or `gh workflow run
   mutants-slow.yml -f run_id=<Mutants run id>`): that run's css and build
   survivors against the slow suites, `properties` and `windowing_model`
   (groups `css-slow`, `build-slow`, 6 shards; cargo-mutants `--iterate`
-  seeded with the run's outcome lists, at its commit). A mutant only
+  seeded with the run's outcome lists, at its commit; a group runs only
+  when every shard of its main group succeeded). A mutant only
   survives a run when it's in a follow-up's missed list too (or in a main
   group without a follow-up).
 - `cache.yml` (every push to main, and daily before the schedules): builds

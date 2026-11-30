@@ -99,6 +99,57 @@ fn easing_curves_have_exact_endpoints_and_sane_middles() {
     assert_eq!(eased(0.1, &start), 0.5);
 }
 
+/// The curves' values inside (0, 1): the named cubic Béziers and a custom
+/// overshooting one against an independent solver (bisection to f64
+/// precision; `ease` at 0.5 is CSS's well-known 0.8024), and every step
+/// position by CSS Easing's definitions.
+#[test]
+fn easing_curves_match_reference_values() {
+    let curves = [
+        (CssEasing::Ease, [0.4085, 0.8024, 0.9756]),
+        (CssEasing::EaseIn, [0.0935, 0.3154, 0.6916]),
+        (CssEasing::EaseOut, [0.3781, 0.6846, 0.9377]),
+        (CssEasing::EaseInOut, [0.1292, 0.5, 0.9183]),
+        (
+            CssEasing::CubicBezier {
+                x1: 0.3,
+                y1: 1.5,
+                x2: 0.7,
+                y2: -0.5,
+            },
+            [0.5829, 0.5, 0.4536],
+        ),
+    ];
+    for (easing, expected) in curves {
+        for (t, want) in [0.25, 0.5, 0.8].into_iter().zip(expected) {
+            let got = eased(t, &easing);
+            assert!(
+                (got - want).abs() < 1e-3,
+                "{easing:?} at {t}: {got}, not {want}"
+            );
+        }
+    }
+    let steps = |count, position| EasingFunction::Steps { count, position };
+    // (count, position, [at 0, 0.5, 0.99]): jump-start rises at once,
+    // jump-end at the end of each interval, jump-both has count + 1
+    // levels, jump-none reaches both ends (one step: never leaves 0).
+    for (count, position, expected) in [
+        (3, StepPosition::Start, [0.0, 2.0 / 3.0, 1.0]),
+        (3, StepPosition::End, [0.0, 1.0 / 3.0, 2.0 / 3.0]),
+        (3, StepPosition::JumpBoth, [0.25, 0.5, 0.75]),
+        (3, StepPosition::JumpNone, [0.0, 0.5, 1.0]),
+        (1, StepPosition::JumpNone, [0.0, 0.0, 0.0]),
+    ] {
+        for (t, want) in [0.0, 0.5, 0.99].into_iter().zip(expected) {
+            let got = eased(t, &steps(count, position));
+            assert!(
+                (got - want).abs() < 1e-6,
+                "steps({count}, {position:?}) at {t}: {got}"
+            );
+        }
+    }
+}
+
 /// A background color transition: the entry animates from the current
 /// value (written so the target never shows early) to the target, and
 /// finished entries are dropped with the target in place.

@@ -17,7 +17,8 @@
 # run's caught, timed-out and unviable lists, so only the survivors run.
 #
 # Shards: how many CI jobs share a group. Size them so a shard takes about
-# 2.5 h on CI: (~12 s rebuild + 1.6 x the group's local test time) x its
+# 2.5 h on CI: a run's outcomes.json gives each shard's hours; for new code,
+# (~12 s rebuild + 1.6 x the group's local test time) x its
 # mutants, well inside the 300 min job limit (2026-11-30: css 2720 mutants,
 # templates 1892, build 1165, interaction 382, svg 784; 6943 in all). The
 # main groups' sum is the run's parallelism (20 = GitHub's concurrent-job
@@ -74,11 +75,14 @@ declare -A features=(
     [build-slow]="text-input"
 )
 declare -A shards=(
-    [css]=8
+    # From the 2026-11-30 run (hours of shard time: css 12.5, templates
+    # 12.7, build 8.6, interaction 2.4, svg ~11, ~3 of it timeouts that
+    # the 2x timeout now halves).
+    [css]=6
     [templates]=5
     [build]=4
     [interaction]=1
-    [svg]=2
+    [svg]=4
     # Sized for ~1,000 css and ~400 build survivors (2026-11-29's counts were
     # ~900 and ~340) at ~2 h a shard.
     [css-slow]=3

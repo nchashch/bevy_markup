@@ -471,6 +471,29 @@ fn json_output_escapes_for_json_and_for_html() {
     );
 }
 
+/// A `for` over a literal list: every literal kind, negative numbers,
+/// and a nested list; anything else in it is a syntax error.
+#[test]
+fn literal_lists_take_every_literal_kind() {
+    let out = render_plain(
+        "{% for x in [1, -2, 2.5, -1.5, true, false, none, null, \"s\"] %}{{ x | json }},{% endfor %}\
+         {% for row in [[1, -2], [\"a\"]] %}{{ row | json }};{% endfor %}",
+        serde_json::json!({}),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        "1,-2,2.5,-1.5,true,false,null,null,\"s\",[1,-2];[\"a\"];"
+    );
+    for src in [
+        "{% for x in [-a] %}{% endfor %}",
+        "{% for x in [-\"s\"] %}{% endfor %}",
+        "{% for x in [nothing] %}{% endfor %}",
+    ] {
+        assert!(render_plain(src, serde_json::json!({})).is_err(), "{src}");
+    }
+}
+
 /// Equality across types (ints and floats compare by value, nothing else
 /// converts) and truthiness of every value kind.
 #[test]

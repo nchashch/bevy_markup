@@ -29,8 +29,6 @@ env:
 jobs:
   plan:
     name: Plan the shards
-    # A cancelled Mutants run has no full outcome lists to continue.
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -42,18 +40,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+        # A follow-up runs only when every shard of its main group succeeded:
+        # a shard that timed out or was cancelled left a partial caught
+        # list, and its untested mutants would all run here. (A run counts
+        # as cancelled when any one shard times out, so the run's own
+        # conclusion can't decide this; 2026-11-30 an svg shard's did.)
         run: |
           sha=$(gh api "repos/${{ github.repository }}/actions/runs/$RUN_ID" --jq .head_sha)
+          jobs=$(gh api "repos/${{ github.repository }}/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | "\(.name)\t\(.conclusion)"')
+          ready=()
+          for g in $(scripts/mutants-groups.sh matrix slow | jq -r '[.[].group] | unique | .[]'); do
+            after=$(scripts/mutants-groups.sh after "$g")
+            want=$(scripts/mutants-groups.sh matrix | jq --arg a "$after" '[.[] | select(.group == $a)] | length')
+            got=$(grep -cP "^Mutants $after \\d+/\\d+\tsuccess$" <<< "$jobs" || true)
+            if [ "$got" -eq "$want" ]; then
+              ready+=("$g")
+            else
+              echo "::warning::$g skipped: $got of $want $after shards succeeded in run $RUN_ID"
+            fi
+          done
+          ok=$(printf '%s\n' "${ready[@]}" | jq -R . | jq -sc 'map(select(. != ""))')
           {
             echo "run_id=$RUN_ID"
             echo "sha=$sha"
-            echo "matrix=$(scripts/mutants-groups.sh matrix slow)"
+            echo "matrix=$(scripts/mutants-groups.sh matrix slow | jq -c --argjson ok "$ok" '[.[] | select(.group as $g | $ok | index($g))]')"
           } >> "$GITHUB_OUTPUT"
-          echo "Continuing Mutants run $RUN_ID at $sha" >> "$GITHUB_STEP_SUMMARY"
+          echo "Continuing Mutants run $RUN_ID at $sha: ${ready[*]:-nothing}" >> "$GITHUB_STEP_SUMMARY"
 
   mutants:
     name: Mutants ${{ matrix.group }} ${{ matrix.shard }}/${{ matrix.shards }}
     needs: plan
+    if: needs.plan.outputs.matrix != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
@@ -116,6 +134,7 @@ jobs:
           status=0
           cargo mutants --in-place --iterate --shard ${{ matrix.shard }}/${{ matrix.shards }} \
             --profile mutants "${args[@]}" \
+            --sharding round-robin --timeout-multiplier 2 \
             --minimum-test-timeout 60 -o target || status=$?
           echo "cargo mutants exit status: $status"
           case $status in 0|2|3) ;; *) exit "$status" ;; esac

@@ -72,6 +72,11 @@ jobs:
         with:
           tool: cargo-mutants
       - name: Mutate and test (${{ matrix.group }})
+        # Round-robin sharding: the default slices the source in order, so
+        # one shard got a file's slow mutants (2026-11-30: css 1.2-2.5 h,
+        # svg 4.2 h and over 5.5 h). A 2x timeout (not 5x, the default):
+        # svg's 73 timeouts took ~200 s each, four to six times an average
+        # caught svg mutant (31-51 s); a timeout counts as caught either way.
         # Caps each test binary's address space at 8 GB (the build is not
         # capped). A mutant that allocates without bound, such as
         # `cursor += 1` -> `*= 1` in md.rs's paragraph scan, then aborts in
@@ -85,6 +90,7 @@ jobs:
           status=0
           cargo mutants --in-place --shard ${{ matrix.shard }}/${{ matrix.shards }} \
             --profile mutants "${args[@]}" \
+            --sharding round-robin --timeout-multiplier 2 \
             --minimum-test-timeout 60 -o target || status=$?
           echo "cargo mutants exit status: $status"
           # 0: all caught; 2: survivors; 3: timeouts. Anything else is a setup error.

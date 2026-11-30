@@ -1728,6 +1728,25 @@ known gaps:
       channels), `lex_string` `i < len` → `<=` (an open string at the
       end never reaches the lexer: the tag scanner reports the tag open).
       The first grouped run lists what remains.
+  - [ ] First grouped run (2026-11-30, `46354055517` at `cd921c7`): 19 of
+    20 shards finished in 1.2–3.1 h; `svg 1/2` hit the 330 min limit
+    (73 svg timeouts at ~200 s each, and the default slice sharding gave
+    it the slow half), which made the run "cancelled" and the follow-up
+    skip — it now checks each main group's shards, not the run. Since:
+    round-robin sharding, a 2× test timeout, css 8 → 6 and svg 2 → 4
+    shards. Survivors: 1,309 (svg's partial) — `css/color.rs` fell from
+    346 to 21. Clusters: `cascade.rs` `apply_keyword` (73: no test reset
+    most properties with `initial`; now
+    `every_property_keyword_resets_what_its_values_set`), `build/window.rs`
+    (109: for the `build-slow` follow-up, `46401361597`), transition
+    easing (`eased`/`cubic_bezier`, 47: now
+    `easing_curves_match_reference_values`), `tpl` `parse_literal` (18:
+    now `literal_lists_take_every_literal_kind`); still open:
+    `template.rs` `normalize_self_closing` (25, quoted attributes),
+    `l10n.rs` `marker_in_live_position` (24), `cascade/selector.rs`
+    `Node::sibling` (19), `css/property.rs` (99), `css/value.rs`
+    `evaluate` (18), `svg.rs`/`svg_bounds.rs` (168), `build_html_ui` (25),
+    `measure_window_heights` (26). Survivor lists: the run's artifacts.
   - [x] Every CI run red from 2026-10-14 to 2026-11-01, for two reasons.
     Shard 3 lost its runner each time (“the runner has received a shutdown
     signal”): the mutant `src/md.rs:763` `cursor += 1` → `*= 1` never
