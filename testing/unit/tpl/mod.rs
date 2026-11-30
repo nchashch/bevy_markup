@@ -66,9 +66,12 @@ fn semistrict_undefined_semantics() {
         TemplateErrorKind::Undefined
     );
     assert_eq!(
-        render_one("{% for x in nope %}{{ x }}{% endfor %}", serde_json::json!({}))
-            .unwrap_err()
-            .kind,
+        render_one(
+            "{% for x in nope %}{{ x }}{% endfor %}",
+            serde_json::json!({})
+        )
+        .unwrap_err()
+        .kind,
         TemplateErrorKind::Undefined
     );
 }
@@ -115,10 +118,19 @@ fn extends_blocks_includes_and_macros() {
 #[test]
 fn recursive_macro_hits_depth_limit_safely() {
     let mut set = TemplateSet::new();
-    set.add("r.html", "{% macro m(n) %}{{ m(n + 1) }}{% endmacro %}{{ m(0) }}")
-        .unwrap();
+    set.add(
+        "r.html",
+        "{% macro m(n) %}{{ m(n + 1) }}{% endmacro %}{{ m(0) }}",
+    )
+    .unwrap();
     let err = set
-        .render("r.html", &BTreeMap::new(), None, RenderLimits::default(), true)
+        .render(
+            "r.html",
+            &BTreeMap::new(),
+            None,
+            RenderLimits::default(),
+            true,
+        )
         .unwrap_err();
     assert_eq!(err.kind, TemplateErrorKind::LimitExceeded);
 }
@@ -153,7 +165,13 @@ fn first_class_fluent_lookup_and_fallback() {
     assert!(set.uses_fluent());
     let data = ctx(serde_json::json!({"hp": 7, "who": "Ada"}));
     let out = set
-        .render("t.html", &data, Some(&MockFluent), RenderLimits::default(), true)
+        .render(
+            "t.html",
+            &data,
+            Some(&MockFluent),
+            RenderLimits::default(),
+            true,
+        )
         .unwrap();
     assert_eq!(
         out,
@@ -163,10 +181,7 @@ fn first_class_fluent_lookup_and_fallback() {
     let out_no_locale = set
         .render("t.html", &data, None, RenderLimits::default(), true)
         .unwrap();
-    assert_eq!(
-        out_no_locale,
-        "<p>hp</p><p>Fallback 7</p><p>missing</p>"
-    );
+    assert_eq!(out_no_locale, "<p>hp</p><p>Fallback 7</p><p>missing</p>");
 }
 
 #[test]
@@ -185,7 +200,13 @@ fn from_import_in_standalone_template_and_errors() {
     )
     .unwrap();
     let out = set
-        .render("ok.html", &BTreeMap::new(), None, RenderLimits::default(), true)
+        .render(
+            "ok.html",
+            &BTreeMap::new(),
+            None,
+            RenderLimits::default(),
+            true,
+        )
         .unwrap();
     assert_eq!(out, "<div class=\"c\"><b>hi</b></div>");
 
@@ -193,25 +214,43 @@ fn from_import_in_standalone_template_and_errors() {
     set.add("bad_tpl.html", "{% from \"nope.html\" import tag %}")
         .unwrap();
     assert_eq!(
-        set.render("bad_tpl.html", &BTreeMap::new(), None, RenderLimits::default(), true)
-            .unwrap_err()
-            .kind,
+        set.render(
+            "bad_tpl.html",
+            &BTreeMap::new(),
+            None,
+            RenderLimits::default(),
+            true
+        )
+        .unwrap_err()
+        .kind,
         TemplateErrorKind::MissingTemplate
     );
     set.add("bad_macro.html", "{% from \"ui.html\" import nope %}")
         .unwrap();
     assert_eq!(
-        set.render("bad_macro.html", &BTreeMap::new(), None, RenderLimits::default(), true)
-            .unwrap_err()
-            .kind,
+        set.render(
+            "bad_macro.html",
+            &BTreeMap::new(),
+            None,
+            RenderLimits::default(),
+            true
+        )
+        .unwrap_err()
+        .kind,
         TemplateErrorKind::MissingTemplate
     );
     set.add("bad_import.html", "{% import \"nope.html\" as n %}")
         .unwrap();
     assert_eq!(
-        set.render("bad_import.html", &BTreeMap::new(), None, RenderLimits::default(), true)
-            .unwrap_err()
-            .kind,
+        set.render(
+            "bad_import.html",
+            &BTreeMap::new(),
+            None,
+            RenderLimits::default(),
+            true
+        )
+        .unwrap_err()
+        .kind,
         TemplateErrorKind::MissingTemplate
     );
 
@@ -221,8 +260,14 @@ fn from_import_in_standalone_template_and_errors() {
     set.add("child.html", "{% extends \"base.html\" %}")
         .unwrap();
     assert_eq!(
-        set.render("child.html", &BTreeMap::new(), None, RenderLimits::default(), true)
-            .unwrap(),
+        set.render(
+            "child.html",
+            &BTreeMap::new(),
+            None,
+            RenderLimits::default(),
+            true
+        )
+        .unwrap(),
         "DEF"
     );
     set.add("inc.html", "{% include \"inc.html\" %}").unwrap();
@@ -284,9 +329,197 @@ fn value_comparisons_truthiness_and_fluent_arg_types() {
         .unwrap();
     let data = ctx(serde_json::json!({"arr": [1, 2]}));
     let rendered = set
-        .render("f.html", &data, Some(&EchoFluent), RenderLimits::default(), true)
+        .render(
+            "f.html",
+            &data,
+            Some(&EchoFluent),
+            RenderLimits::default(),
+            true,
+        )
         .unwrap();
     assert_eq!(rendered, "f=f:1.5,b=b:true");
+}
+
+fn render_plain(src: &str, v: serde_json::Value) -> Result<String, TemplateError> {
+    let mut set = TemplateSet::new();
+    set.add("t.txt", src)?;
+    set.render("t.txt", &ctx(v), None, RenderLimits::default(), false)
+}
+
+/// Integer and float arithmetic, precedence and associativity, saturation at
+/// the `i64` ends, and the errors (division and remainder by zero, a
+/// non-finite result, a non-number operand).
+#[test]
+fn arithmetic_follows_number_types_and_precedence() {
+    let out = render_plain(
+        "{{ 2 + 3 }},{{ 2 - 5 }},{{ 4 * 3 }},{{ 7 / 2 }},{{ 8 / 2 }},{{ 7 % 3 }},\
+         {{ 1.5 + 1 }},{{ 3 - 0.5 }},{{ 2 * 0.25 }},{{ 1 / 4.0 }},{{ 7.5 % 2 }},\
+         {{ -3 }},{{ -n }},{{ -x }},{{ 1 + 2 * 3 }},{{ (1 + 2) * 3 }},{{ 10 - 4 - 3 }},\
+         {{ 2 * 3 % 4 }},{{ 12 / 2 / 3 }},{{ n * n - n }}",
+        serde_json::json!({"n": 4, "x": 1.25}),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        "5,-3,12,3.5,4,1,2.5,2.5,0.5,0.25,1.5,-3,-4,-1.25,7,9,3,2,2,12"
+    );
+
+    let out = render_plain(
+        "{{ max + 1 }},{{ max * 2 }},{{ min - 1 }},{{ min }},{{ 0 }},{{ 10 }},{{ -10 }},{{ 1234567890 }},{{ min % -1 }}",
+        serde_json::json!({"max": i64::MAX, "min": i64::MIN}),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        "9223372036854775807,9223372036854775807,-9223372036854775808,\
+         -9223372036854775808,0,10,-10,1234567890,0"
+    );
+
+    for (src, needle) in [
+        ("{{ 1 / 0 }}", "division by zero"),
+        ("{{ 1 % 0 }}", "remainder by zero"),
+        ("{{ 1.0 / 0.0 }}", "division by zero"),
+        ("{{ 1.5 % 0.0 }}", "remainder by zero"),
+        ("{{ big * big }}", "non-finite"),
+        ("{{ \"a\" + 1 }}", "numbers only"),
+        ("{{ 1 - s }}", "numbers only"),
+        ("{{ flag * 2 }}", "numbers only"),
+    ] {
+        let err = render_plain(
+            src,
+            serde_json::json!({"big": 1e300, "s": "x", "flag": true}),
+        )
+        .expect_err(src)
+        .to_string();
+        assert!(err.contains(needle), "{src}: {err}");
+    }
+}
+
+/// Number and string literals: escapes, both quote kinds, an unknown escape
+/// kept as written, and the literal errors.
+#[test]
+fn literals_lex_numbers_and_escapes() {
+    let out = render_plain(
+        r#"{{ 1.25 }}|{{ 007 }}|{{ "a\nb\tc\rd" }}|{{ 'it\'s' }}|{{ "q\"q" }}|{{ "b\\s" }}|{{ "\q" }}|{{ "é\é" }}|{{ "nul\0" }}"#,
+        serde_json::json!({}),
+    )
+    .unwrap();
+    assert_eq!(out, "1.25|7|a\nb\tc\rd|it's|q\"q|b\\s|\\q|é\\é|nul\0");
+    // Operators right after a number, without spaces.
+    assert_eq!(
+        render_plain("{{1-2}},{{3*4}},{{1.5-1}}", serde_json::json!({})).unwrap(),
+        "-1,12,0.5"
+    );
+
+    for (src, needle) in [
+        ("{{ 99999999999999999999 }}", "invalid integer literal"),
+        // A `.` after an integer is a field access, not a fraction.
+        ("{{ 1.x }}", "undefined variable `<expression>.x`"),
+        // The tag scanner skips quoted text, so an unterminated string
+        // leaves the tag open.
+        ("{{ \"open }}", "unclosed `{{`"),
+        ("{{ \"esc\\\" }}", "unclosed `{{`"),
+    ] {
+        let err = render_plain(src, serde_json::json!({}))
+            .expect_err(src)
+            .to_string();
+        assert!(err.contains(needle), "{src}: {err}");
+    }
+}
+
+/// `| json` writes compact JSON with every escape JSON needs; under HTML
+/// autoescaping it also escapes the markup characters, so the result is
+/// safe inside a quoted attribute.
+#[test]
+fn json_output_escapes_for_json_and_for_html() {
+    let data = serde_json::json!({"v": {
+        "a": [1, -2, 2.5, true, false, null],
+        "s": "q\"b\\n\nr\rt\tb\u{8}f\u{c}c\u{1}\u{1f} </&'>",
+    }});
+    let plain = render_plain("{{ v | json }}", data.clone()).unwrap();
+    assert_eq!(
+        plain,
+        r#"{"a":[1,-2,2.5,true,false,null],"s":"q\"b\\n\nr\rt\tb\bf\fc\u0001\u001f </&'>"}"#
+    );
+    let html = render_one("{{ v | json }}", data).unwrap();
+    assert_eq!(
+        html,
+        "{&quot;a&quot;:[1,-2,2.5,true,false,null],&quot;s&quot;:&quot;q\\&quot;b\\\\n\\nr\\rt\\tb\\bf\\fc\\u0001\\u001f \
+         &lt;&#x2f;&amp;&#x27;&gt;&quot;}"
+    );
+    // A non-finite float (only an app's `TemplateValue` can hold one) is
+    // JSON's `null`.
+    let mut set = TemplateSet::new();
+    set.add("t.txt", "{{ n | json }},{{ i | json }}").unwrap();
+    let vars = BTreeMap::from([
+        ("n".to_string(), TemplateValue::from(f64::NAN)),
+        ("i".to_string(), TemplateValue::from(f64::INFINITY)),
+    ]);
+    assert_eq!(
+        set.render("t.txt", &vars, None, RenderLimits::default(), false)
+            .unwrap(),
+        "null,null"
+    );
+    // Plain text output escapes the same characters, the JSON escapes aside.
+    assert_eq!(
+        render_one(
+            "{{ s }}",
+            serde_json::json!({"s": "<a href=\"/x\">'&'</a>"})
+        )
+        .unwrap(),
+        "&lt;a href=&quot;&#x2f;x&quot;&gt;&#x27;&amp;&#x27;&lt;&#x2f;a&gt;"
+    );
+}
+
+/// Equality across types (ints and floats compare by value, nothing else
+/// converts) and truthiness of every value kind.
+#[test]
+fn equality_and_truthiness_by_type() {
+    let out = render_plain(
+        "{{ 1 == 2.0 }},{{ 2.0 == 2 }},{{ 2 == 2.5 }},{{ 1 == \"1\" }},{{ true == 1 }},\
+         {{ null == false }},{{ \"a\" == \"b\" }},{{ l == m }},{{ a == b }},{{ 1 != 2 }},\
+         {{ e == e }},{{ true == false }},{{ 1.5 == 2.5 }}",
+        serde_json::json!({"l": [1], "m": [2], "a": {"k": 1}, "b": {"k": 2}, "e": null}),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        "false,true,false,false,false,false,false,false,false,true,true,false,false"
+    );
+
+    let truth = render_plain(
+        "{% for v in vals %}{% if v %}T{% else %}F{% endif %}{% endfor %}",
+        serde_json::json!({"vals": [0, 1, -1, 0.0, 0.5, "", "x", [], [0], {}, {"k": 0}, null, true, false]}),
+    )
+    .unwrap();
+    assert_eq!(truth, "FTTFTFTFTFTFTF");
+}
+
+/// `{% raw %}` keeps template syntax verbatim up to the first `endraw` tag
+/// (any spacing), and its trim markers trim around it.
+#[test]
+fn raw_blocks_end_at_the_first_endraw_tag() {
+    let cases = [
+        ("{% raw %}{{ x }}{% if %}{% endraw %}", "{{ x }}{% if %}"),
+        ("{% raw %}a{%endraw%}b", "ab"),
+        ("{% raw %}a{%   endraw   %}b", "ab"),
+        ("[{% raw %} {{ x }} {%- endraw -%}  ]", "[ {{ x }}]"),
+        ("{% raw %}{% endrawx %}{% endraw %}", "{% endrawx %}"),
+        ("{% raw %}{% {% endraw %}!", "{% !"),
+        ("{% raw %}a{% endraw %}{% raw %}b{% endraw %}", "ab"),
+        // A tag with nothing inside (`{%%}`, and `{%-%}`, whose `-` is the
+        // left trim marker, not a right one) is raw text.
+        ("{% raw %}a{%%}b{% endraw %}", "a{%%}b"),
+        ("{% raw %}a{%-%}b{% endraw %}", "a{%-%}b"),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(
+            render_plain(src, serde_json::json!({})).as_deref(),
+            Ok(expected),
+            "{src}"
+        );
+    }
+    assert!(render_plain("{% raw %}{{ x }}", serde_json::json!({})).is_err());
 }
 
 proptest::proptest! {

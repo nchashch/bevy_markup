@@ -67,15 +67,13 @@ fn absent_or_invalid_payload_is_null() {
 
 #[test]
 fn unknown_triggers_and_empty_names_are_skipped() {
-    let parsed =
-        bindings(r#"<div data-on-drag="x" data-on-click="" data-on-press="  "></div>"#);
+    let parsed = bindings(r#"<div data-on-drag="x" data-on-click="" data-on-press="  "></div>"#);
     assert!(parsed.is_empty());
 }
 
 #[test]
 fn entities_are_decoded_in_names_and_payloads() {
-    let parsed =
-        bindings(r#"<div data-on-click="a &amp; b" data-with='{"s": "x &lt; y"}'></div>"#);
+    let parsed = bindings(r#"<div data-on-click="a &amp; b" data-with='{"s": "x &lt; y"}'></div>"#);
     assert_eq!(parsed[0].name, "a & b");
     assert_eq!(parsed[0].payload["s"], "x < y");
 }

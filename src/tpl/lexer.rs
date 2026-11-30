@@ -110,13 +110,19 @@ pub fn lex(
             continue;
         }
 
-        let tokens = lex_inner(name, &source[inner_start..inner_end], max_tokens - total_tokens)?;
+        let tokens = lex_inner(
+            name,
+            &source[inner_start..inner_end],
+            max_tokens - total_tokens,
+        )?;
         total_tokens += tokens.len();
 
         if kind == b'%' && matches!(tokens.as_slice(), [Token::Ident(kw)] if kw == "raw") {
             let raw_start = end + 2;
             let (raw_end, after_endraw, endraw_trim_right) = find_endraw(source, raw_start)
-                .ok_or_else(|| TemplateError::syntax(format!("{name}: unclosed `{{% raw %}}` block")))?;
+                .ok_or_else(|| {
+                    TemplateError::syntax(format!("{name}: unclosed `{{% raw %}}` block"))
+                })?;
             let raw_text = &source[raw_start..raw_end];
             push_text(&mut chunks, raw_text, trim_right);
             trim_next_leading = endraw_trim_right;
@@ -136,7 +142,11 @@ pub fn lex(
 }
 
 fn push_text(chunks: &mut Vec<Chunk>, text: &str, trim_leading: bool) {
-    let text = if trim_leading { text.trim_start() } else { text };
+    let text = if trim_leading {
+        text.trim_start()
+    } else {
+        text
+    };
     if text.is_empty() {
         return;
     }
@@ -328,7 +338,10 @@ fn lex_number(name: &str, input: &str, start: usize) -> Result<(Token, usize), T
             i += 1;
         }
         let num: f64 = input[start..i].parse().map_err(|_| {
-            TemplateError::syntax(format!("{name}: invalid float literal `{}`", &input[start..i]))
+            TemplateError::syntax(format!(
+                "{name}: invalid float literal `{}`",
+                &input[start..i]
+            ))
         })?;
         if !num.is_finite() {
             return Err(TemplateError::syntax(format!(

@@ -135,8 +135,7 @@ fn passes_raw_html_through() {
         html.contains("before <span class=\"hl\">marked</span> after"),
         "{html}"
     );
-    let html =
-        to_html("text\n\n<div data-on-click=\"buy\" class=\"action\">Buy</div>\n\ntail\n");
+    let html = to_html("text\n\n<div data-on-click=\"buy\" class=\"action\">Buy</div>\n\ntail\n");
     assert!(
         html.contains("<div data-on-click=\"buy\" class=\"action\">Buy</div>"),
         "{html}"

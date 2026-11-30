@@ -31,9 +31,7 @@ fn magnitude(expr: &CalcExpr) -> f32 {
         CalcExpr::Val(v) => val(v),
         CalcExpr::Sum(a, b) => magnitude(a).max(magnitude(b)),
         CalcExpr::Product(k, inner) => k.abs().max(magnitude(inner)),
-        CalcExpr::Min(args) | CalcExpr::Max(args) => {
-            args.iter().map(magnitude).fold(0.0, f32::max)
-        }
+        CalcExpr::Min(args) | CalcExpr::Max(args) => args.iter().map(magnitude).fold(0.0, f32::max),
     }
 }
 

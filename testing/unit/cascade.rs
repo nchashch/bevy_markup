@@ -317,8 +317,7 @@ fn comma_list_matches_each_selector_with_its_own_specificity() {
 
 #[test]
 fn universal_loses_to_everything_and_unsupported_selectors_are_skipped() {
-    let css =
-        "* { color: red } p { color: green } div p { color: blue } p:hover { color: blue }";
+    let css = "* { color: red } p { color: green } div p { color: blue } p:hover { color: blue }";
     assert_eq!(color(css, &element("p", None, &[])), Some(GREEN));
     assert_eq!(color(css, &element("span", None, &[])), Some(RED));
 }
@@ -757,12 +756,7 @@ fn sibling_combinators_match_preceding_siblings() {
     );
     // `+` does not reach past the adjacent sibling.
     assert!(
-        !selector(".page + p").matches(
-            &element("p", None, &[]),
-            Pseudo::default(),
-            &[],
-            &state
-        ),
+        !selector(".page + p").matches(&element("p", None, &[]), Pseudo::default(), &[], &state),
         "the page section is not adjacent"
     );
     // `~`: any preceding sibling.
@@ -803,19 +797,11 @@ fn sibling_combinators_match_preceding_siblings() {
     // (`:hover` on it) — a flip on the sibling may change this
     // element (the sibling's parts wildcarded).
     let sheet = owned_sheet(".hot:hover + p { color: #00ff00 }");
-    assert!(HtmlStyles::from_sheet(&sheet).pseudo_reactive(
-        &element("p", None, &[]),
-        &[],
-        &state
-    ));
+    assert!(HtmlStyles::from_sheet(&sheet).pseudo_reactive(&element("p", None, &[]), &[], &state));
     // A sibling keyed by class only (no pseudo) isn't: a flip on the
     // sibling can't change the match.
     let sheet = owned_sheet(".hot + p { color: #00ff00 }");
-    assert!(!HtmlStyles::from_sheet(&sheet).pseudo_reactive(
-        &element("p", None, &[]),
-        &[],
-        &state
-    ));
+    assert!(!HtmlStyles::from_sheet(&sheet).pseudo_reactive(&element("p", None, &[]), &[], &state));
 }
 
 #[test]
@@ -830,18 +816,8 @@ fn attribute_selectors_match_data_attributes() {
     assert!(selector("p[data-kind]").matches(&element, Pseudo::default(), &[], &state));
     assert!(!selector("p[data-missing]").matches(&element, Pseudo::default(), &[], &state));
     // Value.
-    assert!(selector("p[data-kind=\"magic\"]").matches(
-        &element,
-        Pseudo::default(),
-        &[],
-        &state
-    ));
-    assert!(!selector("p[data-kind=\"other\"]").matches(
-        &element,
-        Pseudo::default(),
-        &[],
-        &state
-    ));
+    assert!(selector("p[data-kind=\"magic\"]").matches(&element, Pseudo::default(), &[], &state));
+    assert!(!selector("p[data-kind=\"other\"]").matches(&element, Pseudo::default(), &[], &state));
     // Single quotes.
     assert!(selector("p[data-kind='magic']").matches(&element, Pseudo::default(), &[], &state));
     // A non-data attribute drops the rule (the crate's element model
@@ -881,9 +857,8 @@ fn unsupported_selectors_are_skipped() {
 /// track counts; a declaration without areas is `None`.
 #[test]
 fn grid_areas_bounds_and_implied_tracks() {
-    let style = declared(
-        "display: grid; grid-template-areas: \"logo nav\" \"main side\" \"main foot\";",
-    );
+    let style =
+        declared("display: grid; grid-template-areas: \"logo nav\" \"main side\" \"main foot\";");
     let names = style.layout.grid_names.clone().expect("areas");
     assert_eq!(names.implied_rows, 3);
     assert_eq!(names.implied_columns, 2);
@@ -995,9 +970,8 @@ fn repeat_names_register() {
 
     // A name on both sides of a merged boundary counts once: `3 a`
     // resolves to the third occurrence (the second track's end).
-    let style = declared(
-        "display: grid; grid-template-columns: repeat(2, [a] 1fr [a]); grid-column: 3 a",
-    );
+    let style =
+        declared("display: grid; grid-template-columns: repeat(2, [a] 1fr [a]); grid-column: 3 a");
     let names = style.layout.grid_names.expect("line names");
     assert_eq!(names.columns["a"], &[1, -3, 2, -2, 3, -1]);
     let line = names.line(Axis::Column, Side::Start, "a", Some(3));
@@ -1032,12 +1006,10 @@ fn later_grid_declarations_reset_names() {
         style.layout.grid_names.map(|names| names.rows.is_empty()),
         Some(true)
     );
-    let style =
-        declared("display: grid; grid-template-areas: \"x y\"; grid-template-areas: none");
+    let style = declared("display: grid; grid-template-areas: \"x y\"; grid-template-areas: none");
     let names = style.layout.grid_names.expect("table");
     assert!(names.areas.is_empty() && names.implied_rows == 0);
-    let style =
-        declared("display: grid; grid-template-areas: \"x y\"; grid-template: 1fr / 1fr");
+    let style = declared("display: grid; grid-template-areas: \"x y\"; grid-template: 1fr / 1fr");
     let names = style.layout.grid_names.expect("table");
     assert!(names.areas.is_empty() && names.rows.is_empty() && names.columns.is_empty());
 }
@@ -1535,9 +1507,8 @@ fn exponential_function_nesting_is_rejected() {
             ")".repeat(depth - 1)
         )
     };
-    let calc_var = |depth: usize| {
-        (1..depth).fold("var(--x)".to_owned(), |v, _| format!("calc({v} - 1px)"))
-    };
+    let calc_var =
+        |depth: usize| (1..depth).fold("var(--x)".to_owned(), |v, _| format!("calc({v} - 1px)"));
     for (name, shape) in [
         ("light-dark", &light_dark as &dyn Fn(usize) -> String),
         ("custom-property light-dark", &custom),
@@ -1769,9 +1740,8 @@ fn unsupported_shorthand_sides_drop_the_whole_declaration() {
             &ElementState::default(),
         )
     };
-    let style = get(
-        "p { display: grid; grid-column: 2 / 3 } p { display: grid; grid-column: span x / 5 }",
-    );
+    let style =
+        get("p { display: grid; grid-column: 2 / 3 } p { display: grid; grid-column: span x / 5 }");
     assert_eq!(style.layout.grid_column[0], Some(GridLineDecl::Line(2)));
     assert_eq!(style.layout.grid_column[1], Some(GridLineDecl::Line(3)));
 
@@ -1982,10 +1952,7 @@ fn inherit_initial_unset_clear_the_field() {
     let style = get("p { margin: calc(1em + 2px) } p { margin: unset }");
     assert!(style.calc.iter().all(|(p, _)| !matches!(
         p,
-        CalcProp::MarginTop
-            | CalcProp::MarginRight
-            | CalcProp::MarginBottom
-            | CalcProp::MarginLeft
+        CalcProp::MarginTop | CalcProp::MarginRight | CalcProp::MarginBottom | CalcProp::MarginLeft
     )));
     // A shorthand's keyword owns its own sides only (G31: mapping
     // both `margin` and `inset` to all eight dropped the other
@@ -2036,9 +2003,8 @@ fn inherit_initial_unset_clear_the_field() {
     assert_eq!(style.outline.offset, None, "outline-offset resets");
     // A keyword after the reset keeps working (the keep-earlier rule
     // must not resurrect the old value).
-    let style = get(
-        "p { pointer-events: none } p { pointer-events: initial } p { pointer-events: none }",
-    );
+    let style =
+        get("p { pointer-events: none } p { pointer-events: initial } p { pointer-events: none }");
     assert_eq!(style.pointer_events, Some(false));
 }
 
@@ -2163,9 +2129,7 @@ fn calc_resolution_is_finite_and_bounded() {
     for (prop, expr) in &style.calc {
         let value = expr.resolve(&basis, prop.horizontal());
         assert!(
-            value.is_none_or(
-                |v| v.is_finite() && v.abs() <= crate::css::value::MAX_CSS_MAGNITUDE
-            ),
+            value.is_none_or(|v| v.is_finite() && v.abs() <= crate::css::value::MAX_CSS_MAGNITUDE),
             "{prop:?}: {value:?}"
         );
     }
@@ -2613,8 +2577,7 @@ fn border_sides_and_ignored_border_image_parts() {
         sides("border-left-width: 4px"),
         [None, None, None, Some(4.0)]
     );
-    let style =
-        declared("border-image-width: 9px; border-image-outset: 3px; border-width: 2px");
+    let style = declared("border-image-width: 9px; border-image-outset: 3px; border-width: 2px");
     assert_eq!(style.border_width, [Some(2.0); 4]);
     assert!(style.border_image.is_none(), "{:?}", style.border_image);
 }
@@ -2946,8 +2909,7 @@ fn radius_border_color_z_index_and_pointer_events() {
         BorderRadius::all((Val::Px(9.0), Val::Px(9.0)))
     );
 
-    let colors =
-        declared("border-color: #ff0000 green; border-left-color: #0000ff").border_color;
+    let colors = declared("border-color: #ff0000 green; border-left-color: #0000ff").border_color;
     assert_eq!(
         colors,
         [
@@ -3144,12 +3106,7 @@ fn structural_pseudos_match_the_state() {
         &[],
         &state
     ));
-    assert!(selector("p:empty").matches(
-        &element("p", None, &[]),
-        Pseudo::default(),
-        &[],
-        &state
-    ));
+    assert!(selector("p:empty").matches(&element("p", None, &[]), Pseudo::default(), &[], &state));
     assert!(selector("p:focus-within").matches(
         &element("p", None, &[]),
         Pseudo::default(),

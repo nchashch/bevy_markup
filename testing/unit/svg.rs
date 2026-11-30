@@ -668,9 +668,7 @@ fn accepted_depths_fit_a_two_megabyte_stack() {
         // (which aborts the process before this line). Each case is a
         // real chain at the limit, not an empty document.
         assert!(
-            levels.len() > 1
-                && depth <= svg_bounds::MAX_DEPTH
-                && depth > svg_bounds::MAX_DEPTH / 2,
+            levels.len() > 1 && depth <= svg_bounds::MAX_DEPTH && depth > svg_bounds::MAX_DEPTH / 2,
             "{name}: {} levels, depth {depth}: {outcome:?}",
             levels.len()
         );
@@ -821,8 +819,7 @@ fn costly_documents_exceed_the_budget() {
     let nested = |open: &str, close: &str, n: usize, side: u32| {
         open.repeat(n) + &format!("<rect width='{side}' height='{side}'/>") + &close.repeat(n)
     };
-    let mut clips =
-        "<clipPath id='c0'><rect width='2048' height='2048'/></clipPath>".to_string();
+    let mut clips = "<clipPath id='c0'><rect width='2048' height='2048'/></clipPath>".to_string();
     for i in 1..=30 {
         clips += &format!(
             "<clipPath id='c{i}' clip-path='url(#c{})'><rect width='2048' height='2048'/></clipPath>",

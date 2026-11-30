@@ -22,7 +22,7 @@ The library's promise is that HTML/CSS/Fluent behave as an author expects and th
 | Lints | examples' content (locales, templates, CSS); library source (no prints, no file writes) | `tests/content_lint.rs`, `tests/source_lint.rs` | every push |
 | Golden images | rendered scenes vs references on lavapipe | `tests/golden.rs`, `scripts/golden.sh` | nightly (ignored locally without the flag) |
 | Fuzzing | cargo-fuzz `css`/`html`/`ftl` (15 min each, corpora persisted), honggfuzz, fuzzcheck, test-fuzz; corpus replay | `fuzz/`, `honggfuzz/`, `fuzzcheck/`, `test-fuzz/`, `tests/fuzz_corpus.rs` | nightly |
-| Mutation | cargo-mutants, sharded | `mutants.yml` | scheduled |
+| Mutation | cargo-mutants, 5 groups in 20 shards (`scripts/mutants-groups.sh`) | `mutants.yml` | scheduled |
 | Coverage | line coverage per testing layer | `scripts/coverage.py` | nightly |
 | Performance | criterion and divan suites (incl. the selector-heavy `selectors` workload); hotpath policy | `benches/`, `hotpath/policy.toml` | nightly |
 | Visual / agent | screenshots and playtests of the examples | `--features dev-tools`, bevy_mcp_harness | by hand |

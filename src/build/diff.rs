@@ -416,12 +416,12 @@ pub(super) fn update_children(
                                 if let Some(handle) = spec.handle {
                                     // The window key moves with the handle (bug_0169).
                                     let key = spec.window_key;
-                                    commands
-                                        .entity(child)
-                                        .queue(move |mut entity: EntityWorldMut| {
+                                    commands.entity(child).queue(
+                                        move |mut entity: EntityWorldMut| {
                                             put(&mut entity, Some(DomNode(handle)));
                                             put(&mut entity, key.map(WindowKey));
-                                        });
+                                        },
+                                    );
                                 }
                                 refresh_cached_handles(commands, child, spec, tree);
                             }
@@ -543,11 +543,8 @@ fn refresh_cached_handles(commands: &mut Commands, entity: Entity, spec: &NodeSp
         }
         for (&child, child_spec) in owned.iter().zip(&spec.children) {
             let child_spec = child_spec.spec();
-            let (handle, key, spacer) = (
-                child_spec.handle,
-                child_spec.window_key,
-                child_spec.spacer,
-            );
+            let (handle, key, spacer) =
+                (child_spec.handle, child_spec.window_key, child_spec.spacer);
             if handle.is_some() || key.is_some() || spacer.is_some() {
                 commands
                     .entity(child)

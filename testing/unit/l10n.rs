@@ -27,8 +27,8 @@ fn markdown_substitution() {
     // `parse_args` before fluent formatted them (escaping again here
     // double-escaped `O'Brien & Co`).
     let entry = cache.messages.get("greet").expect("greet cached");
-    let html = substitute(entry, "Hello \u{2068}&lt;em&gt;*&lt;/em&gt;\u{2069}.")
-        .expect("substituted");
+    let html =
+        substitute(entry, "Hello \u{2068}&lt;em&gt;*&lt;/em&gt;\u{2069}.").expect("substituted");
     assert!(
         html.contains("&lt;em&gt;*&lt;/em&gt;"),
         "the pre-escaped value lands as-is: {html}"
@@ -55,8 +55,7 @@ const ITEMS: &str = "items = { $n ->\n    [one] one item\n   *[other] { $n } ite
 /// Text dense in markup characters and entity look-alikes (`&lt;`
 /// typed as text), plus arbitrary characters other than the bidi
 /// isolation marks `translate` strips.
-const MARKUP_TEXT: &str =
-    "(&lt;|&gt;|&amp;|&quot;|&#39;|[<>&\"';# a-z]|[^\u{2068}\u{2069}]){0,24}";
+const MARKUP_TEXT: &str = "(&lt;|&gt;|&amp;|&quot;|&#39;|[<>&\"';# a-z]|[^\u{2068}\u{2069}]){0,24}";
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
@@ -217,12 +216,10 @@ fn code_span_args_escape_once_per_value() {
     // value, the conversion decodes it in code and push_html escapes
     // it again; raw values injected markup, review_0003 G01).
     let dom = crate::template::HtmlDocument::parse(
-        r#"<p data-l10n-id="cmd" data-l10n-args='{"cmd":"a & b","os":"linux"}'></p>"#
-            .to_owned(),
+        r#"<p data-l10n-id="cmd" data-l10n-args='{"cmd":"a & b","os":"linux"}'></p>"#.to_owned(),
     )
     .unwrap();
-    let resource =
-        std::sync::Arc::new(fluent::FluentResource::try_new(source.to_owned()).unwrap());
+    let resource = std::sync::Arc::new(fluent::FluentResource::try_new(source.to_owned()).unwrap());
     let mut concurrent =
         fluent::concurrent::FluentBundle::new_concurrent(vec!["en-US".parse().unwrap()]);
     concurrent.add_resource(resource).unwrap();
@@ -554,6 +551,12 @@ fn fluent_lookup_unwraps_single_markdown_paragraph() {
     assert_eq!(inline, r#"Hello <strong class="markdown">Ada</strong>!"#);
 
     let multi = lb.format("multi", &[]).unwrap();
-    assert!(multi.contains(r#"<p class="markdown">First para.</p>"#), "{multi}");
-    assert!(multi.contains(r#"<p class="markdown">Second para.</p>"#), "{multi}");
+    assert!(
+        multi.contains(r#"<p class="markdown">First para.</p>"#),
+        "{multi}"
+    );
+    assert!(
+        multi.contains(r#"<p class="markdown">Second para.</p>"#),
+        "{multi}"
+    );
 }

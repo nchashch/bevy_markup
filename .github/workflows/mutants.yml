@@ -1,7 +1,8 @@
-# Twice-weekly mutation testing (AGENTS.md Testing TODO 6), sharded so each job
-# fits the runner's time limit. Informational: it never fails on surviving
-# mutants (some are documented equivalents); survivors are listed in each
-# shard's job summary and uploaded, to be triaged into tests or notes.
+# Twice-weekly mutation testing (AGENTS.md Testing TODO 6), in groups and
+# shards (scripts/mutants-groups.sh) so each job fits the runner's time
+# limit. Informational: it never fails on surviving mutants (some are
+# documented equivalents); survivors are listed in each shard's job summary
+# and uploaded, to be triaged into tests or notes.
 # `--in-place` mutates the disposable checkout (no tree copies, unlike
 # scripts/mutants.sh locally). Fast settings as in scripts/mutants.sh: the
 # `mutants` profile, dynamic Bevy, and only the tests that run get built
@@ -23,16 +24,31 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  mutants:
-    # 8 shards: at ~25 s per mutant, 4 shards of ~820 mutants no longer fit
-    # the 300 min limit (2026-11-01).
-    name: Mutants shard ${{ matrix.shard }}/8
+  plan:
+    name: Plan the shards
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: matrix
+        run: echo "matrix=$(scripts/mutants-groups.sh matrix)" >> "$GITHUB_OUTPUT"
+
+  mutants:
+    # Groups (scripts/mutants-groups.sh): each mutates one part of the
+    # library and runs only the test binaries that test it, with the features
+    # its code needs (`svg` for the SVG loader, `text-input` for the build and
+    # signals). 20 shards in all, GitHub's concurrent-job limit: one 8-shard
+    # run over the whole library outgrew the 300 min limit (2026-11-15 on,
+    # ~930 mutants a shard) and mutated the SVG code without its feature.
+    name: Mutants ${{ matrix.group }} ${{ matrix.shard }}/${{ matrix.shards }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7
       - name: Free disk space (full-Bevy test builds are large)
@@ -55,7 +71,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-mutants
-      - name: Mutate and test (unit tests, vectors and oracles, state machine)
+      - name: Mutate and test (${{ matrix.group }})
         # Caps each test binary's address space at 8 GB (the build is not
         # capped). A mutant that allocates without bound, such as
         # `cursor += 1` -> `*= 1` in md.rs's paragraph scan, then aborts in
@@ -65,12 +81,11 @@ jobs:
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: prlimit --as=8589934592 --
         run: |
+          mapfile -t args < <(scripts/mutants-groups.sh args ${{ matrix.group }})
           status=0
-          cargo mutants --in-place --shard ${{ matrix.shard }}/8 \
-            --profile mutants --cargo-arg=--features=bevy/dynamic_linking \
-            -e testing/fuzz_glue.rs -e src/lib.rs \
-            --cargo-arg=--lib --cargo-arg=--test=html_ui --cargo-arg=--test=stateful \
-            --minimum-test-timeout 120 -o target || status=$?
+          cargo mutants --in-place --shard ${{ matrix.shard }}/${{ matrix.shards }} \
+            --profile mutants "${args[@]}" \
+            --minimum-test-timeout 60 -o target || status=$?
           echo "cargo mutants exit status: $status"
           # 0: all caught; 2: survivors; 3: timeouts. Anything else is a setup error.
           case $status in 0|2|3) ;; *) exit "$status" ;; esac
@@ -78,7 +93,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "### Mutants shard ${{ matrix.shard }}/8"
+            echo "### Mutants ${{ matrix.group }} ${{ matrix.shard }}/${{ matrix.shards }}"
             for kind in missed timeout; do
               file=target/mutants.out/$kind.txt
               if [ -s "$file" ]; then
@@ -92,6 +107,11 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: mutants-shard-${{ matrix.shard }}
-          path: target/mutants.out/
+          name: mutants-${{ matrix.group }}-${{ matrix.shard }}
+          # The outcome lists and JSON only: the per-mutant logs and diffs
+          # were ~30 MB a shard (slow to download for triage). Rerun a
+          # survivor locally (scripts/mutants.sh --group) for its log.
+          path: |
+            target/mutants.out/*.txt
+            target/mutants.out/*.json
           if-no-files-found: ignore

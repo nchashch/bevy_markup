@@ -504,7 +504,8 @@ tests/
                    `--features fuzzing`: the SVG stages through `fuzz::svg_*` glue plus
                    inline/`<img>` frame workloads, `benches/shared/svg.rs`; reports as
                    artifacts, not a gate; fuzz on pinned BEVY_MARKUP_NIGHTLY)
-  mutants.yml      twice-weekly mutation testing, 8 shards, --in-place, fast settings, informational
+  mutants.yml      twice-weekly mutation testing in groups (scripts/mutants-groups.sh), 20 shards,
+                   --in-place, fast settings, informational
   cache.yml        builds the shared `mutants`, `fuzz` and `bench` (both harnesses)
                    dependency caches once (push to main, daily); scheduled jobs only
                    restore them (see Testing, CI)
@@ -512,7 +513,10 @@ scripts/
   browser_oracle.py  headless Chromium → tests/vectors/*/browser.json (stdlib Python only)
   fluent_oracle.sh   @fluent/dom in jsdom → tests/vectors/*/fluent.html (Node + npm;
                      pinned packages in fluent-oracle/, node_modules gitignored)
-  mutants.sh         mutation testing (cargo-mutants), fast settings + cache parking; see Testing TODO 6
+  mutants.sh         mutation testing (cargo-mutants), fast settings + cache parking; `--group <name>`
+                     runs one of CI's groups; see Testing TODO 6
+  mutants-groups.sh  the mutation groups (files, test binaries, features, CI shards), shared by
+                     mutants.yml, cache.yml and mutants.sh
   coverage.py        line coverage of src/ per testing layer and merged (cargo-llvm-cov);
                      the `benchmarks` layers cover what the criterion + divan benches
                      exercise (see Testing)
@@ -1616,8 +1620,9 @@ known gaps:
     (fixed: depth-first), and Unicode-whitespace collapsing of NBSP/U+3000
     (fixed: ASCII whitespace only). CSS/FTL grammars remain open.
 - [ ] **6. Mutation testing** (measures vector strength): `scripts/mutants.sh`
-  (default: unit + html_ui + stateful, like CI; `--full` adds the property
-  suites; `--file src/x.rs` narrows). Results in `target/mutants.out/` (not
+  (`--group <name>`: one of CI's groups, below; default: unit + html_ui +
+  stateful over the whole library; `--full` adds the property suites;
+  `--file src/x.rs` narrows). Results in `target/mutants.out/` (not
   committed, overwritten per run — copy survivors here), reruns skip caught
   mutants (`--iterate`). The script parks the fuzz caches (cargo-mutants
   copies the tree, ignoring nested `.gitignore`s) and restores them on exit.
@@ -1646,10 +1651,74 @@ known gaps:
   without debug info (4.6 s vs 4.2 s rebuild of all targets, 68 s vs 65 s
   cold). The main CI job is ~3–4 min with a warm cache (build 37 s, tests
   ~38 s).
-  - [ ] Complete a `--full` run locally, or read the CI results (twice weekly)
-    (`mutants.yml`: unit + html_ui + stateful, 8 shards; survivors in each
-    shard's job summary and the `mutants-shard-N` artifacts). Line numbers
+  - [ ] Read the CI results (twice weekly; survivors in each shard's job
+    summary and the `mutants-<group>-<shard>` artifacts, outcome lists only).
+    Since 2026-11-30 `mutants.yml` runs groups (`scripts/mutants-groups.sh`):
+    each mutates one part of the library and runs only the test binaries
+    that test it, with the features its code needs — `css` (`src/css/`,
+    cascade, style, fonts: lib, html_ui, quickcheck, selector_model),
+    `templates` (`src/tpl/`, template, md, ftl_check, l10n, html: lib,
+    html_ui, content_lint), `build` (`src/build/`, rebuild, nine_slice:
+    lib, html_ui, stateful, layout_properties; `text-input`),
+    `interaction` (anchor, canvas, custom_elements, focus, signals,
+    tooltips: lib, html_ui, signals, canvas, signal_properties;
+    `text-input`), `svg` (svg, svg_bounds: lib, html_ui, content_lint;
+    `svg`). 20 shards (GitHub's concurrent-job limit), sized for ~2.5 h
+    each from measured test times (in the script); `properties` (7.5 s)
+    and `windowing_model` (14 s) are left out of CI for time. Line numbers
     below are from `e1b910c`.
+  - [x] Triage of the runs 2026-11-03 to 11-29 (`41709521269` …
+    `46254681411`, at `28d1ca8` last; none had been read):
+    - **The 11-03 and 11-04 results were false.** They reported ~110
+      survivors with every shard green, but
+      `cascade::tests::the_pre_scan_never_undercounts_the_tokenizer`
+      failed for 397 of shard 0's 437 mutants whatever they changed (366 of
+      its 421 "caught" were caught by that test alone; bug_0184's seed).
+      From 11-08, with it passing, the survivors were ~1,100–2,000: the
+      real picture, not a regression.
+    - **The single run outgrew its limit.** Mutants grew 3,496 (11-04) →
+      7,438 (11-29) with the SVG loader, the CSS parser and the template
+      engine; at ~930 a shard and ~25 s each, 2–6 of 8 shards were cancelled
+      at 300 min in every run from 11-15 on (11-11 was the last complete
+      one: 1,494 missed, 74 timeouts). 107 timeouts cost ~130 s each:
+      mostly endless scans in ftl_check, template and md, which time out
+      correctly.
+    - **Part of the count was the setup.** `svg.rs`/`svg_bounds.rs` compile
+      only with `--features svg`, which the job never enabled: all their
+      mutants (612 on 11-29, ~2.6 h of shard time) built the same library
+      and survived. The `interaction` files (153) are tested mainly by
+      `tests/signals.rs` and `tests/canvas.rs`, which it didn't run. And
+      `-e testing/fuzz_glue.rs` never matched (cargo-mutants names it
+      `src/../testing/fuzz_glue.rs`; now `-e '**/fuzz_glue.rs'`), so its
+      92 mutants ran too. All three fixed by the groups.
+    - **Real gaps (11-29):** the CSS parser (671: `css/color.rs` 346, of
+      which 138 the named-color table; `property.rs` 117, `value.rs` 72,
+      `select.rs` 45), the template engine (280: `eval_numeric`,
+      `parse_literal_token`, `lex_inner`, `find_endraw`, `ValRef::equals`,
+      JSON writing), `build.rs` (338: transitions, windowing, `item_shell`,
+      `collect_node`, `size_images`; the windowing ones are probably
+      caught by `windowing_model`, which CI doesn't run). Tests added after
+      `28d1ca8` (`testing/unit/css/`, `testing/unit/tpl/`) cover part of
+      them. Added on 2026-11-30: `tests/vectors/named_colors` (all 148
+      named colors vs Chromium; fails on one wrong channel) and the
+      `testing/unit/tpl` tests `arithmetic_follows_number_types_and_precedence`,
+      `literals_lex_numbers_and_escapes`,
+      `json_output_escapes_for_json_and_for_html`,
+      `equality_and_truthiness_by_type`, `raw_blocks_end_at_the_first_endraw_tag`.
+      A local run of their targets (`--group templates`/`css` with `--re`)
+      left 27 survivors (5 of them `select.rs` `State` field deletions,
+      which `--re` doesn't filter: left for the grouped run); tests
+      then added for the rest: empty raw-block
+      tags (`{%%}`, `{%-%}`), operators right after a number (`{{1-2}}`),
+      `1.x` as a field access, NaN/infinity as JSON `null`, unsaturated
+      `hsl()`/`hwb()`, a hue past -360deg, and the vector's base color
+      changed from `#ffffff` (a dropped `white` passed). Equivalent:
+      `push_i64` `n < 0` → `<=` (zero returns first),
+      `push_html_escaped` `>`/`<` → `>=`/`<=` (an empty slice is
+      pushed), `normalize_hue` `<` → `<=` (360 and 0 give the same
+      channels), `lex_string` `i < len` → `<=` (an open string at the
+      end never reaches the lexer: the tag scanner reports the tag open).
+      The first grouped run lists what remains.
   - [x] Every CI run red from 2026-10-14 to 2026-11-01, for two reasons.
     Shard 3 lost its runner each time (“the runner has received a shutdown
     signal”): the mutant `src/md.rs:763` `cursor += 1` → `*= 1` never
@@ -1741,8 +1810,9 @@ known gaps:
     struct-field-deletion mutants (they always run); harmless, but a
     targeted rerun takes ~10 min instead of ~2.
   - [ ] After the full run: triage any new survivors the same way.
-  - [x] Scheduled in CI: `.github/workflows/mutants.yml`, twice weekly (Sundays and Wednesdays; weekly until the repo went public),
-    informational — it never fails on survivors, since the documented
+  - [x] Scheduled in CI: `.github/workflows/mutants.yml`, twice weekly
+    (Sundays and Wednesdays; weekly until the repo went public), in groups
+    since 2026-11-30, informational — it never fails on survivors, since the documented
     equivalents always survive.
   - Proptest regression seeds written while planting bugs by hand
     (`tests/layout_properties.proptest-regressions`,

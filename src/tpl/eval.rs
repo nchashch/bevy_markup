@@ -394,11 +394,7 @@ impl<'a> Evaluator<'a> {
         if validate {
             self.get_template(path, "imported")?;
         }
-        self.scopes
-            .last_mut()
-            .unwrap()
-            .imports
-            .push((alias, path));
+        self.scopes.last_mut().unwrap().imports.push((alias, path));
         Ok(())
     }
 
@@ -499,7 +495,9 @@ impl<'a> Evaluator<'a> {
             } => {
                 self.step()?;
                 let ValRef::Str(key_str) = self.eval_expr(key)? else {
-                    return Err(TemplateError::invalid("Fluent message key must be a string"));
+                    return Err(TemplateError::invalid(
+                        "Fluent message key must be a string",
+                    ));
                 };
                 let mut fargs = Vec::with_capacity(args.len());
                 for (k, expr) in args {
@@ -601,7 +599,11 @@ impl<'a> Evaluator<'a> {
                 let s = match start {
                     Some(e) => match self.eval_expr(e)? {
                         ValRef::Int(n) => n,
-                        _ => return Err(TemplateError::invalid("`range()` start must be an integer")),
+                        _ => {
+                            return Err(TemplateError::invalid(
+                                "`range()` start must be an integer",
+                            ));
+                        }
                     },
                     None => 0,
                 };
@@ -662,7 +664,9 @@ impl<'a> Evaluator<'a> {
             let item = &items[idx];
             if vars.len() == 2 {
                 let TemplateValue::List(pair) = item else {
-                    return Err(TemplateError::invalid("2-variable `for` expects list items"));
+                    return Err(TemplateError::invalid(
+                        "2-variable `for` expects list items",
+                    ));
                 };
                 bindings.push((
                     vars[0].as_str(),
@@ -737,7 +741,13 @@ impl<'a> Evaluator<'a> {
                 .scopes
                 .iter()
                 .rev()
-                .find_map(|f| f.imports.iter().rev().find(|(a, _)| *a == ns).map(|(_, p)| *p))
+                .find_map(|f| {
+                    f.imports
+                        .iter()
+                        .rev()
+                        .find(|(a, _)| *a == ns)
+                        .map(|(_, p)| *p)
+                })
                 .ok_or_else(|| {
                     TemplateError::undefined(format!("unknown template namespace `{ns}`"))
                 })?;
@@ -857,7 +867,9 @@ impl<'a> Evaluator<'a> {
                     });
                 }
                 Ok(match self.eval_expr(base)? {
-                    ValRef::Map(map) => map.get(field).map_or(ValRef::Undefined, ValRef::from_value),
+                    ValRef::Map(map) => {
+                        map.get(field).map_or(ValRef::Undefined, ValRef::from_value)
+                    }
                     _ => ValRef::Undefined,
                 })
             }
@@ -916,11 +928,19 @@ impl<'a> Evaluator<'a> {
             Expr::BinOp { op, left, right } => match op {
                 BinOp::And => {
                     let l = self.eval_expr(left)?;
-                    if !l.is_true() { Ok(l) } else { self.eval_expr(right) }
+                    if !l.is_true() {
+                        Ok(l)
+                    } else {
+                        self.eval_expr(right)
+                    }
                 }
                 BinOp::Or => {
                     let l = self.eval_expr(left)?;
-                    if l.is_true() { Ok(l) } else { self.eval_expr(right) }
+                    if l.is_true() {
+                        Ok(l)
+                    } else {
+                        self.eval_expr(right)
+                    }
                 }
                 BinOp::Eq | BinOp::Ne => {
                     let eq = self.eval_expr(left)?.equals(self.eval_expr(right)?);

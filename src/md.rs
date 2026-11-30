@@ -662,8 +662,8 @@ fn tera_runs(text: &str) -> Vec<(bool, &str)> {
             b'%' => (b'%', true),
             _ => (b'#', false),
         };
-        let end = find_closer(bytes, open + 2, closer, respect_strings)
-            .map_or(bytes.len(), |at| at + 2);
+        let end =
+            find_closer(bytes, open + 2, closer, respect_strings).map_or(bytes.len(), |at| at + 2);
         if open > start {
             runs.push((false, &text[start..open]));
         }

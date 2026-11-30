@@ -376,11 +376,7 @@ impl FocusScope<'_, '_> {
         if navigable.is_empty() {
             return None;
         }
-        let mut stack: Vec<Entity> = self
-            .roots_in_scope
-            .iter()
-            .map(|(root, ..)| root)
-            .collect();
+        let mut stack: Vec<Entity> = self.roots_in_scope.iter().map(|(root, ..)| root).collect();
         stack.reverse();
         while let Some(entity) = stack.pop() {
             if navigable.contains(entity) && self.in_modal_scope(entity, modal) {
@@ -501,9 +497,7 @@ fn sync_navigation(
         let wanted = scope.eligible(entity)
             && scope.html_root(entity).is_some_and(|root| match modal {
                 Some(modal) => root == modal,
-                None => {
-                    scope.roots_in_scope.contains(root) && scope.visible_in_hierarchy(root)
-                }
+                None => scope.roots_in_scope.contains(root) && scope.visible_in_hierarchy(root),
             });
         // `try_`: the app may despawn the UI in the same frame (bug_0021).
         if wanted != navigable {

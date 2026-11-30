@@ -12285,7 +12285,10 @@ coins =
 
     // No ActiveLocale yet: fallback renders, string arg is HTML-escaped.
     let dump_none = ui.settle().dump();
-    assert!(dump_none.contains("Fallback Ada <the brave>: 7"), "{dump_none}");
+    assert!(
+        dump_none.contains("Fallback Ada <the brave>: 7"),
+        "{dump_none}"
+    );
     assert!(dump_none.contains("Default text"), "{dump_none}");
 
     // Load and activate English: translator `<b>` renders as bold, string arg

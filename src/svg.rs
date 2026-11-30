@@ -1237,8 +1237,11 @@ pub(crate) fn finish_inline_svgs(
         .flatten()
         .collect();
     let inner = &mut *inner;
-    let drawing: std::collections::HashSet<&str> =
-        inner.drawing.iter().map(|(text, _)| text.as_str()).collect();
+    let drawing: std::collections::HashSet<&str> = inner
+        .drawing
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect();
     for (text, entry) in inner.entries.iter_mut() {
         if entry.document.is_none()
             && let Some(tree) = &entry.tree
@@ -1421,7 +1424,11 @@ pub(crate) fn rasterize_svg_images(
                 // An `<img src="….svg">` (its document loads by the same
                 // path), or an inline `<svg>` (its document is the cache's).
                 let svg_path = source.path().filter(|path| is_svg_path(path));
-                let inline_doc = source.path().is_none().then(|| inline.document_of(source.id())).flatten();
+                let inline_doc = source
+                    .path()
+                    .is_none()
+                    .then(|| inline.document_of(source.id()))
+                    .flatten();
                 if svg_path.is_none() && inline_doc.is_none() {
                     if raster.is_some() {
                         commands.entity(entity).remove::<SvgRaster>();

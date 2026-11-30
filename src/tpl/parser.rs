@@ -119,7 +119,10 @@ pub enum CallArg {
 #[derive(Clone, Debug)]
 pub enum ForIter {
     Expr(Expr),
-    Range { start: Option<Expr>, end: Expr },
+    Range {
+        start: Option<Expr>,
+        end: Expr,
+    },
     /// Literal-only static list in a `for` header (e.g. `["a", "b"]`).
     StaticList(Vec<TemplateValue>),
 }
@@ -637,7 +640,10 @@ impl<'a> TemplateParser<'a> {
                 break;
             }
         }
-        ep.expect(&Token::RParen, &format!("`)` at end of macro `{name}` header"))?;
+        ep.expect(
+            &Token::RParen,
+            &format!("`)` at end of macro `{name}` header"),
+        )?;
         ep.expect_end()?;
         Ok((name.clone(), params))
     }
@@ -646,9 +652,13 @@ impl<'a> TemplateParser<'a> {
 /// Detects `name(...)` or `ns.name(...)` (excluding built-ins).
 fn detect_macro_call(tokens: &[Token]) -> Option<(Option<String>, String, usize)> {
     match tokens {
-        [Token::Ident(ns), Token::Dot, Token::Ident(name), Token::LParen, ..] => {
-            Some((Some(ns.clone()), name.clone(), 4))
-        }
+        [
+            Token::Ident(ns),
+            Token::Dot,
+            Token::Ident(name),
+            Token::LParen,
+            ..,
+        ] => Some((Some(ns.clone()), name.clone(), 4)),
         [Token::Ident(name), Token::LParen, ..]
             if !matches!(name.as_str(), "len" | "t" | "json" | "caller") =>
         {

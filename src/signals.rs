@@ -424,11 +424,10 @@ impl SignalEmitParams<'_, '_> {
             if current == target {
                 return deeper;
             }
-            deeper |= self
-                .signals
-                .get(current)
-                .is_ok_and(|signals| signals.0.iter().any(|binding| binding.trigger == trigger))
-                || (trigger == SignalTrigger::Click && self.submits.contains(current));
+            deeper |=
+                self.signals.get(current).is_ok_and(|signals| {
+                    signals.0.iter().any(|binding| binding.trigger == trigger)
+                }) || (trigger == SignalTrigger::Click && self.submits.contains(current));
             match self.parents.get(current) {
                 Ok(parent) => current = parent.0,
                 // `target` isn't an ancestor of `hit`; don't suppress.

@@ -77,6 +77,16 @@ fn rgb_hsl_and_hwb_syntaxes() {
     // hwb(): normal and white + black >= 100% gray clamp.
     assert_eq!(srgba("hwb(0 0% 0%)"), [255, 0, 0, 255]);
     assert_eq!(srgba("hwb(120 60% 60%)"), [128, 128, 128, 255]);
+
+    // Unsaturated colors on both sides of 50% lightness (the chroma term's
+    // `min(l, 1 - l)` picks each side), hues past -360deg, and hwb()'s mix
+    // with white and black: hsl(30 50% 25%) is #604020 and hsl(30 50% 75%)
+    // #dfbf9f in CSS Color 4's reference; hwb(30 20% 40%) is
+    // 0.4 x (1, 0.5, 0) + 0.2.
+    assert_eq!(srgba("hsl(30 50% 25%)"), [96, 64, 32, 255]);
+    assert_eq!(srgba("hsl(30 50% 75%)"), [223, 191, 159, 255]);
+    assert_eq!(srgba("hsl(-800deg 100% 50%)"), [170, 0, 255, 255]);
+    assert_eq!(srgba("hwb(30 20% 40%)"), [153, 102, 51, 255]);
 }
 
 #[test]
@@ -126,8 +136,18 @@ fn color_space_function_spaces() {
     // srgb-linear: dark value exercises linear gamma segment, 1.0 exercises power segment.
     assert_eq!(srgba("color(srgb-linear 1 0.001 0)"), [255, 3, 0, 255]);
     // display-p3: white, dark linear segment (<= 0.04045), and bright out-of-gamut clip.
-    assert_near(srgba("color(display-p3 1 1 1)"), [255, 255, 255, 255], 1, "p3 white");
-    assert_near(srgba("color(display-p3 0.01 0.01 0.01)"), [3, 3, 3, 255], 1, "p3 dark");
+    assert_near(
+        srgba("color(display-p3 1 1 1)"),
+        [255, 255, 255, 255],
+        1,
+        "p3 white",
+    );
+    assert_near(
+        srgba("color(display-p3 0.01 0.01 0.01)"),
+        [3, 3, 3, 255],
+        1,
+        "p3 dark",
+    );
     assert_eq!(srgba("color(display-p3 1 0 0)")[0], 255);
     // xyz / xyz-d65 / xyz-d50 white points → white.
     assert_near(
@@ -159,6 +179,9 @@ fn color_space_function_spaces() {
     assert!(parse("color(unknown-space 1 1 1)").is_err());
 
     // NaN channels clamp to 0 instead of panicking.
-    let nan_color = rgba_255([f32::NAN, 128.0, 255.0], 1.0).fixed().unwrap().to_srgba();
+    let nan_color = rgba_255([f32::NAN, 128.0, 255.0], 1.0)
+        .fixed()
+        .unwrap()
+        .to_srgba();
     assert_eq!(nan_color.red, 0.0);
 }

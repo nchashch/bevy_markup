@@ -54,9 +54,7 @@ use window::{WindowCtx, children_are_opaque, coalesce_spacers, visible_region, v
 
 // Re-exports for unit tests in `testing/unit/build.rs`.
 #[cfg(test)]
-use crate::cascade::{
-    LineHeightSpec, TextAlignSpec, TextTransformSpec, TransitionProp,
-};
+use crate::cascade::{LineHeightSpec, TextAlignSpec, TextTransformSpec, TransitionProp};
 #[cfg(test)]
 use crate::css::property::{Easing as EasingFunction, StepPosition};
 #[cfg(test)]
@@ -375,7 +373,8 @@ pub(crate) fn build_html_ui(
     // Deepest UIs first: a nested `HtmlUi`'s commands are queued before an
     // ancestor's, so an ancestor update that despawns the element holding it
     // comes after them.
-    decisions.sort_by_key(|(entity, ..)| std::cmp::Reverse(parents.iter_ancestors(*entity).count()));
+    decisions
+        .sort_by_key(|(entity, ..)| std::cmp::Reverse(parents.iter_ancestors(*entity).count()));
 
     for (entity, decision, frame, style_pending) in decisions {
         let (source, restyle) = match decision {
@@ -723,7 +722,12 @@ pub(crate) fn build_html_ui(
                     } else {
                         previous_strike + 1
                     };
-                    (useful, 0, strike, any_build.then(|| (pass.reused.get(), total)))
+                    (
+                        useful,
+                        0,
+                        strike,
+                        any_build.then(|| (pass.reused.get(), total)),
+                    )
                 }
                 None if !had_skeleton => (true, 0, 0, None),
                 None => (

@@ -544,7 +544,11 @@ impl LayoutDecl {
             };
         }
         for_direct_layout_fields!(restore_field);
-        put(&mut node.aspect_ratio, &base.aspect_ratio, &self.aspect_ratio);
+        put(
+            &mut node.aspect_ratio,
+            &base.aspect_ratio,
+            &self.aspect_ratio,
+        );
         put(&mut node.margin.top, &base.margin.top, &self.margin[0]);
         put(&mut node.margin.right, &base.margin.right, &self.margin[1]);
         put(
@@ -2766,7 +2770,12 @@ fn parse_areas(areas: &GridTemplateAreas) -> Option<GridNames> {
         .map(|(name, [r1, r2, c1, c2])| {
             (
                 name.clone(),
-                [*r1 as i16 + 1, *r2 as i16 + 2, *c1 as i16 + 1, *c2 as i16 + 2],
+                [
+                    *r1 as i16 + 1,
+                    *r2 as i16 + 2,
+                    *c1 as i16 + 1,
+                    *c2 as i16 + 2,
+                ],
             )
         })
         .collect();

@@ -718,9 +718,7 @@ pub(crate) fn move_pointer(app: &mut App, position: Vec2) {
 
 /// Full-tree theme swap (`DefaultStylesheet` swap -> in-place restyle,
 /// `HtmlUiRestyled`, 0 spawns/despawns).
-pub(crate) fn bench_app_theme_swap(
-    size: usize,
-) -> (App, Handle<Stylesheet>, Handle<Stylesheet>) {
+pub(crate) fn bench_app_theme_swap(size: usize) -> (App, Handle<Stylesheet>, Handle<Stylesheet>) {
     let mut files = frame_files(size, "idle");
     files.push(("style_alt.css".to_owned(), CSS_ALT.to_owned()));
     let (mut app, root) = bench_app(&borrowed(&files));
@@ -876,14 +874,15 @@ pub(crate) fn bench_app_canvases(count: usize) -> App {
     let (mut app, _root) = bench_app(&files);
     let groups = count.div_ceil(3);
     for g in 0..groups {
-        let cam_img = app.world_mut().resource_mut::<Assets<Image>>().add(
-            Image::new_target_texture(
-                64,
-                48,
-                bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
-                None,
-            ),
-        );
+        let cam_img =
+            app.world_mut()
+                .resource_mut::<Assets<Image>>()
+                .add(Image::new_target_texture(
+                    64,
+                    48,
+                    bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
+                    None,
+                ));
         let cam = app
             .world_mut()
             .spawn(RenderTarget::Image(cam_img.into()))
@@ -892,14 +891,15 @@ pub(crate) fn bench_app_canvases(count: usize) -> App {
             .resource_mut::<HtmlCanvases>()
             .insert(format!("cam{g}"), CanvasSource::Camera(cam));
 
-        let still = app.world_mut().resource_mut::<Assets<Image>>().add(
-            Image::new_target_texture(
+        let still = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::new_target_texture(
                 64,
                 48,
                 bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
                 None,
-            ),
-        );
+            ));
         app.world_mut()
             .resource_mut::<HtmlCanvases>()
             .insert(format!("img{g}"), CanvasSource::Image(still));

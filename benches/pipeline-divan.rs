@@ -232,8 +232,11 @@ fn theme_swap(bencher: Bencher, size: usize) {
     let mut flip = false;
     bencher.bench_local(|| {
         flip = !flip;
-        app.world_mut().resource_mut::<DefaultStylesheet>().0 =
-            Some(if flip { theme_b.clone() } else { theme_a.clone() });
+        app.world_mut().resource_mut::<DefaultStylesheet>().0 = Some(if flip {
+            theme_b.clone()
+        } else {
+            theme_a.clone()
+        });
         black_box(app.update());
     });
 }

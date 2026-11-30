@@ -248,8 +248,11 @@ fn frames(c: &mut Criterion) {
         group.bench_function(BenchmarkId::new("theme_swap", size), |b| {
             b.iter(|| {
                 flip = !flip;
-                app.world_mut().resource_mut::<DefaultStylesheet>().0 =
-                    Some(if flip { theme_b.clone() } else { theme_a.clone() });
+                app.world_mut().resource_mut::<DefaultStylesheet>().0 = Some(if flip {
+                    theme_b.clone()
+                } else {
+                    theme_a.clone()
+                });
                 black_box(app.update())
             })
         });

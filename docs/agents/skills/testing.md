@@ -22,7 +22,7 @@ reasons behind each piece; this file is the how-to.
 | Regenerate Fluent oracle data | `scripts/fluent_oracle.sh [tests/vectors/<name>]` | <1 s |
 | Fuzz one target | `scripts/fuzz-libfuzzer.sh <html\|css\|ftl\|svg> [seconds]` | 60 s default |
 | Other fuzzers | `scripts/fuzz-{honggfuzz,fuzzcheck,test-fuzz}.sh <target> [seconds]` | each exits non-zero only on a new crashing input |
-| Mutation testing | `scripts/mutants.sh [--full] [--file src/x.rs]` | ~15 min full run (estimate) |
+| Mutation testing | `scripts/mutants.sh [--group <name> \| --full] [--file src/x.rs]` | hours for a whole group locally; CI splits them into 20 shards |
 | Coverage per layer | `scripts/coverage.py [--html] [--layer NAME]` | ~1.5 min warm |
 
 Rules that always hold:
@@ -396,9 +396,14 @@ tests (run with `--features fuzzing`) or next to the fixed code.
 cargo-mutants makes small changes to the library code and reports any that no
 test catches.
 
-- `scripts/mutants.sh` runs unit + `html_ui` + `stateful` (the same set as
-  the CI run); `--full` adds the property suites; `--file src/x.rs`
-  narrows it. Results land in `target/mutants.out/`
+- `scripts/mutants.sh --group <name>` runs one of CI's groups
+  (`scripts/mutants-groups.sh`: `css`, `templates`, `build`, `interaction`,
+  `svg`; each its files, the test binaries that test them, and the
+  features its code needs — `svg` for the SVG loader). Without `--group`
+  it runs unit + `html_ui` + `stateful` over the whole library; `--full`
+  adds the property suites; `--file src/x.rs` narrows it. A file compiled
+  only under a feature needs that feature, or all its mutants "survive"
+  (the SVG code did until 2026-11-30). Results land in `target/mutants.out/`
   (`caught/missed/timeout/unviable.txt`); reruns skip caught mutants.
 - It's fast because of three measured settings (see `[profile.mutants]` in
   `Cargo.toml`): only the tests that run are built (`--cargo-arg`, not
@@ -425,7 +430,10 @@ Triage every survivor: write a test that catches it, or document in
 it only changes whether a `debug!` line is logged). Copy survivors into
 `AGENTS.md`: `target/mutants.out/` is overwritten by every run. For the
 twice-weekly CI run: `gh run download <run-id>` and read each shard's
-`missed.txt`.
+`missed.txt` (or the job logs' `MISSED` lines, much smaller). Before
+counting survivors, check that the caught ones were caught by a test of
+their code: on 2026-11-04 one failing property test "caught" most mutants
+of a shard, which hid ~1,000 survivors.
 
 ## Benchmarks (`benches/`)
 
@@ -603,8 +611,9 @@ reporting upstream or removing a vendored patch.
   Failures are reports to triage, not blockers. The fuzz corpora carry
   over between nights (GitHub cache `fuzz-corpus-<target>-*`, minimized
   with `cargo fuzz cmin` on Sundays).
-- `mutants.yml` (Sundays and Wednesdays, 8 shards): informational. Survivors are in each
-  shard's job summary and the `mutants-shard-N` artifacts. Test binaries run
+- `mutants.yml` (Sundays and Wednesdays, 5 groups in 20 shards,
+  `scripts/mutants-groups.sh`): informational. Survivors are in each
+  shard's job summary and the `mutants-<group>-<shard>` artifacts. Test binaries run
   under an 8 GB address-space cap (`prlimit`), so a mutant that allocates
   without bound is caught instead of taking the runner down.
 - `cache.yml` (every push to main, and daily before the schedules): builds
@@ -615,7 +624,7 @@ Shared build caches (`Swatinem/rust-cache` `shared-key`):
 | Cache | Built by | Restored by |
 |---|---|---|
 | `dev` | ci.yml `test` | nightly `golden`, `golden-update` |
-| `mutants` | cache.yml `mutants` | the 8 mutants shards |
+| `mutants` | cache.yml `mutants` (every group's baseline) | the 20 mutants shards |
 | `fuzz` | cache.yml `fuzz` | nightly `fuzz` (5 targets) |
 | `fuzz-honggfuzz`, `fuzz-fuzzcheck`, `fuzz-test-fuzz` | cache.yml `fuzz-drivers` (`scripts/fuzz-setup.sh <driver>`: the cargo subcommands in `~/.cargo/bin`, AFL++ for test-fuzz, every target built) | nightly `fuzz-drivers` (5 targets each) |
 

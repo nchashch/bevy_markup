@@ -127,8 +127,8 @@ fn documented_example_parses() {
 /// collapse to nothing) or a `Tile` default.
 #[test]
 fn optional_fields_default() {
-    let desc = parse(r#"(image: "f.png", border: (left: 16, right: 16, top: 16, bottom: 16))"#)
-        .unwrap();
+    let desc =
+        parse(r#"(image: "f.png", border: (left: 16, right: 16, top: 16, bottom: 16))"#).unwrap();
     assert!(matches!(
         SliceScaleMode::from(desc.sides),
         SliceScaleMode::Stretch

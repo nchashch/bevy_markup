@@ -235,12 +235,10 @@ fn show_focused_slot(
         .and_then(|entity| elements.get(entity).ok())
         .and_then(|element| element.id.as_deref())
         .and_then(|id| {
-            ["slot-", "gear-", "quest-"]
-                .iter()
-                .find_map(|prefix| {
-                    id.strip_prefix(prefix)
-                        .map(|rest| (&prefix[..prefix.len() - 1], rest))
-                })
+            ["slot-", "gear-", "quest-"].iter().find_map(|prefix| {
+                id.strip_prefix(prefix)
+                    .map(|rest| (&prefix[..prefix.len() - 1], rest))
+            })
         })
     else {
         return;

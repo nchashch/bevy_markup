@@ -176,11 +176,9 @@ impl From<serde_json::Value> for TemplateValue {
             }
             serde_json::Value::String(s) => Self::Str(s),
             serde_json::Value::Array(arr) => Self::List(arr.into_iter().map(Self::from).collect()),
-            serde_json::Value::Object(map) => Self::Map(
-                map.into_iter()
-                    .map(|(k, v)| (k, Self::from(v)))
-                    .collect(),
-            ),
+            serde_json::Value::Object(map) => {
+                Self::Map(map.into_iter().map(|(k, v)| (k, Self::from(v))).collect())
+            }
         }
     }
 }

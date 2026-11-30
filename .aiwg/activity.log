@@ -72,3 +72,4 @@
 ## [2026-11-28 13:28] update | Filed bug_0265 (open) and UPSTREAM U66: string-input filters and min/max/sort walk shared nested tuples without fuel; found by cargo-fuzz html in Nightly 46129290740
 ## [2026-11-28 13:38] update | cargo update in all five workspaces: every lock on MiniJinja fork fbbefc56 (fuzz workspaces were on db625d2e)
 ## [2026-11-29 00:24] update | FTL check: refuse number literals with more than MAX_FTL_FRACTION_DIGITS (19) fraction digits at load (Stop::LongFraction); test long_fractions_are_refused; CHANGELOG Security + AGENTS.md
+## [2026-11-30 04:17] update | Mutation testing in 5 groups / 20 CI shards (scripts/mutants-groups.sh: per-group files, test binaries, features incl. svg); triage of mutants runs 11-03..11-29 in AGENTS.md; tests for template-engine and color survivors, named_colors browser vector

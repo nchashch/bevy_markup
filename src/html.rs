@@ -344,9 +344,10 @@ pub(crate) fn render_templates(
         // An identical render changes nothing: leave `RenderedHtml`
         // untouched (no change tick, so no rebuild). Apps can then write
         // their `TemplateContext` freely, e.g. every frame.
-        let source = match template
-            .render_source_with_locale(&context, active_bundle.map(|b| b as &dyn crate::tpl::FluentLookup))
-        {
+        let source = match template.render_source_with_locale(
+            &context,
+            active_bundle.map(|b| b as &dyn crate::tpl::FluentLookup),
+        ) {
             Ok(source) => source,
             Err(err) => {
                 let message = error_chain(&err);

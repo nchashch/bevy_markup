@@ -806,8 +806,7 @@ fn collect_node(
             let children = coalesce_spacers(items.drain(start..).collect());
             // The container re-cascades on a flip when its own rules or
             // anything inside it could react (ADR 0029).
-            meta.pseudo_reactive =
-                meta.pseudo_reactive || children.iter().any(item_shell_reactive);
+            meta.pseudo_reactive = meta.pseudo_reactive || children.iter().any(item_shell_reactive);
             items.push(Item::Container { meta, children });
             continue;
         };
