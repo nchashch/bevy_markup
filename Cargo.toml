@@ -1,6 +1,6 @@
 [package]
 name = "bevy_markup"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Markdown+HTML templates, CSS and Fluent localization as native Bevy UI"
@@ -20,9 +20,13 @@ exclude = [
     # AIWG workspace and agent-harness files (project tooling).
     ".aiwg/",
     ".claude/",
+    ".mcp.json",
+    ".trail/",
     "AIWG.md",
     "CLAUDE.md",
     "WORKSPACE.md",
+    "hotpath/",
+    "opencode.json",
 ]
 
 [features]

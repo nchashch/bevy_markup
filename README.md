@@ -147,7 +147,7 @@ so rendering, windowing, picking backends, and input remain your app's choice.
 
 | `bevy_markup` | Bevy |
 |---|---|
-| `0.5` – `0.8` | `0.20` |
+| `0.5` – `0.9` | `0.20` |
 | `0.1` – `0.4` | `0.19` |
 
 ## Examples

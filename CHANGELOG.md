@@ -8,6 +8,25 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-01
+
+**Upgrading from 0.8** (details in the entries below):
+
+- **Template engine (`bevy_markup::tpl` replaces Tera 2):** migrate
+  `{% component %}` → `{% macro %}` / `{% import %}` / `{% call %}`,
+  `{{ {"k": v} | json }}` → `{{ json(k=v) }}`, `range(end=n)` → `range(n)`,
+  and named filter arguments like `default(value=x)` → `default(x)`.
+  `TemplateContext` is now backed by `BTreeMap<String, TemplateValue>`
+  (`context.get(k)` returns `Option<&TemplateValue>`); `bevy_markup::tera`
+  and `bevy_markup::tera_check` are replaced by `bevy_markup::tpl` and
+  `HtmlTemplateLimits`.
+- **Own CSS parser & selector matcher:** `bevy_markup::lightningcss` and
+  `Stylesheet::sheet()` are removed; depend on `lightningcss` directly if
+  your app used it.
+- **No `fluent-syntax` `[patch]` needed:** remove any `[patch.crates-io]`
+  entry for `fluent-syntax` — `bevy_markup` now uses upstream `fluent` 0.17
+  with load-time FTL validation (`ftl_check`).
+
 ### Added
 - **First-class Fluent in templates (ADR 0053):** `{{ t("key", a=x) }}`
   (inline expression, falls back to the key name when missing or unlocalized)
@@ -1252,7 +1271,8 @@ and that update in place every frame.
   into native Bevy UI entities. Stylesheets, translations and fonts can be
   switched at runtime.
 
-[Unreleased]: https://github.com/noeticbasho/bevy_markup/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/noeticbasho/bevy_markup/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/noeticbasho/bevy_markup/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/noeticbasho/bevy_markup/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/noeticbasho/bevy_markup/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/noeticbasho/bevy_markup/compare/v0.5.1...v0.6.0
