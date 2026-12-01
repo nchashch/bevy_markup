@@ -2600,6 +2600,227 @@ fn anchored_overlay_follows_flips_clamps_and_despawns() {
     );
 }
 
+/// `HtmlAnchor` writes `Above`/`Left` by their far edge (`bottom` =
+/// viewport − top − height, `right` likewise), gives the overlay its
+/// element's camera, and flips only to a side that overflows less: a
+/// mirror side that overflows more, or as much, leaves the requested one.
+#[test]
+fn anchored_overlay_insets_camera_and_flip_rule() {
+    let mut ui = TestUi::with_layout(
+        "anchor-insets",
+        &[
+            ("page.html", r#"<div id="a"></div>"#),
+            (
+                "style.css",
+                "html { flex-direction: column; padding: 20px }
+                 #a { width: 100px; height: 30px; margin-top: 100px }",
+            ),
+            (
+                "mid.css",
+                "html { flex-direction: column; padding: 20px }
+                 #a { width: 100px; height: 30px; margin-top: 100px; margin-left: 90px }",
+            ),
+        ],
+        UVec2::new(320, 240),
+    )
+    .stylesheet("style.css")
+    .spawn("page.html", TemplateContext::new(), Node::default());
+    ui.settle();
+    let root = ui.root();
+    let world = ui.world_mut();
+    let a = element_by_id(world, root, "a");
+    let camera = world
+        .query_filtered::<Entity, With<bevy::ui::IsDefaultUiCamera>>()
+        .single(world)
+        .unwrap();
+    let overlay = world
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Px(60.0),
+                height: Val::Px(20.0),
+                ..default()
+            },
+            HtmlAnchor::new(a, AnchorPlacement::Above).with_gap(4.0),
+        ))
+        .id();
+    let insets = |ui: &mut TestUi| {
+        ui.update(3);
+        let node = ui.world_mut().get::<Node>(overlay).unwrap().clone();
+        (node.left, node.top, node.right, node.bottom)
+    };
+    // The element is (20, 120)–(120, 150) in a 320 × 240 viewport.
+    assert_eq!(
+        insets(&mut ui),
+        (
+            Val::Px(20.0),
+            Val::Auto,
+            Val::Auto,
+            Val::Px(240.0 - 96.0 - 20.0)
+        ),
+        "above: by its bottom edge"
+    );
+    assert_eq!(
+        ui.world_mut()
+            .get::<UiTargetCamera>(overlay)
+            .map(|c| c.entity()),
+        Some(camera),
+        "the element's camera"
+    );
+    {
+        let world = ui.world_mut();
+        let mut anchor = world.get_mut::<HtmlAnchor>(overlay).unwrap();
+        anchor.placement = AnchorPlacement::Left;
+        anchor.flip = false;
+    }
+    assert_eq!(
+        insets(&mut ui),
+        (
+            Val::Auto,
+            Val::Px(120.0),
+            Val::Px(320.0 - 0.0 - 60.0),
+            Val::Auto
+        ),
+        "left, clamped to 0: by its right edge"
+    );
+    let side = |ui: &mut TestUi| ui.world_mut().get::<AnchoredSide>(overlay).map(|s| s.0);
+    // 300px wide: 104px past the right edge, 284px past the left one —
+    // it stays right (clamped).
+    {
+        let world = ui.world_mut();
+        let mut anchor = world.get_mut::<HtmlAnchor>(overlay).unwrap();
+        anchor.placement = AnchorPlacement::Right;
+        anchor.flip = true;
+        world.get_mut::<Node>(overlay).unwrap().width = Val::Px(300.0);
+    }
+    ui.update(3);
+    assert_eq!(
+        side(&mut ui),
+        Some(AnchorPlacement::Right),
+        "the mirror is worse"
+    );
+    // Centered at (110, 120)–(210, 150), 200px wide: 94px past either edge.
+    let mid = ui.load::<Stylesheet>("mid.css");
+    ui.world_mut().resource_mut::<DefaultStylesheet>().0 = Some(mid);
+    ui.settle();
+    ui.world_mut().get_mut::<Node>(overlay).unwrap().width = Val::Px(200.0);
+    ui.update(3);
+    assert_eq!(
+        node_rect(ui.world_mut(), a).unwrap().min,
+        Vec2::new(110.0, 120.0)
+    );
+    assert_eq!(
+        side(&mut ui),
+        Some(AnchorPlacement::Right),
+        "the mirror is as bad"
+    );
+    // Left of the centered element, unclamped: 110 − 4 − 60 = 46, so the
+    // right inset is 320 − 46 − 60.
+    {
+        let world = ui.world_mut();
+        world.get_mut::<Node>(overlay).unwrap().width = Val::Px(60.0);
+        world.get_mut::<HtmlAnchor>(overlay).unwrap().placement = AnchorPlacement::Left;
+    }
+    assert_eq!(
+        insets(&mut ui),
+        (
+            Val::Auto,
+            Val::Px(120.0),
+            Val::Px(320.0 - 46.0 - 60.0),
+            Val::Auto
+        )
+    );
+}
+
+/// Under `UiScale(2.0)` the anchor works in logical px: insets, the
+/// viewport it clamps to (half the physical one) and the same-frame move
+/// of the laid-out overlay (physical px).
+#[test]
+fn anchored_overlay_places_in_logical_px_under_ui_scale() {
+    let mut ui = TestUi::with_layout(
+        "anchor-scale",
+        &[
+            ("page.html", r#"<div id="a"></div>"#),
+            (
+                "style.css",
+                "html { flex-direction: column; padding: 10px }
+                 #a { width: 40px; height: 20px; margin-top: 20px }",
+            ),
+        ],
+        UVec2::new(320, 240),
+    )
+    .stylesheet("style.css")
+    .spawn("page.html", TemplateContext::new(), Node::default());
+    ui.world_mut().insert_resource(UiScale(2.0));
+    ui.settle();
+    ui.update(2);
+    let root = ui.root();
+    let world = ui.world_mut();
+    let a = element_by_id(world, root, "a");
+    // Logical (10, 30)–(50, 50); physical twice that.
+    assert_eq!(
+        node_rect(world, a).unwrap(),
+        Rect::new(20.0, 60.0, 100.0, 100.0)
+    );
+    let overlay = world
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Px(30.0),
+                height: Val::Px(10.0),
+                ..default()
+            },
+            HtmlAnchor::new(a, AnchorPlacement::Right).with_gap(4.0),
+        ))
+        .id();
+    ui.update(3);
+    let world = ui.world_mut();
+    let node = world.get::<Node>(overlay).unwrap();
+    assert_eq!((node.left, node.top), (Val::Px(54.0), Val::Px(30.0)));
+    assert_eq!(
+        node_rect(world, overlay).unwrap(),
+        Rect::new(108.0, 60.0, 168.0, 80.0)
+    );
+    // The same frame: moved to the new side before its insets lay out.
+    world.get_mut::<HtmlAnchor>(overlay).unwrap().placement = AnchorPlacement::Below;
+    ui.update(1);
+    assert_eq!(
+        node_rect(ui.world_mut(), overlay).unwrap().min,
+        Vec2::new(20.0, 108.0),
+        "below: logical (10, 54)"
+    );
+    ui.world_mut()
+        .get_mut::<HtmlAnchor>(overlay)
+        .unwrap()
+        .placement = AnchorPlacement::Above;
+    ui.update(1);
+    let world = ui.world_mut();
+    assert_eq!(
+        node_rect(world, overlay).unwrap().min,
+        Vec2::new(20.0, 32.0),
+        "above: logical (10, 16)"
+    );
+    ui.update(2);
+    assert_eq!(
+        ui.world_mut().get::<Node>(overlay).unwrap().bottom,
+        Val::Px(120.0 - 16.0 - 10.0),
+        "the logical viewport is 160 × 120"
+    );
+    // 120px wide on the right: past the logical viewport, clamped to it.
+    {
+        let world = ui.world_mut();
+        let mut anchor = world.get_mut::<HtmlAnchor>(overlay).unwrap();
+        anchor.placement = AnchorPlacement::Right;
+        anchor.flip = false;
+        world.get_mut::<Node>(overlay).unwrap().width = Val::Px(120.0);
+    }
+    ui.update(3);
+    assert_eq!(
+        ui.world_mut().get::<Node>(overlay).unwrap().left,
+        Val::Px(160.0 - 120.0)
+    );
+}
+
 /// `HtmlAnchor` places in the same frame (ADR 0037's follow-up, as Bevy's
 /// `Popover` does): it runs after layout and moves the overlay and its
 /// children to this frame's rect, so one update after a spawn — and after
@@ -3116,6 +3337,13 @@ fn world_anchor_projects_hides_and_despawns() {
     assert_eq!(visibility, Visibility::Inherited);
     assert!(view.on_screen);
     assert!((view.distance - (0.5f32.powi(2) * 2.0).sqrt()).abs() < 1e-5);
+
+    // Moving along one axis moves that inset alone (NDC: x 160 px and
+    // y 120 px per unit here).
+    place(ui.world_mut(), target, Vec3::new(0.0, 0.5, 0.0));
+    assert_eq!(state(&mut ui).0, (Val::Px(190.0), Val::Px(50.0)), "x only");
+    place(ui.world_mut(), target, Vec3::new(0.0, 0.25, 0.0));
+    assert_eq!(state(&mut ui).0, (Val::Px(190.0), Val::Px(80.0)), "y only");
 
     for (at, why) in [
         (Vec3::new(2.0, 0.0, 0.0), "off screen"),
@@ -6794,6 +7022,24 @@ fn world_anchor_respects_ui_scale_and_viewport_origin() {
     );
     assert_eq!(visibility, Visibility::Inherited, "the point is on screen");
     assert!(view.on_screen);
+
+    // A root targeted at the split camera measures from its viewport's
+    // corner: (280, 110) − (160, 80), minus the pivot.
+    let targeted = ui
+        .world_mut()
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Px(20.0),
+                height: Val::Px(10.0),
+                ..default()
+            },
+            HtmlWorldAnchor::new(target).with_offset(Vec3::new(0.25, 0.0, 0.0)),
+            UiTargetCamera(split),
+        ))
+        .id();
+    let ((left, top), ..) = state(&mut ui, targeted);
+    assert_eq!((left, top), (Val::Px(110.0), Val::Px(20.0)));
 
     // The bounds use the same units as the position: with `UiScale(2.0)`
     // a point past the window's edge (world 1.0 + offset 0.25 projects
@@ -11124,6 +11370,96 @@ mod svg_display_size {
             &vec![(UVec2::new(16, 16), Vec2::new(2000.0, 2000.0))]
         );
     }
+
+    /// A 16×16 red square.
+    const SQUARE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="red"/></svg>"##;
+
+    /// An `<img>` whose `src` is the context's, under swappable sheets.
+    fn switching(name: &str, sheets: &[(&str, &str)]) -> TestUi {
+        let mut files = vec![
+            ("icon.svg", ICON),
+            ("square.svg", SQUARE),
+            ("page.html", r#"<p><img class="img" src="{{ src }}"></p>"#),
+        ];
+        files.extend_from_slice(sheets);
+        let mut ui = TestUi::with_layout(name, &files, UVec2::new(400, 300))
+            .stylesheet(sheets[0].0)
+            .spawn(
+                "page.html",
+                TemplateContext::new().with("src", "icon.svg"),
+                Node {
+                    width: Val::Px(400.0),
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                },
+            );
+        ui.app_mut()
+            .init_resource::<Shown>()
+            .add_systems(Last, record);
+        ui.settle();
+        ui
+    }
+
+    /// A box with no area shows the loaded 1× image: nothing is drawn
+    /// for it.
+    #[test]
+    fn a_zero_box_keeps_the_loaded_image() {
+        let mut ui = page(
+            "svg-zero-box",
+            "html { color: #ffffff } img.img { width: 0 }",
+            1.0,
+        );
+        ui.update(20);
+        let shown = &ui.world_mut().resource::<Shown>().last;
+        assert_eq!(
+            shown.iter().map(|(size, _)| *size).collect::<Vec<_>>(),
+            [UVec2::new(32, 8)]
+        );
+    }
+
+    /// A drawn `<img>` is redrawn when its box changes size, and starts
+    /// over when its `src` changes: to another SVG (drawn at its own
+    /// aspect) or to a PNG (shown as loaded).
+    #[test]
+    fn a_resize_or_a_new_src_redraws() {
+        let mut ui = switching(
+            "svg-switch",
+            &[
+                (
+                    "wide.css",
+                    "html { color: #ffffff } img.img { width: 128px }",
+                ),
+                (
+                    "narrow.css",
+                    "html { color: #ffffff } img.img { width: 64px }",
+                ),
+            ],
+        );
+        shows(&mut ui, UVec2::new(128, 32));
+        let narrow = ui.load::<Stylesheet>("narrow.css");
+        ui.world_mut().resource_mut::<DefaultStylesheet>().0 = Some(narrow);
+        ui.settle();
+        shows(&mut ui, UVec2::new(64, 16));
+        let root = ui.root();
+        ui.world_mut()
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert("src", "square.svg");
+        ui.settle();
+        shows(&mut ui, UVec2::new(64, 64));
+        ui.world_mut()
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert("src", "frame.png");
+        ui.settle();
+        ui.update(10);
+        let shown = &ui.world_mut().resource::<Shown>().last;
+        assert_eq!(
+            shown.iter().map(|(size, _)| *size).collect::<Vec<_>>(),
+            [UVec2::new(32, 24)],
+            "the PNG as loaded"
+        );
+    }
 }
 
 /// ADR 0038 §4: an inline `<svg>` is one inline image, drawn from the
@@ -11611,6 +11947,54 @@ html-ui
         );
         assert_eq!(images(&mut ui), vec![], "{}", ui.dump());
     }
+
+    /// A 2 KB source (a long `<desc>`) is still small enough to parse and
+    /// draw during the build: a recolor shows no blank frame.
+    #[test]
+    fn a_two_kilobyte_source_draws_during_the_build() {
+        let desc = "d".repeat(2048);
+        let html = format!(
+            r#"<p><svg width="4" height="4"><desc>{desc}</desc><rect width="4" height="4" fill="currentColor"/></svg></p>"#
+        );
+        let mut ui = page("inline-svg-2k", &html, "p { color: #ff0000 }");
+        ui.wait_until(|ui| !images(ui).is_empty());
+        ui.app_mut()
+            .init_resource::<Blank>()
+            .add_systems(Last, record_blank);
+        let green = ui.load::<Stylesheet>("green.css");
+        ui.world_mut().resource_mut::<DefaultStylesheet>().0 = Some(green);
+        ui.settle();
+        assert_eq!(images(&mut ui), vec![(UVec2::new(4, 4), [0, 255, 0, 255])]);
+        assert_eq!(ui.world_mut().resource::<Blank>().0, 0, "blank frames");
+    }
+
+    /// A source over 64 KB is parsed and drawn on a task, then shown.
+    #[test]
+    fn a_large_source_is_drawn_on_a_task() {
+        let desc = "d".repeat(70 * 1024);
+        let html = format!(
+            r#"<p><svg width="4" height="4"><desc>{desc}</desc><rect width="4" height="4" fill="currentColor"/></svg></p>"#
+        );
+        let mut ui = page("inline-svg-large", &html, "p { color: #ff0000 }");
+        ui.wait_until(|ui| !images(ui).is_empty());
+        assert_eq!(images(&mut ui), vec![(UVec2::new(4, 4), [255, 0, 0, 255])]);
+    }
+
+    /// Over the render budget (eight 4096² layers): refused while the
+    /// build collects it — no image, not even an empty one.
+    #[test]
+    fn an_over_budget_source_shows_nothing() {
+        let html = format!(
+            r#"<p>G <svg width="4096" height="4096">{}<rect width="4096" height="4096"/>{}</svg> H</p>"#,
+            r#"<g opacity="0.5">"#.repeat(8),
+            "</g>".repeat(8)
+        );
+        let mut ui = page("inline-svg-costly", &html, "p { color: #ffffff }");
+        ui.update(10);
+        let world = ui.world_mut();
+        let mut spans = world.query::<&InlineImage>();
+        assert_eq!(spans.iter(world).count(), 0);
+    }
 }
 
 /// ADR 0038 §7: CSS `border-image`/`background-image` SVGs are drawn at the
@@ -11872,6 +12256,143 @@ mod svg_css_images {
         );
         ui.update(20);
         assert_eq!(shown(&mut ui).map(|(size, _)| size), Some(UVec2::new(8, 8)));
+    }
+
+    /// The `.box` page under swappable sheets.
+    fn sheets(name: &str, sheets: &[(&str, &str)], ui_scale: f32) -> TestUi {
+        let mut files = vec![
+            ("frame.svg", FRAME),
+            ("tile.svg", TILE),
+            ("page.html", r#"<div class="box"><p>x</p></div>"#),
+        ];
+        files.extend_from_slice(sheets);
+        let mut ui = TestUi::with_layout(name, &files, UVec2::new(400, 300))
+            .stylesheet(sheets[0].0)
+            .spawn("page.html", TemplateContext::new(), Node::default());
+        ui.world_mut().insert_resource(UiScale(ui_scale));
+        ui.settle();
+        ui
+    }
+
+    fn swap(ui: &mut TestUi, sheet: &str) {
+        let sheet = ui.load::<Stylesheet>(sheet);
+        ui.world_mut().resource_mut::<DefaultStylesheet>().0 = Some(sheet);
+        ui.settle();
+    }
+
+    /// A stretched SVG follows its node's size, and a restyle that
+    /// re-inserts the 1× image (same mode: stretched) puts the raster
+    /// back; another image (a PNG) replaces the drawing.
+    #[test]
+    fn css_svgs_follow_their_node_and_their_source() {
+        let stretched = |width: u32| {
+            format!(
+                "html {{ color: #ffffff }} .box {{ background-image: url(tile.svg); \
+                 background-repeat: no-repeat; width: {width}px; height: 50px }}"
+            )
+        };
+        let (wide, narrow) = (stretched(100), stretched(60));
+        let recolored = format!("{narrow} p {{ color: #00ff00 }}");
+        let mut ui = sheets(
+            "svg-css-follow",
+            &[
+                ("wide.css", wide.as_str()),
+                ("narrow.css", narrow.as_str()),
+                ("recolored.css", recolored.as_str()),
+                (
+                    "png.css",
+                    "html { color: #ffffff } .box { background-image: url(frame.png); \
+                     background-repeat: no-repeat; width: 60px; height: 50px }",
+                ),
+            ],
+            2.0,
+        );
+        until(&mut ui, UVec2::new(200, 100));
+        swap(&mut ui, "narrow.css");
+        until(&mut ui, UVec2::new(120, 100));
+        swap(&mut ui, "recolored.css");
+        ui.update(5);
+        assert_eq!(
+            shown(&mut ui).map(|(size, _)| size),
+            Some(UVec2::new(120, 100))
+        );
+        swap(&mut ui, "png.css");
+        ui.update(5);
+        assert_eq!(
+            shown(&mut ui).map(|(size, _)| size),
+            Some(UVec2::new(32, 24))
+        );
+    }
+
+    /// A restyle that changes a drawn frame's repeat: the redraw takes
+    /// the new mode (the build's), scaled.
+    #[test]
+    fn a_frames_new_repeat_is_kept() {
+        let round = FRAMED.replace("25% stretch", "25% round");
+        let mut ui = sheets(
+            "svg-css-repeat",
+            &[("stretch.css", FRAMED), ("round.css", round.as_str())],
+            2.0,
+        );
+        until(&mut ui, UVec2::new(80, 40));
+        swap(&mut ui, "round.css");
+        ui.update(5);
+        let mode = until(&mut ui, UVec2::new(80, 40));
+        let bevy::ui::widget::NodeImageMode::Sliced(slicer) = mode else {
+            panic!("{mode:?}");
+        };
+        assert!(
+            matches!(slicer.sides_scale_mode, SliceScaleMode::Tile { .. }),
+            "{:?}",
+            slicer.sides_scale_mode
+        );
+    }
+
+    /// The root's own `border-image` SVG is drawn at the scale factor;
+    /// an app's `ImageNode` on a root without one is the app's.
+    #[test]
+    fn root_images_are_drawn_only_when_css_owns_them() {
+        let mut ui = sheets(
+            "svg-css-root",
+            &[(
+                "root.css",
+                "html { color: #ffffff; border-image: url(frame.svg) 25% stretch; border-width: 4px; width: 100px; height: 50px }",
+            )],
+            2.0,
+        );
+        let root = ui.root();
+        let root_size = |ui: &mut TestUi| {
+            let world = ui.world_mut();
+            let node = world.get::<ImageNode>(root)?;
+            world
+                .resource::<Assets<Image>>()
+                .get(&node.image)
+                .map(Image::size)
+        };
+        let mut seen = None;
+        ui.wait_until(|ui| {
+            seen = root_size(ui);
+            seen == Some(UVec2::new(80, 40))
+        });
+        assert_eq!(seen, Some(UVec2::new(80, 40)));
+
+        let mut ui = sheets(
+            "svg-css-app-root",
+            &[("plain.css", "html { color: #ffffff }")],
+            2.0,
+        );
+        let root = ui.root();
+        let app_image = ui.load::<Image>("frame.svg");
+        ui.world_mut()
+            .entity_mut(root)
+            .insert(ImageNode::new(app_image.clone()));
+        ui.update(20);
+        assert_eq!(
+            ui.world_mut()
+                .get::<ImageNode>(root)
+                .map(|node| node.image.clone()),
+            Some(app_image)
+        );
     }
 }
 

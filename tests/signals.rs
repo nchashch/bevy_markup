@@ -2315,6 +2315,107 @@ fn an_image_in_a_padded_block_is_hit_where_drawn() {
     assert_eq!(opened(ui.take_signals()), 0, "the padding");
 }
 
+/// An image after text: the hit is read relative to the text node's
+/// content box (its corner, not its center), and a hit on the text
+/// beside the image isn't the image even though the image is bound.
+#[test]
+fn an_image_after_text_is_hit_only_where_drawn() {
+    let mut ui = page_ui(
+        "signals-image-after-text",
+        r#"<p id="p">lead text <a href="next.html"><img src="frame.png"></a> tail</p>"#,
+        "",
+        TemplateContext::new(),
+    );
+    ui.settle();
+    ui.update(1);
+    let world = ui.world_mut();
+    let mut blocks = world.query::<(Entity, &HtmlElement)>();
+    let block = blocks
+        .iter(world)
+        .find(|(_, element)| element.tag == "p")
+        .map(|(entity, _)| entity)
+        .expect("paragraph");
+    let rect = node_rect(world, block).expect("laid out");
+    let image = world
+        .get::<bevy::text::TextLayoutInfo>(block)
+        .expect("a text block")
+        .inline_boxes
+        .iter()
+        .map(|(_, _, rect)| *rect)
+        .next()
+        .expect("the inline image");
+    assert!(image.min.x > 50.0, "after the text: {image:?}");
+    let opened = |signals: Vec<ElementSignal>| {
+        signals
+            .iter()
+            .filter(|signal| {
+                signal.trigger == SignalTrigger::Click && signal.name.as_ref() == "open"
+            })
+            .count()
+    };
+    ui.click_at(rect.min + image.center());
+    assert_eq!(opened(ui.take_signals()), 1, "the image");
+    // Past the line's end: the text node itself is hit (a glyph's hit
+    // would be its span's).
+    ui.click_at(vec2(rect.max.x - 5.0, rect.min.y + image.center().y));
+    assert_eq!(opened(ui.take_signals()), 0, "the text node beside it");
+}
+
+/// An open tooltip follows `HtmlTooltips::gap` and a changed
+/// `data-tooltip-placement` (each alone).
+#[test]
+fn an_open_tooltip_follows_its_gap_and_placement() {
+    let page =
+        r#"<div id="t" data-tooltip="tip" data-tooltip-placement="{{ side }}"><p>Hover</p></div>"#;
+    let mut ui = TestUi::with_pointer(
+        "tooltip-updates",
+        &[("page.html", page), ("tooltip.html", "<p>{{ key }}</p>")],
+        VIEWPORT,
+    )
+    .spawn(
+        "page.html",
+        TemplateContext::new().with("side", "above"),
+        Node {
+            flex_direction: FlexDirection::Column,
+            ..default()
+        },
+    );
+    let template = ui.load::<HtmlTemplate>("tooltip.html");
+    ui.world_mut().insert_resource(HtmlTooltips::new(template));
+    ui.settle();
+    ui.update(1);
+    let root = ui.root();
+    let (_, at) = center(ui.world_mut(), root, "t");
+    ui.move_pointer(at).update(2);
+    let anchor = |ui: &mut TestUi| {
+        let world = ui.world_mut();
+        let mut query = world.query::<&HtmlAnchor>();
+        let anchors: Vec<(AnchorPlacement, f32)> =
+            query.iter(world).map(|a| (a.placement, a.gap)).collect();
+        assert_eq!(anchors.len(), 1, "one tooltip");
+        anchors[0]
+    };
+    assert_eq!(anchor(&mut ui), (AnchorPlacement::Above, 8.0));
+    ui.world_mut().resource_mut::<HtmlTooltips>().gap = 12.0;
+    ui.update(2);
+    assert_eq!(
+        anchor(&mut ui),
+        (AnchorPlacement::Above, 12.0),
+        "the gap alone"
+    );
+    ui.world_mut()
+        .get_mut::<TemplateContext>(root)
+        .unwrap()
+        .insert("side", "below");
+    ui.settle();
+    ui.update(2);
+    assert_eq!(
+        anchor(&mut ui),
+        (AnchorPlacement::Below, 12.0),
+        "the placement alone"
+    );
+}
+
 /// A submit button counts as bound for clicks only: an ancestor's
 /// `press` still fires for it, while an ancestor's `click` is
 /// suppressed by the submit.

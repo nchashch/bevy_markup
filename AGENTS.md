@@ -1816,6 +1816,45 @@ known gaps:
     579 (`ImageNode`'s default color); `collect.rs` 451/452 and
     `custom_elements.rs` 135 (logging); `svg.rs` 382, 1687/1699/1705/
     1860 (`MAX_COST_DEPTH` 512 is past `svg_bounds::MAX_DEPTH` 256).
+  - [ ] Third grouped run (2026-12-01, `46557787847` + follow-up
+    `46577599151` at `4434d12`, with the tests above): 547 survivors
+    after the main run, 473 after the follow-up (`css-slow` caught some
+    this time). A local rerun of the old survivors and in-place checks
+    (`cargo mutants --in-place` on the survivor lines: no tree copy) of
+    the tests added since leave 330: build 195 (not rerun locally:
+    `window.rs` 58, `diff.rs` 33, `collect.rs` 21, `mod.rs` 17,
+    `text.rs` 16, `skeleton.rs` 14, `layout_passes.rs` 14), templates
+    51, css 50, svg 25, interaction 9. Tests added: the implied grid
+    columns and the block-nesting limit; l10n marker positions,
+    Markdown separation / `raw` dedent / template runs, unclosed
+    openers, the template parser's statement-node, index-depth, `{% t %}`
+    comma and `range` cases; anchor far-edge insets, its camera and
+    flip rule, `UiScale` 2, world anchors along one axis and under a
+    split-screen camera, an inline image after text, tooltip gap and
+    placement updates, zero-size canvases, a canvas owner across
+    frames; the SVG cost walk by hand (`measure`, `area`, `add`,
+    `check_depth`, a stroked dashed `path`, `dash_count`, layer
+    clamps), every walk's depth bound per nesting level, `arc_curves`,
+    relative moves, paint through `<use>`, the exact reference budget,
+    `<img>`/CSS-frame resizes and source switches, root-owned images,
+    2 KB / 70 KB / over-budget inline sources. Also equivalent:
+    `cascade.rs` 2597, `cascade/selector.rs` 225 (`PartReads::or` only
+    adds a part's 0), 364 (siblings share their ancestors), 604/610
+    (listed siblings go through the scan cache); `css/color.rs` 414,
+    `css/grid.rs` 461 (the names are always one longer after the loop),
+    `css/select.rs` 414 (any nonzero count is a dangling combinator),
+    703, `css/value.rs` 302; `ftl_check.rs` text-slice, comment,
+    term/number re-read and `is_eol` positions (a blank slice follows
+    content or a placeable that already set the value; a re-read ends at
+    the same byte; comments record no entry); `l10n.rs` 574, 637 `*`,
+    `markdown_fuzz` (fuzzing feature, not in the group); `md.rs` 512,
+    514 `<=`, 577/583 (pulldown gives each character reference its own
+    text event); `template.rs` 749, 788; `tpl/eval.rs` 335; `anchor.rs`
+    207 `>=` (a cost is never negative); `svg_bounds.rs` 725 `-` (the
+    chord is 0), 740 `%→+` (periodic). Still open besides build:
+    `focus.rs` 440, `signals.rs` 93, `canvas.rs` 455 (corner radius one
+    frame late) and the inline-SVG cache bookkeeping in `svg.rs`
+    (`INLINE_SYNC_BYTES`, `finish_inline_svgs`, the resize hysteresis).
   - [x] Every CI run red from 2026-10-14 to 2026-11-01, for two reasons.
     Shard 3 lost its runner each time (“the runner has received a shutdown
     signal”): the mutant `src/md.rs:763` `cursor += 1` → `*= 1` never

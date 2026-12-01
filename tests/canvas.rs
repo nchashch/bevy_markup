@@ -529,6 +529,39 @@ fn shown_reports_visible_canvases() {
     assert_eq!((size.width, size.height), (300, 150));
 }
 
+/// A canvas with one zero side isn't shown, and a picture with one zero
+/// side (a canvas that is all border) gets no camera.
+#[test]
+fn a_zero_side_shows_nothing() {
+    for (css, shown, bound) in [
+        ("canvas { width: 0; height: 50px }", false, false),
+        ("canvas { width: 50px; height: 0 }", false, false),
+        (
+            "canvas { width: 0; height: 50px; border-left-width: 10px }",
+            true,
+            false,
+        ),
+        (
+            "canvas { width: 50px; height: 0; border-top-width: 10px }",
+            true,
+            false,
+        ),
+        ("canvas { width: 50px; height: 50px }", true, true),
+    ] {
+        let mut ui = page("canvas_zero", "<canvas data-canvas='map'></canvas>", css);
+        let (map, _) = camera(&mut ui, 8, 8);
+        register(&mut ui, "map", CanvasSource::Camera(map));
+        ui.update(4);
+        assert_eq!(
+            ui.world_mut().resource::<HtmlCanvases>().shown("map"),
+            shown,
+            "{css}"
+        );
+        let canvas = canvases(&mut ui)[0];
+        assert_eq!(viewport(&mut ui, canvas).is_some(), bound, "{css}");
+    }
+}
+
 /// What the stub backend saw: the forwarded pointer's positions in the
 /// camera's image, and the clicks its scene entity received.
 #[derive(Resource, Default)]
@@ -771,7 +804,12 @@ fn the_viewport_moves_to_a_visible_canvas() {
         CanvasShowing::Viewport(map),
         "a visible owner keeps the viewport"
     );
-    assert_eq!(showing(&mut ui, first), CanvasShowing::Image(image));
+    assert_eq!(showing(&mut ui, first), CanvasShowing::Image(image.clone()));
+    // And keeps it: no frame hands it back.
+    for _ in 0..4 {
+        ui.update(1);
+        assert_eq!(showing(&mut ui, second), CanvasShowing::Viewport(map));
+    }
 }
 
 /// Re-registering a name switches the canvas between a camera and an

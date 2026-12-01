@@ -794,3 +794,99 @@ fn conversion_details() {
             .contains("<div class=\"footnote-definition markdown\" id=\"1\">")
     );
 }
+
+/// Separation with comments only, statements after inline ones and
+/// statements closing on a later line; code ranges that start inside
+/// a dedented line's remaining indentation; `raw` bodies dedent but
+/// nothing inside them opens a block (`pre` bodies stay verbatim);
+/// template runs by kind (comments ignore strings).
+#[test]
+fn separation_dedent_and_runs_edge_cases() {
+    for (source, expected) in [
+        ("text\n{# note #}\nmore", "text\n\n{# note #}\n\nmore"),
+        (
+            "a {{ v }}\n{% if b %}\nc\n{% endif %}\n",
+            "a {{ v }}\n\n{% if b %}\n\nc\n\n{% endif %}\n\n",
+        ),
+        (
+            "{% if a %}x{% endif %} y\nz {% if b %}\n{% endif %}",
+            "{% if a %}x{% endif %} y\nz {% if b %}\n\n{% endif %}\n",
+        ),
+        (
+            "a\nb {% if c %}\n{% if d %}\ne\n{% endif %}{% endif %}",
+            "a\nb {% if c %}\n\n{% if d %}\n\ne\n{% endif %}{% endif %}",
+        ),
+        (
+            "ab\ncd {% if a %}{% endif %}\nef\n{% if b %}\n",
+            "ab\ncd {% if a %}{% endif %}\nef\n\n{% if b %}\n\n",
+        ),
+        // The second statement's line is its own: text follows it there.
+        (
+            "{% if a %}\n{% endif %} tail",
+            "\n{% if a %}\n\n{% endif %} tail",
+        ),
+    ] {
+        assert_eq!(separate_statements(source), expected, "{source:?}");
+    }
+    // Dedented by 2, the line keeps 6 spaces: the code block's content
+    // starts 2 spaces into them, which are the source's spaces 6 and 7.
+    let source = "{% if a %}\n  x\n\n        code\n{% endif %}\n";
+    let spans: Vec<&str> = template_code_ranges(source)
+        .into_iter()
+        .map(|r| &source[r])
+        .collect();
+    assert_eq!(spans, ["  code\n"]);
+    for (source, expected) in [
+        (
+            "<pre>\n  {% if a %}\n    x\n  {% endif %}\n</pre>\n",
+            "<pre>\n  {% if a %}\n    x\n  {% endif %}\n</pre>\n",
+        ),
+        (
+            "{% raw %}\n  {% if a %}\n    x\n  {% endif %}\n{% endraw %}\n",
+            "{% raw %}\n{% if a %}\n  x\n{% endif %}\n{% endraw %}\n",
+        ),
+        (
+            "{% if q %}\n  {% raw %}\n    {% if a %}\n      x\n    {% endif %}\n  {% endraw %}\n{% endif %}\n",
+            "{% if q %}\n{% raw %}\n{% if a %}\n  x\n{% endif %}\n{% endraw %}\n{% endif %}\n",
+        ),
+        // Inside `raw` an `endif` is text: it doesn't close `if q`.
+        (
+            "{% if q %}\n  {% raw %}\n    {% endif %}\n  {% endraw %}\n  y\n{% endif %}\n",
+            "{% if q %}\n{% raw %}\n{% endif %}\n{% endraw %}\ny\n{% endif %}\n",
+        ),
+    ] {
+        assert_eq!(dedent_blocks(source).0, expected, "{source:?}");
+    }
+    for (text, runs) in [
+        ("{% if a %}x", &[(true, "{% if a %}"), (false, "x")][..]),
+        (
+            "ab {{ x }} cd",
+            &[(false, "ab "), (true, "{{ x }}"), (false, " cd")],
+        ),
+        (
+            "ab {{ \"}}\" }} cd",
+            &[(false, "ab "), (true, "{{ \"}}\" }}"), (false, " cd")],
+        ),
+        (
+            "ab {# \"#}\" x #} cd",
+            &[(false, "ab "), (true, "{# \"#}"), (false, "\" x #} cd")],
+        ),
+        (
+            "ab {% \"%}\" %} cd",
+            &[(false, "ab "), (true, "{% \"%}\" %}"), (false, " cd")],
+        ),
+        ("abc {% x", &[(false, "abc "), (true, "{% x")]),
+        // A closer right after the opener ends the run there.
+        (
+            "abcdef {{}} x {{ y }}",
+            &[
+                (false, "abcdef "),
+                (true, "{{}}"),
+                (false, " x "),
+                (true, "{{ y }}"),
+            ],
+        ),
+    ] {
+        assert_eq!(tera_runs(text), runs, "{text:?}");
+    }
+}

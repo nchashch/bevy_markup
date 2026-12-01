@@ -316,3 +316,117 @@ fn arcs_count_from_the_tracked_point() {
         path_segments(&format!("{huge} l5 5 A3 3 0 0 1 9 5"))
     );
 }
+
+/// Relative commands move from the tracked point: an arc of radius 5 over
+/// a 6-unit chord is one cubic, which it only is from the right start
+/// (from the mirrored start the chord outgrows the radius: a half turn).
+#[test]
+fn relative_moves_track_the_arcs_start() {
+    for d in [
+        "M0 0 m6 0 A5 5 0 0 1 12 0",
+        "M0 0 m0 6 A5 5 0 0 1 0 12",
+        "M0 0 h6 A5 5 0 0 1 12 0",
+        "M0 0 v6 A5 5 0 0 1 0 12",
+    ] {
+        assert_eq!(
+            path_segments(d).0,
+            3.0,
+            "{d}: move, line or move, one cubic"
+        );
+    }
+}
+
+/// `arc_curves` on its own: off the exact point (drift) it counts a
+/// whole turn of the radius the widened chord allows and ends within
+/// 2·reach + chord; a closed arc (`from == to`) ends exactly unless its
+/// turn is too fine to trust; the rotation is periodic; the half chord
+/// decides whether the radii scale up.
+#[test]
+fn arc_curves_in_detail() {
+    // Chord 5 (3-4-5) + drift 1 = 6; reach = 2 · max(6 / (2 · 1), 1) = 6.
+    let (count, end) = arc_curves((1.0, 1.0), (4.0, 5.0), (1.0, 2.0), 0.0, false, true, 1.0);
+    assert_eq!(end, Some(2.0 * 6.0 + 6.0));
+    assert_eq!(count, whole(subdivisions(6.0)));
+    let closed = |radius: f64| {
+        arc_curves(
+            (0.0, 0.0),
+            (0.0, 0.0),
+            (radius, radius),
+            0.0,
+            false,
+            true,
+            0.0,
+        )
+    };
+    assert_eq!(closed(1.0).1, Some(0.0), "a coarse turn is exact");
+    assert_eq!(closed(1e8).1, Some(2e8), "past the exact subdivisions");
+    // Radius 5 over a 6-unit chord: 2·asin(3/5) ≈ 1.287 rad of a turn of
+    // 4 cubics (the minimum) is 0.82: one cubic.
+    assert_eq!(
+        arc_curves((0.0, 0.0), (6.0, 0.0), (5.0, 5.0), 0.0, false, true, 0.0).0,
+        1.0
+    );
+    // A thin ellipse across a 150-unit chord: along the chord its radii
+    // scale up 75×, across it they don't. A rotation and the same plus a
+    // whole turn count alike.
+    let rotated = |angle: f64| {
+        arc_curves(
+            (0.0, 0.0),
+            (150.0, 0.0),
+            (1.0, 100.0),
+            angle,
+            false,
+            true,
+            0.0,
+        )
+        .0
+    };
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    assert!(rotated(half_pi) < rotated(0.0));
+    assert_eq!(
+        rotated(half_pi),
+        rotated(half_pi + 2.0 * std::f64::consts::PI)
+    );
+}
+
+/// A `<use>` passes its paint on to what it copies: the copied shape is
+/// painted by the use's gradient, a reference deep.
+#[test]
+fn a_use_passes_its_paint_on() {
+    let depth = measured(
+        "<linearGradient id=\"g\"><stop/></linearGradient>\
+         <g id=\"a\"><rect width=\"1\" height=\"1\"/></g>\
+         <use href=\"#a\" fill=\"url(#g)\"/>",
+    )
+    .depth;
+    // svg → use → reference to g → rect → painted (to the gradient) →
+    // stop: a reference edge carries its target's own weight.
+    assert_eq!(
+        depth,
+        DEPTH_SVG
+            + DEPTH_ELEMENT
+            + DEPTH_REFERENCE
+            + DEPTH_ELEMENT
+            + DEPTH_ELEMENT
+            + DEPTH_REFERENCE
+            + DEPTH_ELEMENT
+            + DEPTH_ELEMENT
+    );
+}
+
+/// The reference budget counts every edge and attribute declaration,
+/// then the painted edges and the inherited context's entries: a
+/// gradient on a group of two shapes is 11 — the root's two children,
+/// the gradient's `id`, the group's two children, its reference and its
+/// `fill`, two painted edges and two entries.
+#[test]
+fn the_reference_budget_is_exact() {
+    let source = "<svg xmlns=\"http://www.w3.org/2000/svg\"><linearGradient id=\"g\"/>\
+                  <g fill=\"url(#g)\"><rect/><rect/></g></svg>";
+    let document = roxmltree::Document::parse(source).unwrap();
+    assert!(bounds(&document, 11).is_ok());
+    assert!(matches!(
+        bounds(&document, 10),
+        Err(SvgError::TooManyReferences { max: 10 })
+    ));
+}

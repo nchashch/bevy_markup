@@ -4179,6 +4179,18 @@ fn implied_area_tracks_apply_and_restore() {
     let mut node = app.clone();
     style.layout.restore_from(&Node::default(), &mut node);
     assert_eq!(node.grid_template_rows, app.grid_template_rows);
+    // The same on the other axis.
+    let style = declared("display: grid; grid-template-areas: none; grid-template-rows: [a] 1px;");
+    let app = Node {
+        grid_template_columns: vec![px(5.0)],
+        ..Node::default()
+    };
+    let mut node = app.clone();
+    style.layout.apply_to(&mut node);
+    assert_eq!(node.grid_template_columns, app.grid_template_columns);
+    let mut node = app.clone();
+    style.layout.restore_from(&Node::default(), &mut node);
+    assert_eq!(node.grid_template_columns, app.grid_template_columns);
     // Areas imply both axes; restoring takes both back to the base.
     let style = declared("display: grid; grid-template-areas: \"a b\" \"c d\";");
     let mut node = Node::default();
@@ -4221,6 +4233,9 @@ fn nesting_limits_are_inclusive() {
     let parens = |n: usize| format!("p {{ width: {}1px{} }}", "(".repeat(n), ")".repeat(n));
     assert!(!nesting_over_limit(&parens(MAX_CSS_PAREN_NESTING)));
     assert!(nesting_over_limit(&parens(MAX_CSS_PAREN_NESTING + 1)));
+    let brackets = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+    assert!(!nesting_over_limit(&brackets(MAX_CSS_NESTING)));
+    assert!(nesting_over_limit(&brackets(MAX_CSS_NESTING + 1)));
 }
 
 /// What a sheet's selectors read is the union over its rules (two rules

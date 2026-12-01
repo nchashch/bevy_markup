@@ -419,6 +419,8 @@ fn literals_lex_numbers_and_escapes() {
         // leaves the tag open.
         ("{{ \"open }}", "unclosed `{{`"),
         ("{{ \"esc\\\" }}", "unclosed `{{`"),
+        ("a {# open", "unclosed `{#`"),
+        ("a {% open", "unclosed `{%`"),
     ] {
         let err = render_plain(src, serde_json::json!({}))
             .expect_err(src)
@@ -600,6 +602,11 @@ fn parse_limits_hold_on_every_path() {
         ..default
     };
     assert!(parse_with(&sum, wide).is_err(), "expression nodes");
+    // Fifteen expressions fit in 20 nodes; with their statements they don't.
+    assert!(
+        parse_with(&"x{{ a }}".repeat(15), nodes).is_err(),
+        "statements count as well as their expressions"
+    );
 
     let depth = parser::ParseLimits {
         max_block_depth: 3,
@@ -626,6 +633,9 @@ fn parse_limits_hold_on_every_path() {
         ("not not not not x", "not not not not not x"),
         ("1 + - - - 1", "1 + - - - - 1"),
         ("a.b.c.d.e", "a.b.c.d.e.f"),
+        ("a[0][0][0][0]", "a[0][0][0][0][0]"),
+        // An index is an expression one level down.
+        ("a[- - - 1]", "a[- - - - 1]"),
         (
             "a | length | length | length | length",
             "a | length | length | length | length | length",
@@ -667,6 +677,22 @@ fn parse_limits_hold_on_every_path() {
 
     assert!(parse_with("{% for x in [[[1]]] %}{% endfor %}", default).is_ok());
     assert!(parse_with("{% for x in [[[[1]]]] %}{% endfor %}", default).is_err());
+}
+
+/// `{% t %}` takes its arguments separated by spaces or commas (a
+/// trailing comma too); `range()` follows any loop target.
+#[test]
+fn t_arguments_and_range_targets_parse() {
+    let default = parser::ParseLimits::default();
+    for src in [
+        "{% t \"k\" a=1 b=2 %}x{% endt %}",
+        "{% t \"k\" a=1, b=2 %}x{% endt %}",
+        "{% t \"k\" a=1, %}x{% endt %}",
+        "{% for a, b in range(2) %}{% endfor %}",
+        "{% for a, b in range(1, 3) %}{% endfor %}",
+    ] {
+        assert!(parse_with(src, default).is_ok(), "{src}");
+    }
 }
 
 /// Tag syntax errors name what's wrong.

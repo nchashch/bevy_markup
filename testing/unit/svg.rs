@@ -1567,3 +1567,172 @@ fn svg_loaders_and_paths() {
     assert!(is_svg_path(&bevy::asset::AssetPath::from("icons/a.SVG")));
     assert!(!is_svg_path(&bevy::asset::AssetPath::from("icons/a.png")));
 }
+
+/// The first path in a tree, depth first.
+fn first_path(group: &usvg::Group) -> Option<&usvg::Path> {
+    group.children().iter().find_map(|child| match child {
+        usvg::Node::Path(path) => Some(path.as_ref()),
+        usvg::Node::Group(group) => first_path(group),
+        _ => None,
+    })
+}
+
+fn cost_walk(scale: (f64, f64), max_side: (f64, f64), max: u64) -> CostWalk {
+    CostWalk {
+        total: 0,
+        max,
+        scale_x: scale.0,
+        scale_y: scale.1,
+        max_width: max_side.0,
+        max_height: max_side.1,
+    }
+}
+
+/// The cost walk's measures by hand: a path's control polygon in device
+/// px (rows per edge, clamped to a layer's height, + 1; its length; its
+/// subpaths), layer areas, the budget's edge, and a stroked dashed path's
+/// whole charge.
+#[test]
+fn cost_walk_measures_by_hand() {
+    let tree = parse(svg(100, 100, "<path d=\"M10 10 L30 10 L30 20 Z\"/>").as_bytes()).unwrap();
+    let path = first_path(tree.root()).unwrap();
+    // At 2 × 3: (20, 30) → (60, 30) → (60, 60) → back: rows 1 + 31 + 31,
+    // length 40 + 30 + 50.
+    let shape = cost_walk((2.0, 3.0), (1000.0, 1000.0), u64::MAX).measure(path);
+    assert_eq!((shape.rows, shape.length, shape.subpaths), (63.0, 120.0, 1));
+    let shape = cost_walk((2.0, 3.0), (1000.0, 20.0), u64::MAX).measure(path);
+    assert_eq!(shape.rows, 1.0 + 21.0 + 21.0, "edges clamped to 20 rows");
+    // An infinite length (finite rows) saturates both.
+    let shape = cost_walk((f64::MAX / 10.0, 1.0), (1000.0, 1000.0), u64::MAX).measure(path);
+    assert_eq!((shape.rows, shape.length), (f64::MAX, f64::MAX));
+
+    let walk = cost_walk((2.0, 3.0), (1000.0, 1000.0), u64::MAX);
+    assert_eq!(walk.area(10.0, 20.0), 20.0 * 60.0);
+    let walk = cost_walk((2.0, 3.0), (30.0, 100.0), u64::MAX);
+    assert_eq!(
+        walk.area(0.1, 1000.0),
+        1.0 * 100.0,
+        "clamped to 1 and the layer"
+    );
+
+    let mut walk = cost_walk((1.0, 1.0), (10.0, 10.0), 10);
+    assert!(walk.add(10).is_ok(), "the budget itself is within it");
+    assert!(walk.add(1).is_err());
+    let mut walk = cost_walk((1.0, 1.0), (10.0, 10.0), 10);
+    assert!(walk.add(11).is_err());
+    let mut walk = cost_walk((1.0, 1.0), (10.0, 10.0), 10);
+    assert!(walk.check_depth(MAX_COST_DEPTH).is_ok());
+    assert!(walk.check_depth(MAX_COST_DEPTH + 1).is_err());
+    assert_eq!(walk.total, 11, "past the depth: over the budget");
+
+    // A 10-unit line scaled 2× by its transform, drawn at 2×: 40 px long,
+    // stroked 3 → 12 px wide, one dash (5 5 over 10 units). Node 64,
+    // segments 24 each, the dash 32; the band 12 × (40 + 2 contours ×
+    // (12 + 4)) = 864; its one row twice; the padded bounds (miter 4:
+    // pad 6) (-6, -6)–(16, 6) → 44 × 24 → 88 × 48 px, painted once.
+    let tree = parse(
+        svg(
+            100,
+            100,
+            "<path d=\"M0 0 L10 0\" fill=\"none\" stroke=\"red\" stroke-width=\"3\" \
+             stroke-dasharray=\"5 5\" transform=\"scale(2)\"/>",
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let path = first_path(tree.root()).unwrap();
+    let mut walk = cost_walk((2.0, 2.0), (1000.0, 1000.0), u64::MAX);
+    assert!(walk.path(path).is_ok());
+    let segments = path.data().len() as u64;
+    assert_eq!(walk.total, 64 + 24 * segments + 32 + 864 + 2 + 88 * 48);
+
+    // Two dash pairs over a 4-unit interval: 10 units make 5 dashes.
+    let tree = parse(
+        svg(
+            100,
+            100,
+            "<path d=\"M0 0 L10 0\" stroke=\"red\" stroke-dasharray=\"1 1 1 1\"/>",
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let path = first_path(tree.root()).unwrap();
+    assert_eq!(dash_count(path, path.stroke().unwrap()), Some(5));
+
+    // Layers clamp at 5× the canvas: a 100 × 50 canvas tells 400- from
+    // 450-wide and 200- from 225-high shapes apart.
+    let cost = |body: &str| {
+        estimate_cost(
+            &parse(svg(100, 50, body).as_bytes()).unwrap(),
+            100,
+            50,
+            u64::MAX,
+        )
+    };
+    assert!(
+        cost("<rect width=\"400\" height=\"50\"/>") < cost("<rect width=\"450\" height=\"50\"/>")
+    );
+    assert!(
+        cost("<rect width=\"50\" height=\"200\"/>") < cost("<rect width=\"50\" height=\"225\"/>")
+    );
+}
+
+/// Every walk's depth bound sits at `MAX_COST_DEPTH`, each nesting level
+/// (child groups, clip paths, a clip path's own clip path) one deeper:
+/// the deepest level decides where the walk starts to refuse.
+#[test]
+fn the_walks_count_every_nesting_level() {
+    let tree = |body: &str| parse(svg(10, 10, body).as_bytes()).unwrap();
+    // The deepest start depth each walk accepts.
+    let threshold = |ok: &dyn Fn(u32) -> bool| (0..=MAX_COST_DEPTH).rev().find(|&d| ok(d));
+    let nested =
+        tree("<g opacity=\"0.5\"><g opacity=\"0.5\"><rect width=\"1\" height=\"1\"/></g></g>");
+    let clipped = tree(
+        "<clipPath id=\"c\"><rect width=\"1\" height=\"1\"/></clipPath>\
+         <rect width=\"2\" height=\"2\" clip-path=\"url(#c)\"/>",
+    );
+    let clipped_twice = tree(
+        "<clipPath id=\"d\"><rect width=\"1\" height=\"1\"/></clipPath>\
+         <clipPath id=\"c\" clip-path=\"url(#d)\"><rect width=\"1\" height=\"1\"/></clipPath>\
+         <rect width=\"2\" height=\"2\" clip-path=\"url(#c)\"/>",
+    );
+    let identity = tiny_skia::Transform::identity();
+    let extent = |tree: &usvg::Tree, depth: u32| {
+        ExtentWalk { extent: 0.0 }
+            .group(tree.root(), identity, depth)
+            .is_ok()
+    };
+    let cost = |tree: &usvg::Tree, depth: u32| {
+        cost_walk((1.0, 1.0), (50.0, 50.0), u64::MAX)
+            .group(tree.root(), depth)
+            .is_ok()
+    };
+    let strokes = |tree: &usvg::Tree, depth: u32| {
+        cost_walk((1.0, 1.0), (50.0, 50.0), u64::MAX)
+            .layer_strokes(tree.root(), false, depth)
+            .is_ok()
+    };
+    // Root, then two groups.
+    assert_eq!(threshold(&|d| extent(&nested, d)), Some(MAX_COST_DEPTH - 2));
+    assert_eq!(threshold(&|d| cost(&nested, d)), Some(MAX_COST_DEPTH - 2));
+    assert_eq!(
+        threshold(&|d| strokes(&nested, d)),
+        Some(MAX_COST_DEPTH - 2)
+    );
+    // Root, the clipped group, its clip path's root.
+    assert_eq!(
+        threshold(&|d| extent(&clipped, d)),
+        Some(MAX_COST_DEPTH - 2)
+    );
+    assert_eq!(
+        threshold(&|d| strokes(&clipped, d)),
+        Some(MAX_COST_DEPTH - 2)
+    );
+    // The cost walk adds the clip itself: root, group, clip, its root.
+    assert_eq!(threshold(&|d| cost(&clipped, d)), Some(MAX_COST_DEPTH - 3));
+    // And one level more for the clip path's own clip path.
+    assert_eq!(
+        threshold(&|d| cost(&clipped_twice, d)),
+        Some(MAX_COST_DEPTH - 4)
+    );
+}

@@ -78,3 +78,4 @@
 ## [2026-11-30 12:11] update | Triaged Mutants (slow suites) run 46401361597: slow suites caught 70 of 355 build survivors (window.rs 46, skeleton.rs 16), 0 of 457 css; noted in AGENTS.md
 ## [2026-11-30 17:35] update | Triaged Mutants run 46422102633 + slow 46453090021 at 3f4bf06: 1,117 survivors, 144 gone; pinned 11 seed-dependent catches with fixed-case tests (ftl_check, attribute selectors, canvas ratio)
 ## [2026-12-01 01:45] update | Added tests for the grouped mutants run's survivors (CSS, cascade, selectors, FTL, templates, Markdown, l10n, SVG, build, interaction); equivalents recorded in AGENTS.md
+## [2026-12-01 06:40] update | Merged Mutants 46557787847 + follow-up 46577599151 at 4434d12 with local in-place checks: 330 survivors left (build 195); added tests for the css, template, interaction and svg survivors

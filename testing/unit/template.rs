@@ -249,6 +249,21 @@ use proptest::prelude::*;
 /// typed as text), plus arbitrary characters.
 const MARKUP_TEXT: &str = "(?s)(&lt;|&gt;|&amp;|&quot;|&#39;|[<>&\"';# a-z]|.){0,24}";
 
+/// An unclosed `{{` or `{%` past the start is copied as written and
+/// the scan goes on after it.
+#[test]
+fn unclosed_openers_are_copied_as_written() {
+    let path = AssetPath::parse("ui/main.html").clone_owned();
+    for source in ["ab {{ x", "abc {% x", "abcd {{ {% include \"a.html\" %}"] {
+        let (out, _) = resolve_references(&path, source, false).unwrap();
+        assert_eq!(
+            out,
+            source.replace("\"a.html\"", "\"ui/a.html\""),
+            "{source:?}"
+        );
+    }
+}
+
 /// References resolve like URLs from the template's directory and are
 /// rewritten to the resolved path; other tags and text stay as written.
 #[test]

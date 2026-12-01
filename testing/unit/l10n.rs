@@ -579,6 +579,13 @@ fn marker_positions_in_detail() {
         ("[a](\u{2}0\u{3}", true),
         ("a\u{2}](x)", false),
         ("[a](x)[b](\u{2}0\u{3})", true),
+        // A tag past the start ends at its own `>`.
+        ("abc<xy>\u{2}0\u{3}", false),
+        // The destination starts right after `](`, wherever the bracket is.
+        ("[ab](()\u{2}0\u{3}", true),
+        // An escape skips one character; nested parentheses count.
+        ("[a](\\)) \u{2}0\u{3}", false),
+        ("[a]((x)) \u{2}0\u{3}", false),
     ] {
         assert_eq!(marker_in_live_position(html), live, "{html:?}");
     }
