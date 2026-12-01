@@ -1870,6 +1870,14 @@ known gaps:
     in a text block resolves against itself), `collect.rs` 451/452,
     1088/1094 (logging), `text.rs` 532/534 (UAX #29 splits there
     already).
+    Then `measure_window_heights` by unit test (a hand-built windowed
+    root and row, the system run once: margins, unrounded height, reach,
+    `auto` margins, the half-pixel width and change thresholds): all 40
+    measurement mutants caught. Equivalent in effect: `window.rs`
+    579–586, 623, 634 (`is_walked_through`/`column_height` sum an
+    unmeasured element's children instead of taking the siblings' mean;
+    both are a one-frame placement estimate the next measurement
+    corrects; `windowing_model` doesn't tell them apart either).
   - [x] Every CI run red from 2026-10-14 to 2026-11-01, for two reasons.
     Shard 3 lost its runner each time (“the runner has received a shutdown
     signal”): the mutant `src/md.rs:763` `cursor += 1` → `*= 1` never

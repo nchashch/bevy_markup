@@ -120,3 +120,186 @@ fn only_start_packed_columns_are_transparent() {
         ..default()
     }));
 }
+
+/// A windowed root (300 px content wide, its model anchored at
+/// `model_width`) with one keyed row, measured once.
+struct Measured {
+    world: World,
+    root: Entity,
+    row: Entity,
+}
+
+impl Measured {
+    fn new(model_width: f32, node: Node, computed: ComputedNode) -> Self {
+        let mut world = World::new();
+        let root = world
+            .spawn((
+                HtmlUi::new(Handle::default()),
+                HtmlWindowed::default(),
+                ComputedNode {
+                    size: Vec2::new(300.0, 500.0),
+                    unrounded_size: Vec2::new(300.0, 500.0),
+                    inverse_scale_factor: 1.0,
+                    ..default()
+                },
+                WindowModel {
+                    width: model_width,
+                    ..default()
+                },
+            ))
+            .id();
+        // A height the row's measurement doesn't touch: a clear drops it.
+        world
+            .get_mut::<WindowModel>(root)
+            .unwrap()
+            .heights
+            .insert(key(9), (0.0, 7.0, None));
+        let row = world
+            .spawn((WindowKey(key(1)), node, computed, ChildOf(root)))
+            .id();
+        let mut measured = Self { world, root, row };
+        measured.run();
+        measured
+    }
+
+    fn run(&mut self) {
+        use bevy::ecs::system::RunSystemOnce;
+        self.world.run_system_once(measure_window_heights).unwrap();
+    }
+
+    fn model(&self) -> &WindowModel {
+        self.world.get::<WindowModel>(self.root).unwrap()
+    }
+
+    /// Re-measures the row with a new layout; whether the model changed.
+    fn remeasure(&mut self, computed: ComputedNode) -> bool {
+        self.world
+            .get_mut::<WindowModel>(self.root)
+            .unwrap()
+            .changed = false;
+        self.world.entity_mut(self.row).insert(computed);
+        self.run();
+        self.model().changed
+    }
+}
+
+fn laid_out(size: Vec2, content: Vec2, scale: f32) -> ComputedNode {
+    ComputedNode {
+        size,
+        unrounded_size: size,
+        content_size: content,
+        inverse_scale_factor: scale,
+        ..default()
+    }
+}
+
+/// `(margin_top, outer height, reach)` per row, in logical px: margins
+/// (`%` of the parent's width), the unrounded size, and the reach — the
+/// border box or the visible overflow, nothing for an empty box or one
+/// clipping its x overflow.
+#[test]
+fn rows_measure_their_margins_height_and_reach() {
+    let margins = Node {
+        margin: UiRect {
+            top: Val::Px(10.0),
+            bottom: Val::Percent(5.0),
+            ..default()
+        },
+        ..default()
+    };
+    // At scale factor 2: 80 × 40 logical, content 60 tall → reach 70.
+    let measured = Measured::new(
+        300.0,
+        margins.clone(),
+        laid_out(Vec2::new(160.0, 80.0), Vec2::new(160.0, 120.0), 0.5),
+    );
+    assert_eq!(
+        measured.model().heights.get(&key(1)),
+        Some(&(10.0, 10.0 + 40.0 + 15.0, Some(10.0 + 60.0)))
+    );
+    assert!(
+        measured.model().heights.contains_key(&key(9)),
+        "not cleared"
+    );
+    // Clipped horizontally: the border box alone.
+    let clipped = Measured::new(
+        300.0,
+        Node {
+            overflow: Overflow {
+                x: OverflowAxis::Hidden,
+                y: OverflowAxis::Visible,
+            },
+            ..default()
+        },
+        laid_out(Vec2::new(100.0, 40.0), Vec2::new(100.0, 90.0), 1.0),
+    );
+    assert_eq!(
+        clipped.model().heights.get(&key(1)),
+        Some(&(0.0, 40.0, Some(40.0)))
+    );
+    // No width: it adds nothing to a scroll range.
+    let empty = Measured::new(
+        300.0,
+        Node::default(),
+        laid_out(Vec2::new(0.0, 40.0), Vec2::new(0.0, 40.0), 1.0),
+    );
+    assert_eq!(empty.model().heights.get(&key(1)), Some(&(0.0, 40.0, None)));
+}
+
+/// An `auto` margin on either side: the row (and its keyed ancestors)
+/// never culls, and has no height.
+#[test]
+fn an_unresolvable_margin_marks_the_row_positioned() {
+    for margin in [
+        UiRect {
+            top: Val::Auto,
+            ..default()
+        },
+        UiRect {
+            bottom: Val::Auto,
+            ..default()
+        },
+    ] {
+        let measured = Measured::new(
+            300.0,
+            Node {
+                margin,
+                ..default()
+            },
+            laid_out(Vec2::new(100.0, 40.0), Vec2::new(100.0, 40.0), 1.0),
+        );
+        assert!(measured.model().positioned.contains(&key(1)));
+        assert!(!measured.model().heights.contains_key(&key(1)));
+    }
+}
+
+/// The model clears when the content width moves by more than half a
+/// pixel from its anchor (not at exactly 0.5, nor before any anchor).
+#[test]
+fn a_width_change_past_half_a_pixel_clears_the_model() {
+    let row = || laid_out(Vec2::new(100.0, 40.0), Vec2::new(100.0, 40.0), 1.0);
+    for (anchor, cleared) in [(0.0, false), (299.5, false), (299.0, true)] {
+        let measured = Measured::new(anchor, Node::default(), row());
+        assert_eq!(
+            !measured.model().heights.contains_key(&key(9)),
+            cleared,
+            "anchored at {anchor}"
+        );
+    }
+}
+
+/// A re-measurement flags the model changed only when the outer height
+/// moves by more than half a pixel, or the reach does, or the reach
+/// appears or goes.
+#[test]
+fn only_real_moves_change_the_model() {
+    let at = |height: f32, width: f32, content: f32| {
+        laid_out(Vec2::new(width, height), Vec2::new(width, content), 1.0)
+    };
+    let mut measured = Measured::new(300.0, Node::default(), at(40.0, 100.0, 40.0));
+    assert!(!measured.remeasure(at(40.5, 100.0, 40.5)), "half a pixel");
+    assert!(measured.remeasure(at(42.0, 100.0, 42.0)), "the height");
+    assert!(measured.remeasure(at(42.0, 100.0, 60.0)), "the reach alone");
+    assert!(measured.remeasure(at(42.0, 0.0, 60.0)), "the reach goes");
+    assert!(!measured.remeasure(at(42.0, 0.0, 60.0)), "nothing");
+}
