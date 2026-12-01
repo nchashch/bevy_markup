@@ -81,3 +81,4 @@
 ## [2026-12-01 06:40] update | Merged Mutants 46557787847 + follow-up 46577599151 at 4434d12 with local in-place checks: 330 survivors left (build 195); added tests for the css, template, interaction and svg survivors
 ## [2026-12-01 08:01] update | Build-group mutation tests: window.rs/text.rs unit modules and in-place update tests in html_ui; build survivors 195 -> 115 (250 overall)
 ## [2026-12-01 08:12] update | measure_window_heights unit tests: all 40 measurement mutants caught; window.rs survivors 58 -> 7
+## [2026-12-01 09:15] update | Arc sweep tests; build mutation groups now enable svg (their inline-svg paths were untestable without it)

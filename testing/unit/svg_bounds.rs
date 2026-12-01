@@ -430,3 +430,39 @@ fn the_reference_budget_is_exact() {
         Err(SvgError::TooManyReferences { max: 10 })
     ));
 }
+
+/// Exact sweeps: from (r, 0) to (0, r) on a circle (or the 2:1 ellipse
+/// through them) the short way is a quarter turn and the long way three
+/// quarters, whichever direction; each is that share of the whole turn's
+/// subdivisions. Past the exact limit, the whole turn of the scaled radius
+/// ending within 2·radius + chord. `whole` rounds up with a margin that
+/// grows with `n`.
+#[test]
+fn arc_sweeps_by_quarter() {
+    for (from, to, radii) in [
+        ((1000.0, 0.0), (0.0, 1000.0), (1000.0f64, 1000.0f64)),
+        ((2000.0, 0.0), (0.0, 1000.0), (2000.0, 1000.0)),
+    ] {
+        let turn = subdivisions(radii.0.max(radii.1));
+        for (large, sweep, share) in [
+            (false, true, 0.25),
+            (false, false, 0.25),
+            (true, true, 0.75),
+            (true, false, 0.75),
+        ] {
+            assert_eq!(
+                arc_curves(from, to, radii, 0.0, large, sweep, 0.0),
+                (whole(turn * share), Some(0.0)),
+                "{radii:?} large {large} sweep {sweep}"
+            );
+        }
+    }
+    let huge = 1e8;
+    assert_eq!(
+        arc_curves((0.0, 0.0), (10.0, 0.0), (huge, huge), 0.0, false, true, 0.0),
+        (whole(subdivisions(huge)), Some(2.0 * huge + 10.0))
+    );
+    assert_eq!(whole(4.0), 5.0);
+    assert_eq!(whole(1e7), 1e7 + 10.0);
+    assert_eq!(whole(0.5), 1.0);
+}

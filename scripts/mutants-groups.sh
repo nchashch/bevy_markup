@@ -64,15 +64,17 @@ declare -A tests=(
 )
 # Library features beyond the default (bevy/dynamic_linking is always on).
 # `svg.rs`/`svg_bounds.rs` compile only with `svg`; `text-input` gates code
-# in the build and the signals.
+# in the build and the signals. The build also has `svg` paths (inline
+# `<svg>` runs and blocks, `inline_svg_of`, root images): without the
+# feature their mutants build the same code and survive.
 declare -A features=(
     [css]=""
     [templates]=""
-    [build]="text-input"
+    [build]="text-input,svg"
     [interaction]="text-input"
     [svg]="svg"
     [css-slow]=""
-    [build-slow]="text-input"
+    [build-slow]="text-input,svg"
 )
 declare -A shards=(
     # From the 2026-11-30 run (hours of shard time: css 12.5, templates

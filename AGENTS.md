@@ -1662,7 +1662,8 @@ known gaps:
     cascade, style, fonts: lib, html_ui, quickcheck, selector_model),
     `templates` (`src/tpl/`, template, md, ftl_check, l10n, html: lib,
     html_ui, content_lint), `build` (`src/build/`, rebuild, nine_slice:
-    lib, html_ui, stateful, layout_properties; `text-input`),
+    lib, html_ui, stateful, layout_properties; `text-input`, `svg` — the
+    build has inline-`<svg>` paths),
     `interaction` (anchor, canvas, custom_elements, focus, signals,
     tooltips: lib, html_ui, signals, canvas, signal_properties;
     `text-input`), `svg` (svg, svg_bounds: lib, html_ui, content_lint;
@@ -1878,6 +1879,17 @@ known gaps:
     unmeasured element's children instead of taking the siblings' mean;
     both are a one-frame placement estimate the next measurement
     corrects; `windowing_model` doesn't tell them apart either).
+    The arc counter's exact sweeps (quarters on a circle and an ellipse,
+    each direction) and `whole`'s margin: `svg_bounds.rs` is down to its
+    boundary equivalents (747 `>=`: `rf` = 1 scales by 1; 768/770: a zero
+    sweep is the closed arc, handled first). The build group compiled
+    without `svg`, so its inline-`<svg>` paths (`collect.rs` 1045,
+    `text.rs` 306, `style.rs` 226/464, `diff.rs` 75) were never testable;
+    with the feature the existing tests catch them — the build groups now
+    enable it. Watch: a local in-place baseline under load once failed
+    `template::tests::entity_decoding_stays_linear_without_terminators`
+    (18× for 4× the input, limit 8×): the scaling guard flakes on a busy
+    machine.
   - [x] Every CI run red from 2026-10-14 to 2026-11-01, for two reasons.
     Shard 3 lost its runner each time (“the runner has received a shutdown
     signal”): the mutant `src/md.rs:763` `cursor += 1` → `*= 1` never
