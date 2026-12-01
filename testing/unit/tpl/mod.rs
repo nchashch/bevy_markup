@@ -562,3 +562,341 @@ proptest::proptest! {
         }
     }
 }
+
+fn parse_with(
+    src: &str,
+    limits: parser::ParseLimits,
+) -> Result<parser::CompiledTemplate, TemplateError> {
+    parser::parse("t", src, limits)
+}
+
+fn parse_error(src: &str) -> String {
+    parser::parse("t", src, parser::ParseLimits::default())
+        .err()
+        .map(|e| e.message)
+        .unwrap_or_default()
+}
+
+/// Every compile-time bound, at its edge: the AST node count (statement
+/// and expression nodes), block nesting on each construct's bodies,
+/// expression depth on each path, source bytes and tokens (the token
+/// budget spans all tags).
+#[test]
+fn parse_limits_hold_on_every_path() {
+    let default = parser::ParseLimits::default();
+    let nodes = parser::ParseLimits {
+        max_ast_nodes: 20,
+        ..default
+    };
+    assert!(parse_with("x{{ a }}", nodes).is_ok());
+    assert!(
+        parse_with(&"x{{ a }}".repeat(30), nodes).is_err(),
+        "statement nodes"
+    );
+    let sum = format!("{{{{ {} }}}}", vec!["1"; 30].join(" + "));
+    let wide = parser::ParseLimits {
+        max_ast_nodes: 20,
+        max_expr_depth: 100,
+        ..default
+    };
+    assert!(parse_with(&sum, wide).is_err(), "expression nodes");
+
+    let depth = parser::ParseLimits {
+        max_block_depth: 3,
+        ..default
+    };
+    for (open, close) in [
+        ("{% if a %}", "{% endif %}"),
+        ("{% if a %}{% elif b %}", "{% endif %}"),
+        ("{% if a %}{% else %}", "{% endif %}"),
+        ("{% for x in xs %}", "{% endfor %}"),
+        ("{% for x in xs %}{% else %}", "{% endfor %}"),
+    ] {
+        let nest = |n: usize| format!("{}x{}", open.repeat(n), close.repeat(n));
+        assert!(parse_with(&nest(3), depth).is_ok(), "{open}: 3 levels");
+        assert!(parse_with(&nest(4), depth).is_err(), "{open}: 4 levels");
+    }
+
+    let expr = parser::ParseLimits {
+        max_expr_depth: 4,
+        ..default
+    };
+    for (within, past) in [
+        ("- - - - 1", "- - - - - 1"),
+        ("not not not not x", "not not not not not x"),
+        ("1 + - - - 1", "1 + - - - - 1"),
+        ("a.b.c.d.e", "a.b.c.d.e.f"),
+        (
+            "a | length | length | length | length",
+            "a | length | length | length | length | length",
+        ),
+        (
+            "a | default(1) | default(1) | default(1) | default(1)",
+            "a | default(1) | default(1) | default(1) | default(1) | default(1)",
+        ),
+        ("a | default(- - - 1)", "a | default(- - - - 1)"),
+        ("len(- - - 1)", "len(- - - - 1)"),
+    ] {
+        assert!(
+            parse_with(&format!("{{{{ {within} }}}}"), expr).is_ok(),
+            "{within}"
+        );
+        assert!(
+            parse_with(&format!("{{{{ {past} }}}}"), expr).is_err(),
+            "{past}"
+        );
+    }
+
+    let src = "{{ a }}{{ b }}";
+    let bytes = parser::ParseLimits {
+        max_source_bytes: src.len(),
+        ..default
+    };
+    assert!(parse_with(src, bytes).is_ok());
+    let bytes = parser::ParseLimits {
+        max_source_bytes: src.len() - 1,
+        ..default
+    };
+    assert!(parse_with(src, bytes).is_err());
+    let tokens = parser::ParseLimits {
+        max_tokens: 10,
+        ..default
+    };
+    assert!(parse_with(&"{{ a }}".repeat(10), tokens).is_ok());
+    assert!(parse_with(&"{{ a }}".repeat(11), tokens).is_err());
+
+    assert!(parse_with("{% for x in [[[1]]] %}{% endfor %}", default).is_ok());
+    assert!(parse_with("{% for x in [[[[1]]]] %}{% endfor %}", default).is_err());
+}
+
+/// Tag syntax errors name what's wrong.
+#[test]
+fn malformed_tags_are_errors() {
+    for src in [
+        "{% if a %}{% else x %}{% endif %}",
+        "{% import \"m\" with m %}",
+        "{% from \"m\" import %}",
+        "{% from \"m\" export a %}",
+        "{% from \"m\" import a b %}",
+        "{{ 1 2 }}",
+        "{{ a }",
+        "{{ a",
+        "x {{",
+    ] {
+        assert!(!parse_error(src).is_empty(), "{src}");
+    }
+    assert!(parse_error("{{ a ~ b }}").contains("string concatenation"));
+    assert!(parse_error("{{ !a }}").contains("use `not`"));
+    assert!(
+        parse_error("{{ a != }}").contains("t:"),
+        "{}",
+        parse_error("{{ a != }}")
+    );
+    assert!(parse_error("{{ @ }}").contains("unexpected character `@`"));
+    // Braces and colons lex, so a map literal gets its own explanation.
+    assert!(
+        parse_error("{{ {\"a\": 1} }}").contains("list/map literals"),
+        "{}",
+        parse_error("{{ {\"a\": 1} }}")
+    );
+    assert!(parse_error("{{ x | default({}) }}").contains("list/map literals"));
+    assert!(parse_error("{{ a @ }}").contains("unexpected character `@`"));
+}
+
+fn render_with(
+    src: &str,
+    v: serde_json::Value,
+    limits: RenderLimits,
+) -> Result<String, TemplateError> {
+    let mut set = TemplateSet::new();
+    set.add("t.txt", src)?;
+    set.render("t.txt", &ctx(v), None, limits, false)
+}
+
+/// Operators and forms no other test reaches: `<=`/`>=`, `and`
+/// short-circuiting, `false`, map literals, `length` on strings (chars)
+/// and maps, negative indexes, map loops with one or two variables,
+/// comments and whitespace control on both sides.
+#[test]
+fn remaining_operators_and_forms() {
+    let data = serde_json::json!({
+        "xs": [1, 2, 3],
+        "m": {"a": 1, "b": 2},
+        "_x": 5,
+        "objs": [{"a": 1}],
+    });
+    for (src, expected) in [
+        (
+            "{{ 1 <= 2 }},{{ 2 <= 1 }},{{ 2 >= 2 }},{{ 1 >= 2 }},{{ 1 < 2 }},{{ 1 > 2 }}",
+            "true,false,true,false,true,false",
+        ),
+        (
+            "{{ 0 and 1 }},{{ 1 and 2 }},{{ 0 or 3 }},{{ true and false }}",
+            "0,2,3,false",
+        ),
+        (
+            "{{ false }},{% if false %}x{% else %}y{% endif %}",
+            "false,y",
+        ),
+        (
+            "{{ \"héllo\" | length }},{{ m | length }},{{ len(xs) }}",
+            "5,2,3",
+        ),
+        ("{{ xs[-1] }}{{ xs[0] }}{{ xs[1] }}", "312"),
+        (
+            "{% for k, v in m %}{{ k }}={{ v }},{% endfor %}",
+            "a=1,b=2,",
+        ),
+        ("{% for k in m %}{{ k }}{% endfor %}", "ab"),
+        ("{{ _x }}", "5"),
+        ("a{# c #}b", "ab"),
+        ("a {#-#} b", "a b"),
+        ("a  {{- 1 }}", "a1"),
+        ("a  {%- if true %}b{% endif %}", "ab"),
+        ("{% for a, b in [[1, 2]] %}{{ a }}{{ b }}{% endfor %}", "12"),
+    ] {
+        assert_eq!(
+            render_with(src, data.clone(), RenderLimits::default()).as_deref(),
+            Ok(expected),
+            "{src}"
+        );
+    }
+    let error =
+        render_with("{{ objs[0].missing.more }}", data, RenderLimits::default()).unwrap_err();
+    assert!(
+        error.message.contains("objs[...].missing"),
+        "{}",
+        error.message
+    );
+    // A non-finite float from the context prints nothing.
+    let mut set = TemplateSet::new();
+    set.add("t.txt", "[{{ f }}]").unwrap();
+    let context = BTreeMap::from([("f".to_owned(), TemplateValue::Float(f64::INFINITY))]);
+    assert_eq!(
+        set.render("t.txt", &context, None, RenderLimits::default(), false)
+            .unwrap(),
+        "[]"
+    );
+}
+
+/// Render limits at their edges: output bytes (exactly the limit fits),
+/// steps (a loop runs on fuel; `range()`'s early check is no stricter
+/// than the fuel), inheritance depth, and include/macro depth (which
+/// comes back down after each).
+#[test]
+fn render_limits_hold_at_their_edges() {
+    let with = |bytes: usize| RenderLimits {
+        max_output_bytes: bytes,
+        ..RenderLimits::default()
+    };
+    let data = serde_json::json!({});
+    assert!(render_with("abcde", data.clone(), with(5)).is_ok());
+    assert!(render_with("abcdef", data.clone(), with(5)).is_err());
+    assert!(render_with("{{ 0 }}", data.clone(), with(1)).is_ok());
+    assert!(render_with("x{{ 0 }}", data.clone(), with(1)).is_err());
+
+    let steps = |n: u64| RenderLimits {
+        max_steps: n,
+        ..RenderLimits::default()
+    };
+    let many = serde_json::json!({"xs": vec![0; 200]});
+    assert!(render_with("{% for x in xs %}{% endfor %}", many.clone(), steps(100)).is_err());
+    assert!(render_with("{% for x in xs %}{% endfor %}", many, steps(1000)).is_ok());
+    assert!(
+        render_with(
+            "{% for i in range(500, 1000) %}{% endfor %}",
+            data.clone(),
+            steps(1000)
+        )
+        .is_ok()
+    );
+    // `range()` costs what the same loop over a context list costs.
+    let ten = serde_json::json!({"xs": vec![0; 10]});
+    for budget in 0..30 {
+        assert_eq!(
+            render_with(
+                "{% for i in range(10) %}{% endfor %}",
+                data.clone(),
+                steps(budget)
+            )
+            .is_ok(),
+            render_with("{% for i in xs %}{% endfor %}", ten.clone(), steps(budget)).is_ok(),
+            "max_steps {budget}"
+        );
+    }
+
+    let depth = RenderLimits {
+        max_depth: 2,
+        ..RenderLimits::default()
+    };
+    let chain = |levels: usize| {
+        let mut set = TemplateSet::new();
+        set.add("t0", "{% block b %}root{% endblock %}").unwrap();
+        for level in 1..=levels {
+            set.add(
+                format!("t{level}"),
+                &format!("{{% extends \"t{}\" %}}", level - 1),
+            )
+            .unwrap();
+        }
+        set.render(&format!("t{levels}"), &BTreeMap::new(), None, depth, false)
+    };
+    assert_eq!(chain(2).as_deref(), Ok("root"));
+    assert!(chain(3).is_err());
+
+    let mut set = TemplateSet::new();
+    set.add("p", "p").unwrap();
+    set.add("t", &"{% include \"p\" %}".repeat(5)).unwrap();
+    set.add(
+        "m",
+        &format!(
+            "{{% macro m() %}}x{{% endmacro %}}{}",
+            "{{ m() }}".repeat(5)
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        set.render("t", &BTreeMap::new(), None, depth, false)
+            .as_deref(),
+        Ok("ppppp")
+    );
+    assert_eq!(
+        set.render("m", &BTreeMap::new(), None, depth, false)
+            .as_deref(),
+        Ok("xxxxx")
+    );
+}
+
+/// `uses_fluent` finds a Fluent call in every body that can hold one.
+#[test]
+fn uses_fluent_looks_in_every_body() {
+    let uses = |src: &str| {
+        let mut set = TemplateSet::new();
+        set.add("t.html", src).unwrap();
+        set.uses_fluent()
+    };
+    assert!(!uses(
+        "{% if a %}x{% elif b %}y{% else %}z{% endif %}{% for x in xs %}{% endfor %}"
+    ));
+    for src in [
+        "{{ t(\"k\") }}",
+        "{% if a %}{{ t(\"k\") }}{% endif %}",
+        "{% if a %}x{% elif b %}{{ t(\"k\") }}{% endif %}",
+        "{% if a %}x{% else %}{{ t(\"k\") }}{% endif %}",
+        "{% for x in xs %}{{ t(\"k\") }}{% endfor %}",
+        "{% for x in xs %}{% else %}{{ t(\"k\") }}{% endfor %}",
+        "{% macro m() %}{{ caller() }}{% endmacro %}{% call m() %}{{ t(\"k\") }}{% endcall %}",
+        "{% block b %}{{ t(\"k\") }}{% endblock %}",
+        "{% macro m() %}{{ t(\"k\") }}{% endmacro %}",
+    ] {
+        assert!(uses(src), "{src}");
+    }
+}
+
+#[test]
+fn template_value_conversions() {
+    assert!(TemplateValue::Null.is_null());
+    assert!(!TemplateValue::Int(0).is_null());
+    assert_eq!(TemplateValue::from(3i32), TemplateValue::Int(3));
+    assert_eq!(TemplateValue::from(1.5f32), TemplateValue::Float(1.5));
+}

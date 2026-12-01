@@ -172,3 +172,7 @@ pub(crate) fn show_tooltips(
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "../testing/unit/tooltips.rs"]
+mod tests;

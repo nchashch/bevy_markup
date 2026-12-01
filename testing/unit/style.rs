@@ -75,3 +75,20 @@ fn skipped_custom_urls_do_not_shift_the_pairing() {
     assert!(sheet.image("data:image/svg+xml,<svg/>").is_none());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// `Stylesheet::check` answers as the loader does: a syntax error and
+/// over-deep nesting are errors, a valid sheet isn't.
+#[test]
+fn check_reports_what_the_loader_refuses() {
+    assert_eq!(Stylesheet::check("p { color: red }"), Ok(()));
+    assert!(
+        Stylesheet::check("p { color: red").is_ok(),
+        "an unclosed block closes at the end, as CSS"
+    );
+    assert!(Stylesheet::check("p > { color: red }").is_err());
+    let deep = format!("{}p{{}}{}", "@media a {".repeat(40), "}".repeat(40));
+    assert_eq!(
+        Stylesheet::check(&deep),
+        Err("stylesheet nests too deeply".into())
+    );
+}

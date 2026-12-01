@@ -132,3 +132,187 @@ fn square_corners_have_no_arcs() {
     assert!((1.0..=2.0).contains(&quarter_arc(10.0)));
     assert!(quarter_arc(1e30) > 1e4);
 }
+
+fn measured(body: &str) -> Bounds {
+    let source = format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{body}</svg>");
+    let document = roxmltree::Document::parse(&source).unwrap();
+    bounds(&document, MAX_REFERENCES).unwrap()
+}
+
+/// An element's work by its kind, exactly as documented: `ELEMENT_WORK`
+/// each, `SEGMENT_WORK` per path segment (a line: move + line; a
+/// polyline: its points + a close; a rect: five + its corners' arcs),
+/// `ARC_SQUARE_WORK` per squared arc cubic; each element counted once.
+#[test]
+fn work_by_element_kind() {
+    let svg = ELEMENT_WORK;
+    let element = |segments: u64| ELEMENT_WORK + segments * SEGMENT_WORK;
+    assert_eq!(measured("").work, svg);
+    assert_eq!(measured("<line x2=\"5\"/>").work, svg + element(2));
+    assert_eq!(
+        measured("<polygon points=\"0,0 1,0 1,1\"/>").work,
+        svg + element(4)
+    );
+    assert_eq!(
+        measured("<polyline points=\"0,0 1,0 1,1 2,2\"/>").work,
+        svg + element(5)
+    );
+    assert_eq!(
+        measured("<rect width=\"1\" height=\"1\"/>").work,
+        svg + element(5)
+    );
+    assert_eq!(
+        measured("<g><g><rect width=\"1\" height=\"1\"/></g></g>").work,
+        3 * svg + element(5)
+    );
+    let d = "M0 0 A1e6 1e6 0 1 1 10 0";
+    let (segments, squares) = path_segments(d);
+    assert!(squares > 64.0, "{squares}");
+    assert_eq!(
+        measured(&format!("<path d=\"{d}\"/>")).work,
+        svg + element(segments.ceil() as u64) + (squares / 64.0).ceil() as u64
+    );
+}
+
+/// Gradient stops cost `STOP_WORK` each, and a painted shape gains twice
+/// its server's content (fill and stroke); `<use>` copies its target;
+/// a reference adds `DEPTH_REFERENCE` plus the target's weight.
+#[test]
+fn stops_uses_and_reference_depth() {
+    let gradient = |stops: usize| {
+        format!(
+            "<linearGradient id=\"g\">{}</linearGradient><rect fill=\"url(#g)\" width=\"1\" height=\"1\"/>",
+            "<stop/>".repeat(stops)
+        )
+    };
+    // A stop's work: once per gradient instance (its place in the
+    // document, and the rect's reference converts it once more), plus
+    // twice through the painted rect (fill and stroke copy the content).
+    let one_more = measured(&gradient(3)).work - measured(&gradient(2)).work;
+    assert_eq!(one_more, STOP_WORK * 4);
+    let unpainted = |stops: usize| {
+        measured(&format!(
+            "<linearGradient>{}</linearGradient>",
+            "<stop/>".repeat(stops)
+        ))
+        .work
+    };
+    assert_eq!(unpainted(3) - unpainted(2), STOP_WORK);
+    let used = measured("<g id=\"a\"><line x2=\"5\"/></g><use href=\"#a\"/>").work;
+    let unused = measured("<g id=\"a\"><line x2=\"5\"/></g>").work;
+    assert_eq!(
+        used - unused,
+        ELEMENT_WORK + ELEMENT_WORK + ELEMENT_WORK + 2 * SEGMENT_WORK
+    );
+    // svg (2) → rect (1) → reference (6) → gradient (1) → stop (1).
+    assert_eq!(
+        measured(&gradient(1)).depth,
+        DEPTH_SVG + DEPTH_ELEMENT + DEPTH_REFERENCE + DEPTH_ELEMENT + DEPTH_ELEMENT
+    );
+    // A nested `<svg>` weighs `DEPTH_SVG`, a group one element.
+    assert_eq!(
+        measured("<svg><g/></svg>").depth,
+        DEPTH_SVG + DEPTH_SVG + DEPTH_ELEMENT
+    );
+}
+
+/// Radii resolve against the inherited font size (`font-size` or the
+/// `font` shorthand) and the nearest viewport's size (`<svg>` and
+/// `<symbol>` set one, a group doesn't).
+#[test]
+fn radii_resolve_against_fonts_and_viewports() {
+    let circle = |wrap: &str| {
+        measured(&wrap.replace(
+            "()",
+            "<circle r=\"50%\"/><rect width=\"1\" height=\"1\" rx=\"1em\"/>",
+        ))
+        .work
+    };
+    assert!(circle("<svg width=\"1e6\">()</svg>") > circle("<svg width=\"10\">()</svg>"));
+    assert!(circle("<svg height=\"1e6\">()</svg>") > circle("<svg height=\"10\">()</svg>"));
+    assert!(
+        circle("<symbol id=\"s\" width=\"1e6\">()</symbol><use href=\"#s\"/>")
+            > circle("<symbol id=\"s\" width=\"10\">()</symbol><use href=\"#s\"/>")
+    );
+    assert_eq!(
+        circle("<g width=\"1e6\">()</g>"),
+        circle("<g width=\"10\">()</g>")
+    );
+    assert!(circle("<g font-size=\"1e6\">()</g>") > circle("<g font-size=\"1\">()</g>"));
+    assert!(
+        circle("<g style=\"font: 1000000px serif\">()</g>")
+            > circle("<g style=\"font: 1px serif\">()</g>")
+    );
+}
+
+#[test]
+fn absolute_lengths_and_relative_font_sizes() {
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    assert!(close(length("1cm", 16.0, 100.0), 96.0 / 2.54));
+    assert!(close(length("1mm", 16.0, 100.0), 96.0 / 25.4));
+    assert!(close(length("1pt", 16.0, 100.0), 96.0 / 72.0));
+    assert!(close(length("1pc", 16.0, 100.0), 16.0));
+    assert!(close(font_size("larger", 10.0), 12.0 * 1.728));
+    assert!(close(font_size("larger", 20.0), 20.0 * 1.728));
+    assert!(close(font_size("2em", 10.0), 20.0));
+}
+
+/// The point is tracked through relative and absolute moves, lines and
+/// curves before an arc (an arc whose radius scales to its chord counts
+/// by the chord), ellipses and rotations count like kurbo; after a huge
+/// arc the count never falls short; a line-like arc resets the drift only
+/// when absolute, as a line does.
+#[test]
+fn arcs_count_from_the_tracked_point() {
+    for prefix in [
+        "m3 4 l5 -2",
+        "M1 2 h7 v-3",
+        "M1 2 h-4 v9",
+        "m1 1 c1 1 2 2 30 3 s1 1 20 2",
+        "M1 1 q1 1 30 3 t20 2",
+    ] {
+        for arc in [
+            "a0.5 0.5 0 0 1 40 30",
+            "A0.5 0.5 0 0 1 60 20",
+            "a0.3 2 30 1 0 -50 9",
+        ] {
+            let d = format!("{prefix} {arc}");
+            let (segments, _) = path_segments(&d);
+            let built = simplified(&d);
+            assert!(
+                segments as usize >= built && segments as usize <= built + 1,
+                "{d}: {segments} vs {built}"
+            );
+        }
+    }
+    for (rx, ry) in [("3", "7"), ("40", "9"), ("0.7", "12")] {
+        for rotation in ["0", "30", "-120", "400"] {
+            for (large, sweep) in [(0, 1), (1, 0)] {
+                let d = format!("M1 2 A{rx} {ry} {rotation} {large} {sweep} 9 5");
+                let (segments, _) = path_segments(&d);
+                let built = simplified(&d);
+                assert!(
+                    segments as usize >= built && segments as usize <= built + 1,
+                    "{d}: {segments} vs {built}"
+                );
+            }
+        }
+    }
+    for d in [
+        "M0 0 A2e6 2e6 0 0 1 1 0 A3 3 0 0 1 9 2",
+        "M0 0 A2e6 1e6 0 1 1 5 0 a2 2 0 0 1 30 2",
+        "M0 0 A2e6 2e6 0 0 1 3 3 A2e6 2e6 0 0 1 3 3",
+    ] {
+        let (segments, _) = path_segments(d);
+        assert!(segments as usize >= simplified(d), "{d}");
+    }
+    let huge = "M0 0 A1e70 1e70 0 1 1 1e70 0";
+    assert_eq!(
+        path_segments(&format!("{huge} A0 0 0 0 1 5 5 A3 3 0 0 1 9 5")),
+        path_segments(&format!("{huge} L5 5 A3 3 0 0 1 9 5"))
+    );
+    assert_eq!(
+        path_segments(&format!("{huge} a0 0 0 0 1 5 5 A3 3 0 0 1 9 5")),
+        path_segments(&format!("{huge} l5 5 A3 3 0 0 1 9 5"))
+    );
+}

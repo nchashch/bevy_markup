@@ -1,4 +1,6 @@
+use super::transitions::transition_color;
 use super::*;
+use crate::cascade::TransitionDecl;
 use crate::css::property::Easing as CssEasing;
 use bevy::ecs::system::RunSystemOnce;
 use std::time::Duration;
@@ -327,4 +329,101 @@ mod transform_tests {
             "Bar"
         );
     }
+}
+
+/// Text and border transitions interpolate every channel (each moving its
+/// own way); a second property's transition joins the first instead of
+/// replacing it.
+#[test]
+fn transitions_mix_every_channel_and_property() {
+    let from = Color::srgba(0.2, 0.4, 0.6, 0.8);
+    let to = Color::srgba(0.6, 0.2, 1.0, 0.4);
+    let quarter = Color::srgba(0.3, 0.35, 0.7, 0.7);
+    let close = |a: Color, b: Color| {
+        let (a, b) = (a.to_srgba(), b.to_srgba());
+        [
+            a.red - b.red,
+            a.green - b.green,
+            a.blue - b.blue,
+            a.alpha - b.alpha,
+        ]
+        .iter()
+        .all(|d| d.abs() < 1e-4)
+    };
+    let entry = |property| ActiveTransition {
+        property,
+        from: [from, to, from, to],
+        to: [to, from, to, from],
+        start: 0.0,
+        duration: 1.0,
+        delay: 0.0,
+        easing: CssEasing::Linear,
+    };
+    let mut world = World::new();
+    world.insert_resource::<Time>(Time::default());
+    let entity = world
+        .spawn((
+            Transitions(vec![
+                entry(TransitionProp::TextColor),
+                entry(TransitionProp::BorderColor),
+            ]),
+            TextColor(from),
+            BorderColor::all(from),
+        ))
+        .id();
+    let mut time = world.resource_mut::<Time>();
+    let _ = time.advance_by(Duration::from_secs_f32(0.25));
+    drop(time);
+    world.run_system_once(super::advance_transitions).unwrap();
+    let text = world.get::<TextColor>(entity).unwrap().0;
+    assert!(close(text, quarter), "{text:?}");
+    let border = *world.get::<BorderColor>(entity).unwrap();
+    let three_quarters = Color::srgba(0.5, 0.25, 0.9, 0.5);
+    assert!(close(border.top, quarter), "{border:?}");
+    assert!(close(border.right, three_quarters), "{border:?}");
+    assert!(close(border.bottom, quarter), "{border:?}");
+    assert!(close(border.left, three_quarters), "{border:?}");
+
+    // Starting a background transition keeps the text one.
+    let decls = [
+        TransitionDecl {
+            property: TransitionProp::TextColor,
+            duration: 1.0,
+            delay: 0.0,
+            easing: CssEasing::Linear,
+        },
+        TransitionDecl {
+            property: TransitionProp::BackgroundColor,
+            duration: 1.0,
+            delay: 0.0,
+            easing: CssEasing::Linear,
+        },
+    ];
+    let entity = world.spawn((TextColor(from), BackgroundColor(from))).id();
+    let mut handle = world.entity_mut(entity);
+    assert!(transition_color(
+        &mut handle,
+        &decls,
+        TransitionProp::TextColor,
+        [to; 4],
+        0.0
+    ));
+    assert!(transition_color(
+        &mut handle,
+        &decls,
+        TransitionProp::BackgroundColor,
+        [to; 4],
+        0.0
+    ));
+    let properties: Vec<_> = world
+        .get::<Transitions>(entity)
+        .unwrap()
+        .0
+        .iter()
+        .map(|e| e.property)
+        .collect();
+    assert_eq!(
+        properties,
+        [TransitionProp::TextColor, TransitionProp::BackgroundColor]
+    );
 }

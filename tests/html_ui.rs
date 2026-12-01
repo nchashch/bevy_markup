@@ -12314,3 +12314,348 @@ coins =
     assert!(dump_de.contains("hat 7 LP"), "{dump_de}");
     assert!(dump_de.contains("5 Münzen"), "{dump_de}");
 }
+
+/// `%` image sizes and mixed-unit `calc()` resolve against the containing
+/// block's content box: every side's padding and border comes out, each
+/// on its own axis (the calc box's height too); one declared side keeps
+/// the intrinsic aspect; the
+/// image's own `InlineImage` size follows the box.
+#[test]
+fn percent_sizes_resolve_against_asymmetric_content_boxes() {
+    let page = r#"<div id="frame">
+  <p id="both"><img class="both" src="frame.png"></p>
+  <div id="calc" class="calc"></div>
+</div>"#;
+    let css = "#frame { width: 300px; height: 400px; padding: 10px 20px 30px 40px; \
+border-style: solid; border-width: 1px 2px 3px 4px } \
+p { width: 300px; height: 200px; padding: 10px 20px 30px 40px; border-style: solid; \
+border-width: 1px 2px 3px 4px; flex-shrink: 0 } \
+img.both { width: 50% } \
+.calc { width: calc(50% + 1em); height: calc(25% + 1em) }";
+    let mut ui = TestUi::with_layout(
+        "percent-content-boxes",
+        &[("page.html", page), ("style.css", css)],
+        UVec2::new(800, 1200),
+    )
+    .stylesheet("style.css")
+    .spawn(
+        "page.html",
+        TemplateContext::new(),
+        Node {
+            width: Val::Px(800.0),
+            flex_direction: FlexDirection::Column,
+            ..default()
+        },
+    );
+    ui.settle();
+    ui.update(4);
+    let world = ui.world_mut();
+    let mut images = world.query::<(&bevy::text::InlineBox, &bevy::ui::widget::InlineImage)>();
+    let mut sized: Vec<(Vec2, Option<f32>, Option<f32>)> = images
+        .iter(world)
+        .map(|(box_, image)| (box_.size, image.width, image.height))
+        .collect();
+    sized.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    // Content box 300 wide: 50% = 150, the height by the 32:24 aspect.
+    let expected = [Vec2::new(150.0, 112.5)];
+    assert_eq!(sized.len(), 1, "{sized:?}");
+    for ((size, width, height), want) in sized.iter().zip(expected) {
+        assert!((*size - want).abs().max_element() <= 0.5, "{sized:?}");
+        assert_eq!((*width, *height), (Some(size.x), Some(size.y)), "{sized:?}");
+    }
+    // The calc box: 50% of the 300 content width + 16, 25% of the 400
+    // content height + 16.
+    let root = ui.root();
+    let world = ui.world_mut();
+    let calc = element_by_id(world, root, "calc");
+    let node = world.get::<Node>(calc).unwrap();
+    assert_eq!((node.width, node.height), (Val::Px(166.0), Val::Px(116.0)));
+}
+
+/// `overflow: auto` scrolls only when the content is taller than the box.
+#[test]
+fn auto_overflow_scrolls_only_past_the_box() {
+    let page = r#"<div id="fits" class="auto"><div class="h40"></div></div>
+<div id="over" class="auto"><div class="h50"></div></div>"#;
+    let css = ".auto { overflow-y: auto; height: 40px; flex-shrink: 0 } \
+.h40 { height: 40px; flex-shrink: 0 } .h50 { height: 50px; flex-shrink: 0 }";
+    let mut ui = TestUi::with_layout(
+        "auto-overflow-edge",
+        &[("page.html", page), ("style.css", css)],
+        UVec2::new(200, 200),
+    )
+    .stylesheet("style.css")
+    .spawn(
+        "page.html",
+        TemplateContext::new(),
+        Node {
+            width: Val::Px(200.0),
+            flex_direction: FlexDirection::Column,
+            ..default()
+        },
+    );
+    ui.settle();
+    ui.update(4);
+    let root = ui.root();
+    let world = ui.world_mut();
+    for (id, want) in [
+        ("fits", OverflowAxis::Hidden),
+        ("over", OverflowAxis::Scroll),
+    ] {
+        let element = element_by_id(world, root, id);
+        assert_eq!(
+            world.get::<Node>(element).unwrap().overflow.y,
+            want,
+            "#{id}"
+        );
+    }
+}
+
+/// Bevy's tab indices: `0` sorts after every positive value, positive
+/// values stay below it (the largest one too).
+#[test]
+fn tab_indices_map_into_bevys_order() {
+    let index = |tab_index| {
+        Focusable {
+            autofocus: false,
+            tab_index,
+        }
+        .bevy_tab_index()
+        .0
+    };
+    assert_eq!(index(0), i32::MAX);
+    assert_eq!(index(3), 3);
+    assert_eq!(index(i32::MAX), i32::MAX - 1);
+    assert!(index(i32::MAX) < index(0));
+}
+
+/// Focus edge cases: Tab with nothing focusable moves nothing;
+/// `focused()` reports the focus; an element made visible inside a hidden
+/// section is in scope (the nearest explicit visibility decides); a focus
+/// change alone restyles `:focus`; the focus clears when its element
+/// leaves and nothing else is focusable; the crate adds Bevy's
+/// directional navigation itself.
+#[test]
+fn focus_edge_cases() {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::input_focus::tab_navigation::NavAction;
+
+    let page = r#"<p>text</p>{% if f %}<div class="hid"><div class="vis" id="v" tabindex="0"><p>x</p></div></div><div id="w" tabindex="0"><p>w</p></div>{% endif %}"#;
+    let css = ".hid { visibility: hidden } .vis { visibility: visible }";
+    let mut ui = TestUi::new("focus-edges", &[("page.html", page), ("style.css", css)])
+        .stylesheet("style.css")
+        .spawn(
+            "page.html",
+            TemplateContext::new().with("f", &false),
+            Node::default(),
+        );
+    ui.settle();
+    ui.update(3);
+    assert!(ui.app_mut().is_plugin_added::<bevy::input_focus::directional_navigation::DirectionalNavigationPlugin>());
+    let tab = |ui: &mut TestUi| {
+        ui.world_mut()
+            .run_system_once(|mut focus: HtmlFocus| focus.tab(NavAction::Next))
+            .unwrap()
+    };
+    assert_eq!(tab(&mut ui), None, "nothing focusable");
+
+    let root = ui.root();
+    ui.world_mut()
+        .get_mut::<TemplateContext>(root)
+        .unwrap()
+        .insert("f", &true);
+    ui.settle();
+    ui.update(3);
+    let v = element_by_id(ui.world_mut(), root, "v");
+    let w = element_by_id(ui.world_mut(), root, "w");
+    let mut visited = [tab(&mut ui), tab(&mut ui)];
+    visited.sort();
+    let mut expected = [Some(v), Some(w)];
+    expected.sort();
+    assert_eq!(visited, expected, "visible inside a hidden section");
+    ui.world_mut()
+        .resource_mut::<bevy::input_focus::InputFocus>()
+        .set(v, bevy::input_focus::FocusCause::Navigated);
+    ui.update(2);
+    let reported = ui
+        .world_mut()
+        .run_system_once(|mut focus: HtmlFocus| focus.focused())
+        .unwrap();
+    assert_eq!(reported, Some(v));
+    assert!(
+        ui.world_mut()
+            .get::<PseudoState>(v)
+            .is_some_and(|state| state.focused)
+    );
+
+    // A focus change alone (nothing spawned, visibility unchanged).
+    ui.world_mut()
+        .resource_mut::<bevy::input_focus::InputFocus>()
+        .set(w, bevy::input_focus::FocusCause::Navigated);
+    ui.update(2);
+    assert!(
+        ui.world_mut()
+            .get::<PseudoState>(v)
+            .is_some_and(|state| !state.focused)
+    );
+    ui.world_mut()
+        .resource_mut::<bevy::input_focus::InputFocus>()
+        .set(v, bevy::input_focus::FocusCause::Navigated);
+    ui.update(2);
+    assert!(
+        ui.world_mut()
+            .get::<PseudoState>(v)
+            .is_some_and(|state| state.focused)
+    );
+
+    // Its element gone and nothing focusable left: the focus clears.
+    ui.world_mut()
+        .get_mut::<TemplateContext>(root)
+        .unwrap()
+        .insert("f", &false);
+    ui.settle();
+    ui.update(3);
+    assert_eq!(focused(ui.world_mut()), None);
+}
+
+/// Each component the root rule owns alone (no layout declared beside it)
+/// goes back when a sheet without it replaces the rule.
+#[test]
+fn root_components_go_back_when_their_rule_does() {
+    type Check = fn(&World, Entity) -> bool;
+    let cases: [(&str, &str, Check); 4] = [
+        ("border", "html { border-color: #ff0000 }", |world, root| {
+            world
+                .get::<BorderColor>(root)
+                .is_some_and(|color| *color != BorderColor::default())
+        }),
+        ("z", "html { z-index: 7 }", |world, root| {
+            world.get::<ZIndex>(root).is_some_and(|z| z.0 == 7)
+        }),
+        ("pick", "html { pointer-events: none }", |world, root| {
+            world.get::<Pickable>(root).is_some()
+        }),
+        ("fixed", "html { position: fixed }", |world, root| {
+            world.get::<bevy::ui::FixedNode>(root).is_some()
+        }),
+    ];
+    for (name, rule, applied) in cases {
+        let mut ui = TestUi::new(
+            &format!("root-owned-{name}"),
+            &[
+                ("page.html", "<p>x</p>"),
+                ("on.css", rule),
+                ("off.css", "p { color: #00ff00 }"),
+            ],
+        )
+        .stylesheet("on.css");
+        let off = ui.load::<Stylesheet>("off.css");
+        let mut ui = ui.spawn("page.html", TemplateContext::new(), Node::default());
+        ui.settle();
+        let root = ui.root();
+        assert!(applied(ui.world_mut(), root), "{name}: applied");
+        ui.world_mut().resource_mut::<DefaultStylesheet>().0 = Some(off);
+        ui.settle();
+        ui.update(2);
+        assert!(!applied(ui.world_mut(), root), "{name}: taken back");
+    }
+}
+
+/// Frames fade with `opacity`; a zero-width outline draws nothing; an
+/// `<img>` from a URL scheme or a `data:` URL isn't loaded.
+#[test]
+fn frames_fade_outlines_need_width_and_images_need_asset_paths() {
+    let page = r#"<div id="framed" class="framed"></div><div id="nil" class="nil"></div>
+<p id="imgs"><img src="data:image/png;base64,AAAA"><img src="https://example.com/a.png"><img src="frame.png"></p>"#;
+    let css = ".framed { border-image: url(frame.png) 8 fill; border-width: 8px; opacity: 0.5; height: 20px } \
+.nil { outline: 0px solid #ff0000; height: 10px }";
+    let mut ui = TestUi::new(
+        "fade-outline-img",
+        &[("page.html", page), ("style.css", css)],
+    )
+    .stylesheet("style.css")
+    .spawn("page.html", TemplateContext::new(), Node::default());
+    ui.settle();
+    let root = ui.root();
+    let world = ui.world_mut();
+    let framed = element_by_id(world, root, "framed");
+    let alpha = world
+        .get::<ImageNode>(framed)
+        .expect("the frame")
+        .color
+        .alpha();
+    assert!((alpha - 0.5).abs() < 1e-3, "{alpha}");
+    let nil = element_by_id(world, root, "nil");
+    assert!(world.get::<Outline>(nil).is_none());
+    let mut images = world.query::<&bevy::ui::widget::InlineImage>();
+    assert_eq!(images.iter(world).count(), 1, "only the asset path loads");
+}
+
+/// ADR 0021's adaptive pairing, build by build: a mostly unchanged
+/// document reuses its rows; one all-dirty build (nothing reused) turns
+/// pairing off, and it's retried after `16 << strike` builds (strike 1:
+/// the 33rd), when the one-row changes reuse again.
+#[test]
+fn pairing_backs_off_after_an_all_dirty_build() {
+    let page = "{% for i in range(40) %}<p>{% if i == 0 %}{{ n + k }}{% else %}{{ i + k }}{% endif %}</p>{% endfor %}";
+    let mut ui = TestUi::new("pairing-backoff", &[("page.html", page)]).spawn(
+        "page.html",
+        TemplateContext::new().with("k", &0).with("n", &0),
+        Node::default(),
+    );
+    ui.settle();
+    let root = ui.root();
+    let mut n = 0;
+    let build = |ui: &mut TestUi, key: &str, value: i64| {
+        ui.world_mut()
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert(key, &value);
+        ui.settle();
+        ui.world_mut()
+            .get::<Skeleton>(root)
+            .and_then(|skeleton| skeleton.last_reuse())
+            .expect("a content build ran")
+    };
+    // One row changed: the other 39 reuse.
+    n += 1;
+    let (reused, total) = build(&mut ui, "n", n);
+    assert!(reused >= 39 && reused < total, "{reused} of {total}");
+    // Every row changed: nothing to reuse, a strike.
+    assert_eq!(build(&mut ui, "k", 1).0, 0);
+    let mut first_reuse = None;
+    for index in 1..=40 {
+        n += 1;
+        if build(&mut ui, "n", n).0 > 0 {
+            first_reuse = Some(index);
+            break;
+        }
+    }
+    assert_eq!(first_reuse, Some(33));
+}
+
+/// The root rule's font size becomes Bevy's `RemSize`; a context `var()`
+/// change restyles fully (no subtree keeps its old value).
+#[test]
+fn rem_size_follows_the_root_and_vars_restyle_everything() {
+    let page = "<div><p id=\"a\">a</p><p id=\"b\">b</p></div>";
+    let css = "html { font-size: 20px } p { color: var(--c) }";
+    let mut ui = TestUi::new("rem-and-vars", &[("page.html", page), ("style.css", css)])
+        .stylesheet("style.css")
+        .spawn(
+            "page.html",
+            TemplateContext::new().with("--c", &"#ff0000"),
+            Node::default(),
+        );
+    ui.settle();
+    assert_eq!(ui.world_mut().resource::<bevy::text::RemSize>().0, 20.0);
+    let root = ui.root();
+    ui.world_mut()
+        .get_mut::<TemplateContext>(root)
+        .unwrap()
+        .insert("--c", &"#0000ff");
+    ui.settle();
+    let dump = ui.dump();
+    assert!(!dump.contains("#ff0000"), "{dump}");
+    assert_eq!(dump.matches("#0000ff").count(), 2, "{dump}");
+}

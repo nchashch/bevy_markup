@@ -75,3 +75,21 @@ fn lookups_follow_document_order() {
     assert_eq!(found.4, None);
     assert!(!found.0.contains(&anonymous) && !found.0.contains(&elsewhere));
 }
+
+/// The context's map helpers and an element's dataset lookup.
+#[test]
+fn context_and_dataset_accessors() {
+    let mut context = TemplateContext::default();
+    context.insert("a", &1);
+    assert!(context.contains_key("a"));
+    assert!(!context.contains_key("b"));
+    assert_eq!(context.remove("a").and_then(|v| v.as_i64()), Some(1));
+    assert_eq!(context.remove("a"), None);
+    assert!(!context.contains_key("a"));
+    let mut element = HtmlElement::default();
+    element
+        .dataset
+        .insert("kind".to_owned(), "magic".to_owned());
+    assert_eq!(element.data("kind"), Some("magic"));
+    assert_eq!(element.data("other"), None);
+}

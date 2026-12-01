@@ -1291,3 +1291,7 @@ fn collect_node(
         }));
     }
 }
+
+#[cfg(test)]
+#[path = "../../testing/unit/build/collect.rs"]
+mod tests;

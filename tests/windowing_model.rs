@@ -853,3 +853,100 @@ fn a_culled_run_adds_what_its_rows_add_to_the_scroll_range() {
         pair.scroll(100.0);
     }
 }
+
+/// Every edge of a mixed page, crossed in small steps both ways at a zero
+/// margin: each culled or materialized element (a row, a padded or
+/// boxed one, a section reused whole inside the band) flips exactly when
+/// it leaves or enters the band — the slack the build records never lets
+/// one through late (coverage) or keeps one early (tightness, 1 px).
+#[test]
+fn fine_scroll_steps_follow_every_edge() {
+    let section = |n: usize| {
+        format!(
+            "<section class=\"sec\" id=\"s{n}\"><p id=\"s{n}a\" class=\"h1\">a</p><p id=\"s{n}b\" class=\"h2\">b</p><p id=\"s{n}c\">c</p></section>"
+        )
+    };
+    let page: String = (0..12)
+        .map(|i| match i % 4 {
+            0 => section(i),
+            1 => format!("<p id=\"r{i}\" class=\"h2\">tall</p>"),
+            2 => format!("<p id=\"r{i}\" class=\"box\">boxed</p>"),
+            _ => format!("<p id=\"r{i}\" class=\"pad\">padded</p>"),
+        })
+        .collect();
+    let css = format!("html {{ flex-direction: column; gap: 5px }}\n{CSS}");
+    let mut pair = Pair::new("fine-steps", &page, &css, 0.0);
+    pair.tight_px = 13.0;
+    pair.lag_exempt = false;
+    let range = pair.range();
+    let mut offset = 0.0;
+    while offset < range {
+        offset = (offset + 23.0).min(range);
+        pair.scroll(offset);
+    }
+    while offset > 0.0 {
+        offset = (offset - 17.0).max(0.0);
+        pair.scroll(offset);
+    }
+}
+
+/// Inserted rows the measurement hasn't seen are placed at their
+/// siblings' mean height plus the column's gap, so with rows of one
+/// height the very first frame after the insertion already places
+/// everything below them right (strict: no frame exempt).
+#[test]
+fn inserted_rows_place_at_their_siblings_mean_at_once() {
+    for gap in [0.0, 6.0] {
+        let body = format!(
+            "{}{{% if not f %}}{}{{% endif %}}{}",
+            rows(1..=40, |i| format!("row {i}")),
+            rows(41..=45, |i| format!("new {i}")),
+            rows(46..=200, |i| format!("row {i}"))
+        );
+        let page = format!("<section class=\"g\">{body}</section>");
+        let css = format!("html {{ flex-direction: column }}\n.g {{ gap: {gap}px }}\n{CSS}");
+        let mut pair = Pair::new(&format!("estimate-{gap}"), &page, &css, 0.5);
+        pair.lag_exempt = false;
+        pair.scroll(1500.0);
+        pair.flag(false);
+        pair.scroll(1500.0);
+        pair.flag(true);
+        pair.scroll(1500.0);
+    }
+}
+
+/// The layouts the cursor treats specially, each scrolled through in
+/// steps against the unwindowed twin: a `display: block` section (a
+/// trackable column), a wrapper tag the walk passes through (its rows are
+/// the column's items), a clipped row whose text overflows it (it adds
+/// only its box to the scroll range), an empty element (adds nothing),
+/// and rows inserted inside the wrapper.
+#[test]
+fn assorted_layouts_window_like_the_full_build() {
+    let page = format!(
+        "<section id=\"blk\" style=\"display: block\">{}</section>\
+         <x-wrap>{}{{% if not f %}}{}{{% endif %}}</x-wrap>\
+         <p id=\"clip\" style=\"height: 20px; overflow-y: hidden\">{}</p>\
+         <div id=\"empty\"></div>{}",
+        rows(1..=20, |i| format!("block {i}")),
+        rows(21..=40, |i| format!("wrapped {i}")),
+        rows(41..=44, |i| format!("new {i}")),
+        "long text ".repeat(60),
+        rows(45..=80, |i| format!("after {i}"))
+    );
+    let css = format!("html {{ flex-direction: column }}\n{CSS}");
+    let mut pair = Pair::new("assorted", &page, &css, 0.0);
+    pair.tight_px = 1.0;
+    let range = pair.range();
+    let mut offset = 0.0;
+    while offset < range {
+        offset = (offset + 41.0).min(range);
+        pair.scroll(offset);
+    }
+    pair.flag(false);
+    pair.scroll(offset);
+    while offset > 0.0 {
+        offset = (offset - 37.0).max(0.0);
+        pair.scroll(offset);
+    }
+}

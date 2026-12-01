@@ -820,6 +820,32 @@ fn attribute_selectors_match_data_attributes() {
     assert!(!selector("p[data-kind=\"other\"]").matches(&element, Pseudo::default(), &[], &state));
     // Single quotes.
     assert!(selector("p[data-kind='magic']").matches(&element, Pseudo::default(), &[], &state));
+    // Prefix and suffix operators: a value shorter than the operand, or
+    // one the operand's length would cut inside a character, matches
+    // nothing (and must not be sliced). The selector model's random
+    // documents reached these only on some seeds.
+    for (value, text, expected) in [
+        ("magic", "p[data-kind^=\"ma\"]", true),
+        ("magic", "p[data-kind$=\"ic\"]", true),
+        ("magic", "p[data-kind^=\"MA\" i]", true),
+        ("magic", "p[data-kind^=\"mx\"]", false),
+        ("m", "p[data-kind^=\"ma\"]", false),
+        ("m", "p[data-kind$=\"ma\"]", false),
+        ("aé", "p[data-kind^=\"ab\"]", false),
+        ("éa", "p[data-kind$=\"ba\"]", false),
+        ("é", "p[data-kind^=\"é\"]", true),
+        ("en", "p[data-kind|=\"en\"]", true),
+        ("en-US", "p[data-kind|=\"en\"]", true),
+        ("english", "p[data-kind|=\"en\"]", false),
+    ] {
+        let mut element = element.clone();
+        element.dataset.insert("kind".to_owned(), value.to_owned());
+        assert_eq!(
+            selector(text).matches(&element, Pseudo::default(), &[], &state),
+            expected,
+            "{text} on {value:?}"
+        );
+    }
     // A non-data attribute drops the rule (the crate's element model
     // carries only data-* attributes).
     assert!(Selector::parse("p[href]").is_none());
@@ -883,6 +909,17 @@ fn grid_line_names_register() {
     assert_eq!(names.columns["start"], &[1, -3]);
     assert_eq!(names.columns["mid"], &[2, -2]);
     assert_eq!(names.columns["end"], &[3, -1]);
+    // `grid-template`'s areas form: names before, between and after the
+    // row strings land on their lines (a row without names still counts).
+    let style =
+        declared("display: grid; grid-template: [top] \"a\" 10px [mid] \"b\" [bottom] / 1fr;");
+    let names = style.layout.grid_names.expect("line names");
+    assert_eq!(names.rows["top"], &[1, -3]);
+    assert_eq!(names.rows["mid"], &[2, -2]);
+    assert_eq!(names.rows["bottom"], &[3, -1]);
+    let style = declared("display: grid; grid-template: \"a\" [x] \"b\" / 1fr;");
+    let names = style.layout.grid_names.expect("line names");
+    assert_eq!(names.rows["x"], &[2, -2]);
 }
 
 /// A child's named placement resolves against the parent's template:
@@ -3915,4 +3952,329 @@ fn every_property_keyword_resets_what_its_values_set() {
         assert_ne!(set, without, "`{property}: {value}` declares nothing");
         assert_eq!(reset, without, "`{property}: {keyword}` after `{value}`");
     }
+}
+
+/// A CSS-wide keyword resets each calc-able property's `calc()` entry
+/// with its field; the shorthands reset their own sides only.
+#[test]
+fn keywords_drop_their_calc_entries() {
+    let plain = format!("{:?}", declared("").calc);
+    for property in [
+        "width",
+        "height",
+        "min-width",
+        "min-height",
+        "max-width",
+        "max-height",
+        "flex-basis",
+        "margin-top",
+        "margin-right",
+        "margin-bottom",
+        "margin-left",
+        "top",
+        "right",
+        "bottom",
+        "left",
+    ] {
+        let set = declared(&format!("{property}: calc(100% - 10px)"));
+        assert_eq!(set.calc.len(), 1, "{property}");
+        let reset = declared(&format!(
+            "{property}: calc(100% - 10px); {property}: initial"
+        ));
+        assert_eq!(format!("{:?}", reset.calc), plain, "{property}");
+    }
+    for (shorthand, longhand) in [("margin", "margin-left"), ("inset", "left")] {
+        let reset = declared(&format!(
+            "{longhand}: calc(100% - 10px); {shorthand}: initial"
+        ));
+        assert_eq!(format!("{:?}", reset.calc), plain, "{shorthand}");
+    }
+    let kept = declared("left: calc(100% - 10px); margin: initial");
+    assert_eq!(kept.calc.len(), 1, "margin owns no inset");
+}
+
+/// `calc()` terms resolve against their basis: `em`/`rem` the font
+/// sizes, `%` the containing block's axis, viewport units the viewport;
+/// a kept factor multiplies a collapsed min()/max().
+#[test]
+fn calc_terms_resolve_against_their_basis() {
+    let basis = CalcBasis {
+        em: 10.0,
+        rem: 20.0,
+        viewport: Vec2::new(800.0, 600.0),
+        content: Vec2::new(200.0, 100.0),
+    };
+    for (val, horizontal, expected) in [
+        (Val::Em(2.0), true, 20.0),
+        (Val::Rem(2.0), true, 40.0),
+        (Val::Percent(50.0), true, 100.0),
+        (Val::Percent(50.0), false, 50.0),
+        (Val::Vw(10.0), true, 80.0),
+        (Val::Vh(10.0), true, 60.0),
+        (Val::VMin(10.0), true, 60.0),
+        (Val::VMax(10.0), false, 80.0),
+    ] {
+        assert_eq!(
+            CalcExpr::Val(val).resolve(&basis, horizontal),
+            Some(expected),
+            "{val:?}"
+        );
+    }
+    let min = CalcExpr::Min(vec![
+        CalcExpr::Val(Val::Px(10.0)),
+        CalcExpr::Val(Val::Px(30.0)),
+    ]);
+    assert_eq!(
+        CalcExpr::Product(3.0, Box::new(min)).collapse(),
+        Some(Val::Px(30.0))
+    );
+}
+
+/// `var()` substitution's text: whitespace collapses to one space,
+/// comments go, blocks keep their contents and closing brackets, values
+/// are fenced by comments.
+#[test]
+fn substitution_text() {
+    let variables: HashMap<String, Raw> = [("--a", "1px"), ("--b", "var(--missing)")]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), Raw(value.to_owned())))
+        .collect();
+    let substitute = |text: &str| {
+        let mut substitution = Substitution {
+            variables: &variables,
+            context: &|_| None,
+            resolved: HashMap::new(),
+            resolving: Vec::new(),
+            budget: VAR_BUDGET,
+            cyclic: HashSet::new(),
+            depth: 0,
+            depth_failure: false,
+        };
+        substitution.substitute(text)
+    };
+    assert_eq!(substitute("a \n\t b").as_deref(), Some("a b"));
+    assert_eq!(substitute("a/* x */b").as_deref(), Some("ab"));
+    assert_eq!(
+        substitute("[x y] {z} (w) f(v)").as_deref(),
+        Some("[x y] {z} (w) f(v)")
+    );
+    assert_eq!(substitute("var(--a)").as_deref(), Some("/**/1px/**/"));
+    assert_eq!(
+        substitute("[n var(--a)]").as_deref(),
+        Some("[n /**/1px/**/]")
+    );
+    // Many references at one level: the recursion depth comes back down
+    // after each.
+    let many = (0..300).map(|_| "var(--a)").collect::<Vec<_>>().join(" ");
+    assert!(substitute(&many).is_some());
+    // A failing name resolves once: re-reading it for every reference
+    // would spend the budget (1,500 × its text) and drop the value.
+    let fallbacks = (0..1500)
+        .map(|_| "var(--b, x)")
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(substitute(&fallbacks).is_some());
+}
+
+/// Named lines in track lists: merged repeat boundaries register once,
+/// repetitions step by the repeat's track count, and around an
+/// auto-fill repeat the names before it keep their lines.
+#[test]
+fn track_list_names_by_line() {
+    let names = |css: &str| declared(css).layout.grid_names.expect(css);
+    let columns = names("display: grid; grid-template-columns: repeat(3, [a] 1px [a]);").columns;
+    assert_eq!(columns["a"], &[1, -4, 2, -3, 3, -2, 4, -1]);
+    let columns =
+        names("display: grid; grid-template-columns: repeat(2, [a] 1px [b] 2px);").columns;
+    assert_eq!(columns["a"], &[1, -5, 3, -3]);
+    assert_eq!(columns["b"], &[2, -4, 4, -2]);
+    let columns = names(
+        "display: grid; grid-template-columns: [x] 10px [y] 20px [w] repeat(auto-fill, 5px) [z];",
+    )
+    .columns;
+    assert_eq!(columns["x"], &[1]);
+    assert_eq!(columns["y"], &[2]);
+    assert_eq!(columns["w"], &[3]);
+    assert_eq!(columns["z"], &[-1]);
+}
+
+/// The track and area caps: exactly `MAX_GRID_TRACKS` is allowed.
+#[test]
+fn grid_caps_allow_exactly_the_limit() {
+    let style = declared("display: grid; grid-template-columns: repeat(1000, 1px);");
+    assert!(style.layout.grid_template_columns.is_some());
+    let style = declared("display: grid; grid-template-columns: repeat(1001, 1px);");
+    assert!(style.layout.grid_template_columns.is_none());
+    let row = |cells: usize| format!("\"{}\"", "a ".repeat(cells));
+    let areas = |css: String| {
+        declared(&format!("grid-template-areas: {css};"))
+            .layout
+            .grid_names
+    };
+    assert_eq!(
+        areas(row(1000)).map(|names| names.implied_columns),
+        Some(1000)
+    );
+    // Past the cap no areas apply (an empty table is no names).
+    let implied = |names: Option<GridNames>| {
+        names.map_or((0, 0, 0), |n| {
+            (n.implied_rows, n.implied_columns, n.areas.len())
+        })
+    };
+    assert_eq!(implied(areas(row(1001))), (0, 0, 0));
+    let rows = |count: usize| vec!["\"a\""; count].join(" ");
+    assert_eq!(
+        areas(rows(1000)).map(|names| names.implied_rows),
+        Some(1000)
+    );
+    assert_eq!(implied(areas(rows(1001))), (0, 0, 0));
+}
+
+/// An area name places at its region's lines; an occurrence index other
+/// than 1 doesn't apply to an area.
+#[test]
+fn area_names_take_no_occurrence_index() {
+    let parent = declared("display: grid; grid-template-areas: \"a b\";");
+    let grid = parent.layout.grid_names.as_ref();
+    let mut child = declared("grid-column: b;");
+    child.layout.resolve_names(grid);
+    assert_eq!(child.layout.grid_column[0], Some(GridLineDecl::Line(2)));
+    let mut child = declared("grid-column: 1 b;");
+    child.layout.resolve_names(grid);
+    assert_eq!(child.layout.grid_column[0], Some(GridLineDecl::Line(2)));
+    let mut child = declared("grid-column: 2 b;");
+    child.layout.resolve_names(grid);
+    assert_eq!(child.layout.grid_column[0], Some(GridLineDecl::Auto));
+}
+
+/// Implied tracks from areas fill only undeclared templates, and are
+/// taken back on restore; with names but no areas nothing is implied,
+/// so the node's (the app's) tracks stand.
+#[test]
+fn implied_area_tracks_apply_and_restore() {
+    let px = |v: f32| RepeatedGridTrack::px(1, v);
+    // Declared rows win over the areas' implied ones.
+    let style = declared(
+        "display: grid; grid-template-rows: 1px 2px 3px; grid-template-areas: \"a\" \"b\";",
+    );
+    let mut node = Node::default();
+    style.layout.apply_to(&mut node);
+    assert_eq!(node.grid_template_rows.len(), 3);
+    let style = declared(
+        "display: grid; grid-template-columns: 1px 2px 3px; grid-template-areas: \"a b\";",
+    );
+    let mut node = Node::default();
+    style.layout.apply_to(&mut node);
+    assert_eq!(node.grid_template_columns.len(), 3);
+    // Line names only (no areas): the node's own tracks stand, in apply and restore.
+    let style =
+        declared("display: grid; grid-template-areas: none; grid-template-columns: [a] 1px;");
+    let app = Node {
+        grid_template_rows: vec![px(5.0)],
+        ..Node::default()
+    };
+    let mut node = app.clone();
+    style.layout.apply_to(&mut node);
+    assert_eq!(node.grid_template_rows, app.grid_template_rows);
+    let mut node = app.clone();
+    style.layout.restore_from(&Node::default(), &mut node);
+    assert_eq!(node.grid_template_rows, app.grid_template_rows);
+    // Areas imply both axes; restoring takes both back to the base.
+    let style = declared("display: grid; grid-template-areas: \"a b\" \"c d\";");
+    let mut node = Node::default();
+    style.layout.apply_to(&mut node);
+    assert_eq!(
+        (
+            node.grid_template_rows.len(),
+            node.grid_template_columns.len()
+        ),
+        (2, 2)
+    );
+    let base = Node {
+        grid_template_columns: vec![px(7.0)],
+        grid_template_rows: vec![px(8.0)],
+        ..Node::default()
+    };
+    style.layout.restore_from(&base, &mut node);
+    assert_eq!(node.grid_template_rows, base.grid_template_rows);
+    assert_eq!(node.grid_template_columns, base.grid_template_columns);
+    // Declared columns aren't the areas' to restore.
+    let style = declared(
+        "display: grid; grid-template-columns: 1px 2px 3px; grid-template-areas: \"a b\";",
+    );
+    let mut node = base.clone();
+    style.layout.apply_to(&mut node);
+    let applied = node.grid_template_columns.clone();
+    let mut restored = node.clone();
+    style.layout.restore_from(&Node::default(), &mut restored);
+    assert_eq!(
+        restored.grid_template_columns,
+        Vec::new(),
+        "the declared field restores to the base"
+    );
+    assert_eq!(applied.len(), 3);
+}
+
+/// The nesting pre-scan allows exactly the limits.
+#[test]
+fn nesting_limits_are_inclusive() {
+    let parens = |n: usize| format!("p {{ width: {}1px{} }}", "(".repeat(n), ")".repeat(n));
+    assert!(!nesting_over_limit(&parens(MAX_CSS_PAREN_NESTING)));
+    assert!(nesting_over_limit(&parens(MAX_CSS_PAREN_NESTING + 1)));
+}
+
+/// What a sheet's selectors read is the union over its rules (two rules
+/// reading the same thing still read it).
+#[test]
+fn selector_reads_are_the_union() {
+    let sheet = owned_sheet(
+        "[data-a], [data-b], .a + p, .b + p, .a ~ p, .b ~ p, p:first-child, p:last-child, \
+         div:first-child p, div:last-child p { color: red }",
+    );
+    let reads = HtmlStyles::from_sheet(&sheet).reads();
+    assert!(reads.dataset);
+    assert!(reads.adjacent_siblings);
+    assert!(reads.general_siblings);
+    assert!(reads.subject_position);
+    assert!(reads.context_position);
+}
+
+/// A sibling scan caches the first match: a later, shorter prefix that
+/// ends at (or before) it has no match.
+#[test]
+fn sibling_scans_answer_shorter_prefixes() {
+    let list = SiblingList::new(vec![
+        ancestor("a", &[]),
+        ancestor("b", &[]),
+        ancestor("c", &[]),
+    ]);
+    assert!(list.any_before(3, (7, false), |index| index == 1));
+    assert!(!list.any_before(1, (7, false), |index| index == 1));
+    assert!(list.any_before(2, (7, false), |index| index == 1));
+    let siblings = Siblings::of(vec![ancestor("a", &[]), ancestor("b", &[])]);
+    assert_eq!(
+        siblings.iter().map(|s| s.tag.as_str()).collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert_eq!(
+        SiblingLink(None),
+        SiblingLink(Some(siblings)),
+        "links never tell ancestors apart"
+    );
+}
+
+/// What `:is()` arguments read joins over the arguments and their parts:
+/// two arguments that read the same thing still read it, and a part past
+/// a combinator reads an ancestor's position.
+#[test]
+fn argument_reads_are_the_union() {
+    let reads = |css: &str| HtmlStyles::from_sheet(&owned_sheet(css)).reads();
+    assert!(reads(":is([data-a], [data-b]) { color: red }").dataset);
+    assert!(reads(":is(:first-child, :last-child) { color: red }").subject_position);
+    assert!(reads(":is(div:first-child p) { color: red }").context_position);
+    assert!(reads(":is(div:first-child p, div:last-child p) { color: red }").context_position);
+    assert!(!reads(":is(div:first-child p) { color: red }").subject_position);
+    let state = ElementState::default();
+    let sheet = owned_sheet(":is(:hover, :focus) { color: #00ff00 }");
+    assert!(HtmlStyles::from_sheet(&sheet).pseudo_reactive(&element("p", None, &[]), &[], &state));
 }

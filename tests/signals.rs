@@ -2276,3 +2276,77 @@ fn bug_0262_modal_under_display_none_ancestor_cannot_trap_focus() {
     ui.update(3);
     assert_eq!(ui.world_mut().resource::<InputFocus>().get(), Some(vis_btn));
 }
+
+/// The inline image's hit test reads the click relative to the block's
+/// content box: with padding (the box starts inside the border box) the
+/// image is still found where it's drawn, and text beside it isn't the
+/// image.
+#[test]
+fn an_image_in_a_padded_block_is_hit_where_drawn() {
+    let mut ui = page_ui(
+        "signals-image-padded",
+        r#"<p id="p"><a href="next.html"><img src="frame.png"></a> text after the image</p>"#,
+        "p { padding: 30px 10px 10px 40px }",
+        TemplateContext::new(),
+    );
+    ui.settle();
+    ui.update(1);
+    let world = ui.world_mut();
+    let mut blocks = world.query::<(Entity, &HtmlElement)>();
+    let block = blocks
+        .iter(world)
+        .find(|(_, element)| element.tag == "p")
+        .map(|(entity, _)| entity)
+        .expect("paragraph");
+    let rect = node_rect(world, block).expect("laid out");
+    // The 32 × 24 image starts at the content box: (40, 30) in.
+    ui.click_at(vec2(rect.min.x + 40.0 + 10.0, rect.min.y + 30.0 + 10.0));
+    let opened = |signals: Vec<ElementSignal>| {
+        signals
+            .iter()
+            .filter(|signal| {
+                signal.trigger == SignalTrigger::Click && signal.name.as_ref() == "open"
+            })
+            .count()
+    };
+    assert_eq!(opened(ui.take_signals()), 1, "the image");
+    // Inside the padding, left of the image: no link.
+    ui.click_at(vec2(rect.min.x + 20.0, rect.min.y + 40.0));
+    assert_eq!(opened(ui.take_signals()), 0, "the padding");
+}
+
+/// A submit button counts as bound for clicks only: an ancestor's
+/// `press` still fires for it, while an ancestor's `click` is
+/// suppressed by the submit.
+#[test]
+fn a_submit_button_suppresses_only_ancestor_clicks() {
+    let page = r#"<div id="outer" data-on-press="outer-press" data-on-click="outer-click">
+<form data-on-submit="send"><button type="submit" id="go">Go</button></form></div>"#;
+    let mut ui = page_ui(
+        "submit-press",
+        page,
+        "button { height: 24px; width: 100px }",
+        TemplateContext::new(),
+    );
+    ui.settle();
+    ui.update(1);
+    let go = {
+        let world = ui.world_mut();
+        let mut elements = world.query::<(Entity, &HtmlElement)>();
+        elements
+            .iter(world)
+            .find(|(_, element)| element.id.as_deref() == Some("go"))
+            .map(|(entity, _)| entity)
+            .expect("go")
+    };
+    let at = node_rect(ui.world_mut(), go).expect("laid out").center();
+    ui.click_at(at);
+    let names: Vec<String> = ui
+        .take_signals()
+        .iter()
+        .map(|signal| signal.name.to_string())
+        .collect();
+    assert!(names.contains(&"outer-press".to_owned()), "{names:?}");
+    assert!(names.contains(&"send".to_owned()), "{names:?}");
+    assert!(!names.contains(&"outer-click".to_owned()), "{names:?}");
+}

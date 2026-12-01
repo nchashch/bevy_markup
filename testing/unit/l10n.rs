@@ -560,3 +560,82 @@ fn fluent_lookup_unwraps_single_markdown_paragraph() {
         "{multi}"
     );
 }
+
+/// Where a marker is live, case by case: escapes, tags, link
+/// destinations (nested and escaped parentheses, unclosed), and brackets
+/// that don't open one.
+#[test]
+fn marker_positions_in_detail() {
+    for (html, live) in [
+        ("x\\<\u{2}0\u{3}", false),
+        ("\\<\u{2}0\u{3}", false),
+        ("<>\u{2}0\u{3}", false),
+        ("<b>\u{2}0\u{3}</b>", false),
+        ("<a href=\"\u{2}0\u{3}\">x</a>", true),
+        ("]x \u{2}0\u{3})", false),
+        ("[a](x\\)\u{2}0\u{3})", true),
+        ("[a](x(y)\u{2}0\u{3})", true),
+        ("[a](x) \u{2}0\u{3}", false),
+        ("[a](\u{2}0\u{3}", true),
+        ("a\u{2}](x)", false),
+        ("[a](x)[b](\u{2}0\u{3})", true),
+    ] {
+        assert_eq!(marker_in_live_position(html), live, "{html:?}");
+    }
+}
+
+/// The cached pattern's parts anchor the formatted text: both ends must
+/// match, and a value may be empty (between parts or at the end).
+#[test]
+fn substitution_anchors_on_both_ends() {
+    let entry = |parts: &[&str], html: &str| MarkdownEntry {
+        html: html.to_owned(),
+        parts: parts.iter().map(|p| (*p).to_owned()).collect(),
+    };
+    let greeting = entry(&["Hello ", "!"], "<p>Hello \u{2}0\u{3}!</p>");
+    assert_eq!(
+        substitute(&greeting, "Hello Ada!").as_deref(),
+        Some("<p>Hello Ada!</p>")
+    );
+    assert_eq!(substitute(&greeting, "Bye Ada!"), None);
+    assert_eq!(substitute(&greeting, "Hello Ada?"), None);
+    let two = entry(&["a ", " b ", " c"], "\u{2}0\u{3}|\u{2}1\u{3}");
+    assert_eq!(substitute(&two, "a 1 b  c").as_deref(), Some("1|"));
+    let end = entry(&["a ", ""], "x\u{2}0\u{3}");
+    assert_eq!(substitute(&end, "a ").as_deref(), Some("x"));
+}
+
+/// Number arguments reach the bundle (a finite float formats; a
+/// non-finite one fails the lookup), and the loader claims `.ftl.ron`.
+#[test]
+fn fluent_lookup_takes_numbers() {
+    use crate::tpl::{FluentArg, FluentLookup};
+    let locale: LanguageIdentifier = "en".parse().unwrap();
+    let mut concurrent = ConcurrentBundle::new_concurrent(vec![locale]);
+    let res = Arc::new(FluentResource::try_new("n = { $x }\n".to_owned()).unwrap());
+    concurrent.add_resource(Arc::clone(&res)).unwrap();
+    let lb = LocaleBundle(Arc::new(BundleState {
+        bundle: concurrent,
+        markdown: None,
+    }));
+    assert_eq!(
+        lb.format("n", &[("x", FluentArg::Float(1.5))]).as_deref(),
+        Some("1.5")
+    );
+    assert_eq!(lb.format("n", &[("x", FluentArg::Float(f64::NAN))]), None);
+    assert_eq!(
+        lb.format("n", &[("x", FluentArg::Int(3))]).as_deref(),
+        Some("3")
+    );
+    assert_eq!(LocaleBundleLoader::default().extensions(), ["ftl.ron"]);
+}
+
+#[cfg(feature = "fuzzing")]
+#[test]
+fn markdown_fuzz_substitutes_into_the_cache() {
+    assert_eq!(
+        markdown_fuzz("m = Hello **{ $n }**!\n", "m", r#"{"n": "Ada"}"#).as_deref(),
+        Some("\n<p class=\"markdown\">Hello <strong class=\"markdown\">Ada</strong>!</p>\n")
+    );
+    assert_eq!(markdown_fuzz("m = Hello\n", "missing", "{}"), None);
+}

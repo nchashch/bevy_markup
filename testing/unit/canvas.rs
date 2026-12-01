@@ -1,4 +1,6 @@
-use super::dimension;
+use super::{dimension, intrinsic_size};
+use crate::cascade::LayoutDecl;
+use bevy::ui::Val;
 use proptest::prelude::*;
 
 /// HTML's rules for parsing non-negative integers, case by case.
@@ -57,6 +59,42 @@ proptest! {
     fn any_text_parses_in_range_or_not_at_all(value in ".{0,24}") {
         if let Some(number) = dimension(&value) {
             prop_assert!(number <= i32::MAX as u32);
+        }
+    }
+}
+
+/// One CSS side declared: the other follows the attributes' ratio, and a
+/// zero attribute side gives no ratio at all (`canvas_boxes_follow_css_sizing`
+/// reached the zero cases only on some seeds).
+#[test]
+fn one_declared_side_takes_the_attributes_ratio() {
+    for (attributes, expected) in [
+        (r#"width="200" height="100""#, Some(2.0)),
+        ("", Some(2.0)),
+        (r#"width="0" height="100""#, None),
+        (r#"width="200" height="0""#, None),
+        (r#"width="0" height="0""#, None),
+    ] {
+        let html = format!("<canvas {attributes}></canvas>");
+        let dom = tl::parse(&html, tl::ParserOptions::default()).expect("parses");
+        let tag = dom.nodes()[0].as_tag().expect("a tag");
+        for width_declared in [true, false] {
+            let mut layout = LayoutDecl::default();
+            if width_declared {
+                layout.width = Some(Val::Px(50.0));
+            } else {
+                layout.height = Some(Val::Px(50.0));
+            }
+            intrinsic_size(tag, &mut layout);
+            assert_eq!(
+                layout.aspect_ratio, expected,
+                "{html}, width declared: {width_declared}"
+            );
+            assert_eq!(
+                layout.width.is_some() && layout.height.is_some(),
+                false,
+                "{html}"
+            );
         }
     }
 }

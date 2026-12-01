@@ -223,3 +223,139 @@ fn bug_0257_flat_calc_chains_are_bounded() {
         .join()
         .unwrap();
 }
+
+fn image(text: &str) -> Option<Option<String>> {
+    let mut input = ParserInput::new(text);
+    Parser::new(&mut input).parse_entirely(parse_image).ok()
+}
+
+fn non_negative(text: &str) -> Option<f32> {
+    let mut input = ParserInput::new(text);
+    Parser::new(&mut input)
+        .parse_entirely(parse_non_negative)
+        .ok()
+}
+
+fn close(actual: Option<Numeric>, expected: Numeric) {
+    let value = |n: Numeric| match n {
+        Numeric::Number(v) | Numeric::Percent(v) | Numeric::Angle(v) | Numeric::Time(v) => v,
+    };
+    let actual = actual.unwrap_or_else(|| panic!("{expected:?}: invalid"));
+    assert_eq!(
+        std::mem::discriminant(&actual),
+        std::mem::discriminant(&expected),
+        "{actual:?} vs {expected:?}"
+    );
+    assert!(
+        (value(actual) - value(expected)).abs() < 1e-3,
+        "{actual:?} vs {expected:?}"
+    );
+}
+
+/// Units and math over every type the parser folds: numbers, percentages,
+/// angles (`deg`/`grad`/`rad`/`turn`), times (`s`/`ms`), the constants.
+#[test]
+fn math_folds_each_type() {
+    close(numeric("100grad"), Numeric::Angle(90.0));
+    close(numeric("3.14159265rad"), Numeric::Angle(180.0));
+    close(numeric("0.5turn"), Numeric::Angle(180.0));
+    close(numeric("250ms"), Numeric::Time(0.25));
+    close(numeric("calc(1 + 2)"), Numeric::Number(3.0));
+    close(numeric("calc(10% + 20%)"), Numeric::Percent(30.0));
+    close(numeric("calc(90deg + 0.25turn)"), Numeric::Angle(180.0));
+    close(numeric("calc(1s + 500ms)"), Numeric::Time(1.5));
+    close(numeric("calc(10 / 4)"), Numeric::Number(2.5));
+    close(numeric("calc(10% * 3)"), Numeric::Percent(30.0));
+    close(numeric("calc(10deg * 3)"), Numeric::Angle(30.0));
+    close(numeric("calc(2s * 3)"), Numeric::Time(6.0));
+    close(numeric("calc(30deg / 3)"), Numeric::Angle(10.0));
+    close(numeric("calc(pi)"), Numeric::Number(std::f32::consts::PI));
+    close(
+        numeric("calc(2 * e)"),
+        Numeric::Number(2.0 * std::f32::consts::E),
+    );
+    assert_eq!(numeric("calc(1 + 1%)"), None, "mixed types");
+    assert_eq!(numeric("calc(tau)"), None);
+    assert_eq!(numeric("foo(1)"), None, "not a math function");
+}
+
+/// Units bevy_markup can't map (`ex`, container units, …) are valid; math
+/// over one is valid and unsupported, whichever operation holds it.
+#[test]
+fn unmapped_units_are_valid_and_unsupported() {
+    assert!(
+        matches!(lp("1ex"), Some(Lp::Dim(_, Unit::Other))),
+        "{:?}",
+        lp("1ex")
+    );
+    assert!(matches!(lp("2cqw"), Some(Lp::Dim(_, Unit::Other))));
+    assert_eq!(lp("1foo"), None);
+    for text in [
+        "calc(1ex)",
+        "calc(1ex + 1px)",
+        "calc(1px + 1ex)",
+        "calc(1ex * 2)",
+        "calc(1ex * 1px)",
+        "calc(1ex / 2)",
+        "calc(1ex / 1px)",
+    ] {
+        assert_eq!(lp(text), Some(Lp::Calc(None)), "{text}");
+    }
+    assert_eq!(lp("calc(1px * 1px)"), None);
+}
+
+/// A product's factors multiply into a kept min()/max() (scaled twice);
+/// an infinite factor is refused there too.
+#[test]
+fn factors_multiply_into_kept_functions() {
+    assert_eq!(
+        lp("calc(min(1px, 1%) * 2 * 3)"),
+        lp("calc(min(1px, 1%) * 6)")
+    );
+    assert_ne!(
+        lp("calc(min(1px, 1%) * 2 * 3)"),
+        lp("calc(min(1px, 1%) * 5)")
+    );
+    assert_eq!(
+        lp("calc(min(1px, 1%) * 1e8 * 1e8 * 1e8 * 1e8 * 1e8)"),
+        None,
+        "the factor overflows to infinity"
+    );
+}
+
+/// Every nesting path counts toward `MAX_CALC_DEPTH`: math functions
+/// (each argument of `clamp()`), and parentheses.
+#[test]
+fn nesting_depth_counts_on_every_path() {
+    let wrappers: [fn(&str) -> String; 7] = [
+        |x| format!("calc({x})"),
+        |x| format!("min({x})"),
+        |x| format!("max(0px, {x})"),
+        |x| format!("clamp({x}, 0px, 1px)"),
+        |x| format!("clamp(0px, {x}, 1px)"),
+        |x| format!("clamp(0px, 1px, {x})"),
+        |x| format!("calc(({x}))"),
+    ];
+    for (i, wrap) in wrappers.iter().enumerate() {
+        let nested = |levels: usize| (0..levels).fold("1px".to_owned(), |x, _| wrap(&x));
+        assert!(lp(&nested(6)).is_some(), "wrapper {i}: 6 levels");
+        assert!(lp(&nested(20)).is_none(), "wrapper {i}: 20 levels");
+    }
+    let parens = |levels: usize| format!("calc({}1px{})", "(".repeat(levels), ")".repeat(levels));
+    assert!(lp(&parens(10)).is_some());
+    assert!(lp(&parens(40)).is_none());
+}
+
+#[test]
+fn non_negative_numbers_and_images() {
+    assert_eq!(non_negative("0"), Some(0.0));
+    assert_eq!(non_negative("2.5"), Some(2.5));
+    assert_eq!(non_negative("-1"), None);
+    assert_eq!(non_negative("-0.5"), None);
+    assert_eq!(image("url(a.png)"), Some(Some("a.png".to_owned())));
+    assert_eq!(image("none"), Some(None));
+    assert_eq!(image("linear-gradient(red, blue)"), Some(None));
+    assert_eq!(image("-webkit-image-set(url(a.png) 1x)"), Some(None));
+    assert_eq!(image("foo"), None);
+    assert_eq!(image("foo(1)"), None);
+}

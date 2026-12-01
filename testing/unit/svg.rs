@@ -1431,3 +1431,139 @@ mod properties {
 
     }
 }
+
+/// The parse budgets allow exactly their limit: the conversion work, the
+/// deferral threshold and the reference depth.
+#[test]
+fn parse_budgets_are_inclusive() {
+    let doc = svg(100, 50, "<rect width=\"10\" height=\"10\"/>");
+    let document = roxmltree::Document::parse(&doc).unwrap();
+    let work = svg_bounds::bounds(&document, svg_bounds::MAX_REFERENCES)
+        .unwrap()
+        .work;
+    assert!(parse_within(doc.as_bytes(), work).is_ok());
+    assert!(matches!(
+        parse_within(doc.as_bytes(), work - 1),
+        Err(SvgError::TooLarge { .. })
+    ));
+    assert!(matches!(
+        parse_unguarded(doc.as_bytes(), u64::MAX, work),
+        Ok(Some(_))
+    ));
+    assert!(matches!(
+        parse_unguarded(doc.as_bytes(), u64::MAX, work - 1),
+        Ok(None)
+    ));
+    // The root `<svg>` weighs 2, each group 1.
+    let nested = |groups: usize| {
+        svg(
+            10,
+            10,
+            &format!("{}{}", "<g>".repeat(groups), "</g>".repeat(groups)),
+        )
+    };
+    let deepest = (svg_bounds::MAX_DEPTH - 2) as usize;
+    assert!(parse(nested(deepest).as_bytes()).is_ok());
+    assert!(matches!(
+        parse(nested(deepest + 1).as_bytes()),
+        Err(SvgError::TooDeep { .. })
+    ));
+}
+
+/// The draw budget allows exactly its estimate; a raster exactly at the
+/// side limit isn't "downscaled".
+#[test]
+fn draw_budget_and_side_are_inclusive() {
+    let doc = svg(100, 50, "<rect width=\"10\" height=\"10\"/>");
+    let cost = estimate_cost(&parse(doc.as_bytes()).unwrap(), 100, 50, u64::MAX);
+    let limits = |cost: u64| Limits {
+        cost,
+        ..Limits::DEFAULT
+    };
+    assert!(rasterize(doc.as_bytes(), 1.0, limits(cost)).is_ok());
+    assert!(matches!(
+        rasterize(doc.as_bytes(), 1.0, limits(cost - 1)),
+        Err(SvgError::TooExpensive { .. })
+    ));
+    let tree = parse(svg(64, 32, "").as_bytes()).unwrap();
+    assert_eq!(raster_size(&tree, 1.0, 64).unwrap(), (64, 32, false));
+    assert_eq!(raster_size(&tree, 1.0, 32).unwrap(), (32, 16, true));
+}
+
+/// The cost model's canvas term (cleared, drawn, read back: twice its
+/// area) and its layer clamp (a shape counts up to five times the canvas
+/// on each side); the stroke point bound `128 + 12·√reach`.
+#[test]
+fn cost_model_terms() {
+    let empty = parse(svg(100, 50, "").as_bytes()).unwrap();
+    assert_eq!(
+        estimate_cost(&empty, 100, 50, u64::MAX) - estimate_cost(&empty, 40, 30, u64::MAX),
+        2 * (100 * 50 - 40 * 30)
+    );
+    let cost = |body: &str| {
+        estimate_cost(
+            &parse(svg(100, 50, body).as_bytes()).unwrap(),
+            100,
+            50,
+            u64::MAX,
+        )
+    };
+    assert!(
+        cost("<rect width=\"400\" height=\"200\"/>") > cost("<rect width=\"200\" height=\"100\"/>")
+    );
+    assert_eq!(
+        cost("<rect width=\"1000\" height=\"500\"/>"),
+        cost("<rect width=\"9000\" height=\"5000\"/>")
+    );
+    assert_eq!(stroke_points(0.0), 128.0);
+    assert_eq!(stroke_points(100.0), 248.0);
+    assert_eq!(stroke_points(-5.0), 128.0);
+}
+
+/// A stroke's reach pads the extent check on every side.
+#[test]
+fn stroke_padding_counts_toward_the_extent() {
+    let edge = MAX_SVG_EXTENT - 4.0;
+    let canvas = tiny_skia::Transform::identity();
+    for (x, y) in [(-edge, 0.0), (edge, 0.0), (0.0, -edge), (0.0, edge)] {
+        let line = |stroke: &str| {
+            // A short path moved out by a transform: its own coordinates
+            // stay small (a far stroked path is refused at parse).
+            let body =
+                format!("<g transform=\"translate({x} {y})\"><path d=\"M0 0 L1 1\" {stroke}/></g>");
+            parse(svg(10, 10, &body).as_bytes()).unwrap()
+        };
+        assert!(
+            check_extent(&line("stroke=\"none\""), canvas).is_ok(),
+            "{x},{y} unstroked"
+        );
+        assert!(
+            check_extent(&line("stroke=\"red\" stroke-width=\"10\""), canvas).is_err(),
+            "{x},{y} stroked"
+        );
+    }
+}
+
+/// Start-tag attribute names: quoted values (either quote, holding the
+/// other quote or `>`) are skipped whole; a leading `=` is part of a name;
+/// no `>` or an open quote reads nothing.
+#[test]
+fn start_tag_attribute_names() {
+    assert_eq!(
+        attribute_names(" =x a=\"q>'r\" b='s\"t' c=v d/>"),
+        Some(vec!["=x", "a", "b", "c", "d"])
+    );
+    assert_eq!(attribute_names(" a = \"1\" b>"), Some(vec!["a", "b"]));
+    assert_eq!(attribute_names(" a=\"open"), None);
+    assert_eq!(attribute_names(" a b"), None);
+}
+
+/// Both loaders claim `.svg`; typed loads go by the extension.
+#[test]
+fn svg_loaders_and_paths() {
+    assert_eq!(SvgLoader.extensions(), ["svg"]);
+    assert_eq!(SvgDocumentLoader.extensions(), ["svg"]);
+    assert!(is_svg_path(&bevy::asset::AssetPath::from("icons/a.svg")));
+    assert!(is_svg_path(&bevy::asset::AssetPath::from("icons/a.SVG")));
+    assert!(!is_svg_path(&bevy::asset::AssetPath::from("icons/a.png")));
+}

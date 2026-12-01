@@ -1854,3 +1854,7 @@ fn transition<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Vec<TransitionDecl>>
             list
         }))
 }
+
+#[cfg(test)]
+#[path = "../../testing/unit/css/property.rs"]
+mod tests;

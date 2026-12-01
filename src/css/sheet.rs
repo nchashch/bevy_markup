@@ -408,3 +408,7 @@ pub(crate) fn urls(text: &str) -> Vec<String> {
     }
     urls
 }
+
+#[cfg(test)]
+#[path = "../../testing/unit/css/sheet.rs"]
+mod tests;

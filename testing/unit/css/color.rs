@@ -185,3 +185,29 @@ fn color_space_function_spaces() {
         .to_srgba();
     assert_eq!(nan_color.red, 0.0);
 }
+
+/// Mid-tone colors in every polar and Lab-like space, so no channel clips
+/// and each step of the conversion shows (the saturated reds above clip
+/// whatever the gamma or matrix does). References: CSS Color 4's sample
+/// conversion code in f64 with the spec's exact matrices
+/// (`lab_to_xyz`, Bradford D50→D65, `XYZ_to_lin_sRGB`, the OKLab and
+/// Display P3 matrices), rounded to 8 bits.
+#[test]
+fn mid_tones_match_the_spec_conversions() {
+    for (text, expected) in [
+        ("lab(50% 20 -30)", [133, 108, 170]),
+        ("lab(70% -25 40)", [143, 183, 95]),
+        ("lab(30% 10 10)", [89, 65, 56]),
+        ("lch(60% 40 200)", [0, 163, 167]),
+        ("lch(45% 30 75)", [130, 101, 58]),
+        ("oklab(0.6 0.05 -0.08)", [139, 114, 175]),
+        ("oklab(0.75 -0.06 0.07)", [154, 186, 124]),
+        ("oklch(0.7 0.1 140)", [125, 174, 114]),
+        ("oklch(0.55 0.12 300)", [125, 95, 173]),
+        ("color(display-p3 0.5 0.03 0.25)", [140, 0, 64]),
+        ("color(display-p3 0.03 0.03 0.03)", [8, 8, 8]),
+    ] {
+        let [r, g, b] = expected;
+        assert_near(srgba(text), [r, g, b, 255], 1, text);
+    }
+}

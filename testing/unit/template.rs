@@ -1,4 +1,5 @@
 use super::normalize_self_closing as norm;
+use super::*;
 
 /// ADR 0053: all historical DAG-amplification and unbounded-filter attack
 /// payloads (`bug_0253`, `bug_0256`, `bug_0258`, `bug_0265`) are rejected
@@ -87,6 +88,20 @@ fn self_closing_tags_get_the_space_tl_needs() {
         ("<a title=\"a/>b\">x</a>", "<a title=\"a/>b\">x</a>"),
         ("<!-- <b/> -->text a/> b", "<!-- <b/> -->text a/> b"),
         ("1 </> 2 < b/>", "1 </> 2 < b/>"),
+        // A quoted value may hold `>` (either quote); spaces around `=`.
+        ("<a t=\"x>y\" b/>", "<a t=\"x>y\" b />"),
+        ("<a t='x>y' b/>", "<a t='x>y' b />"),
+        ("<a t = \"x>y\" b/>", "<a t = \"x>y\" b />"),
+        ("<a t=\"a b/>\" c/>", "<a t=\"a b/>\" c />"),
+        ("<a h=x b/>", "<a h=x b />"),
+        // A comment anywhere is skipped whole.
+        ("a<!-- <b/> --><br/>", "a<!-- <b/> --><br />"),
+        ("aaaaaaaaaa<!--x--><br/>", "aaaaaaaaaa<!--x--><br />"),
+        // Cut off: left as is.
+        ("<b", "<b"),
+        ("<a h=x", "<a h=x"),
+        ("<a t=\"x", "<a t=\"x"),
+        ("<!-- <b/>", "<!-- <b/>"),
     ] {
         assert_eq!(norm(html), expected, "{html}");
     }
@@ -228,7 +243,6 @@ fn scanners_stay_linear_on_pathological_input() {
     }
 }
 
-use super::*;
 use proptest::prelude::*;
 
 /// Text dense in markup characters and entity look-alikes (`&lt;`
@@ -819,4 +833,109 @@ fn scanner_protects_code_like_pulldown() {
         vec!["gone.md".to_owned()],
         "a code span can't span a blank line"
     );
+}
+
+/// The scanner copies comments and unclosed tags past their openers
+/// wherever they start, and a Markdown code span ending right at a tag
+/// leaves the tag live.
+#[test]
+fn references_after_comments_and_code() {
+    let html = AssetPath::parse("main.html").clone_owned();
+    let pad = "a".repeat(20);
+    let refs = |path: &AssetPath<'static>, source: &str| {
+        let (_, references) = resolve_references(path, source, false).unwrap();
+        references
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        refs(&html, &format!("{pad}{{#x#}}{{% include \"y.html\" %}}")),
+        ["y.html"]
+    );
+    assert_eq!(
+        refs(
+            &html,
+            &format!("{pad}{{% include \"y.html\" %}}{{% include \"z.html\" %}}")
+        ),
+        ["y.html", "z.html"]
+    );
+    assert_eq!(
+        refs(&html, &format!("{pad}{{{{ x {{% include \"y.html\" %}}")),
+        ["y.html"]
+    );
+    let markdown = AssetPath::parse("main.md").clone_owned();
+    assert_eq!(refs(&markdown, "`x`{% include \"a.md\" %}"), ["a.md"]);
+}
+
+/// A reference cycle is reported from the node it re-enters, and found
+/// through nodes already finished.
+#[test]
+fn reference_cycles_name_their_members() {
+    let edges = |pairs: &[(&str, &str)]| {
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for (from, to) in pairs {
+            map.entry((*from).to_owned())
+                .or_default()
+                .push((*to).to_owned());
+        }
+        map
+    };
+    assert_eq!(
+        reference_cycle("a", &edges(&[("a", "b"), ("b", "c"), ("c", "b")])).as_deref(),
+        Some("b → c → b")
+    );
+    assert_eq!(
+        reference_cycle("a", &edges(&[("a", "b"), ("b", "a")])).as_deref(),
+        Some("a → b → a")
+    );
+    assert_eq!(
+        reference_cycle("a", &edges(&[("a", "b"), ("a", "c"), ("c", "b")])),
+        None
+    );
+}
+
+/// Only markup files autoescape; a template without a Fluent call says
+/// so; the limits reach the loaders' shared copy at startup and on change.
+#[test]
+fn template_settings() {
+    for (name, markup) in [
+        ("a.html", true),
+        ("a.htm", true),
+        ("a.md", true),
+        ("a.markdown", true),
+        ("a.txt", false),
+        ("a.css", false),
+    ] {
+        assert_eq!(is_markup_extension(name), markup, "{name}");
+    }
+    let mut set = TemplateSet::new();
+    set.add("t.html", "{{ x }}").unwrap();
+    let template = HtmlTemplate {
+        set,
+        name: "t.html".to_owned(),
+        limits: RenderLimits::default(),
+        autoescape: true,
+    };
+    assert!(!template.uses_fluent());
+
+    let mut app = App::new();
+    let limits = HtmlTemplateLimits {
+        max_steps: 7,
+        max_output_bytes: 8,
+        max_depth: 9,
+    };
+    app.insert_resource(limits);
+    let shared = SharedTemplateLimits::default();
+    app.insert_resource(shared.clone());
+    sync_template_limits_now(app.world());
+    assert_eq!(shared.get().max_steps, 7);
+    assert_eq!(shared.get().max_output_bytes, 8);
+    assert_eq!(shared.get().max_depth, 9);
+    app.add_systems(Update, sync_template_limits);
+    app.world_mut()
+        .resource_mut::<HtmlTemplateLimits>()
+        .max_steps = 70;
+    app.update();
+    assert_eq!(shared.get().max_steps, 70);
 }

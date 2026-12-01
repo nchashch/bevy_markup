@@ -660,3 +660,137 @@ fn raw_html_block_with_raw_tag_keeps_html_unescaped() {
     );
     assert!(!html.contains("&lt;div&gt;"), "escaped <div>: {html}");
 }
+
+/// Dedenting, case by case: tabs advance to the next multiple of four;
+/// lines inside a fence don't set the shared indent (and a fence closes
+/// only on a bare run as long as its opener); an all-blank body keeps its
+/// whitespace; a `<pre>` body is verbatim; bodies nest down to
+/// `MAX_DEDENT_DEPTH` levels below the top (17 deep), no further.
+#[test]
+fn dedent_cases() {
+    for (source, expected) in [
+        (
+            "{% if a %}\n \tx\n    y\n{% endif %}\n",
+            "{% if a %}\nx\ny\n{% endif %}\n",
+        ),
+        (
+            "{% if a %}\n\t\tx\n\t\ty\n{% endif %}\n",
+            "{% if a %}\nx\ny\n{% endif %}\n",
+        ),
+        (
+            "{% if a %}\n    ```\n  code\n    ```\n  more\n{% endif %}\n",
+            "{% if a %}\n  ```\ncode\n  ```\nmore\n{% endif %}\n",
+        ),
+        (
+            "{% if a %}\n   ```\n  ```x\n   ```\n   text\n{% endif %}\n",
+            "{% if a %}\n```\n```x\n```\ntext\n{% endif %}\n",
+        ),
+        (
+            "{% if a %}\n   \n{% endif %}\n",
+            "{% if a %}\n   \n{% endif %}\n",
+        ),
+        (
+            "<div>\n  <pre>\n      <div>\n          x\n      </div>\n  </pre>\n</div>\n",
+            "<div>\n<pre>\n    <div>\n        x\n    </div>\n</pre>\n</div>\n",
+        ),
+    ] {
+        assert_eq!(dedent_blocks(source).0, expected, "{source:?}");
+    }
+    let nested = |levels: usize| {
+        let mut s = String::new();
+        for i in 0..levels {
+            s += &format!("{}{{% if a %}}\n", "  ".repeat(i));
+        }
+        s += &format!("{}x\n", "  ".repeat(levels));
+        for i in (0..levels).rev() {
+            s += &format!("{}{{% endif %}}\n", "  ".repeat(i));
+        }
+        let out = dedent_blocks(&s).0;
+        out.lines().find(|l| l.trim() == "x").unwrap().to_owned()
+    };
+    assert_eq!(nested(MAX_DEDENT_DEPTH + 1), "x");
+    assert_eq!(nested(MAX_DEDENT_DEPTH + 2), "  x");
+}
+
+/// Own-line HTML tags that open blocks: a name of letters, digits and
+/// `-` starting with a letter, then whitespace or `>`.
+#[test]
+fn html_block_tags() {
+    assert!(matches!(block_tag("<my-el>"), Some(BlockTag::Open(_))));
+    assert!(matches!(
+        block_tag("<div class=\"a\">"),
+        Some(BlockTag::Open(_))
+    ));
+    for line in ["<1a>", "<a_b>", "<div;>", "<br>", "<div/>", "<div><b>"] {
+        assert!(block_tag(line).is_none(), "{line}");
+    }
+}
+
+/// Statements and comments alone on a line get blank lines around them;
+/// inline ones stay; code ranges map back to the source through the
+/// inserted lines and the dedent.
+#[test]
+fn separation_and_code_ranges() {
+    for (source, expected) in [
+        (
+            "a\n{% if a %}\nb\n{% endif %}\n",
+            "a\n\n{% if a %}\n\nb\n\n{% endif %}\n\n",
+        ),
+        (
+            "x {% if a %}y{% endif %}\n{# c #}\nz",
+            "x {% if a %}y{% endif %}\n\n{# c #}\n\nz",
+        ),
+        (
+            "a {% if x %}{% endif %}\n{% if y %}\nb\n{% endif %}",
+            "a {% if x %}{% endif %}\n\n{% if y %}\n\nb\n\n{% endif %}\n",
+        ),
+    ] {
+        assert_eq!(separate_statements(source), expected, "{source:?}");
+    }
+    for source in [
+        "{% if a %}\n`x`\n{% endif %}\n",
+        "{% if a %}\n    `x`\n    {% if b %}\n        `y`\n    {% endif %}\n{% endif %}\n",
+    ] {
+        let spans: Vec<&str> = template_code_ranges(source)
+            .iter()
+            .map(|r| &source[r.clone()])
+            .collect();
+        assert!(
+            spans
+                .iter()
+                .all(|span| span.starts_with('`') && span.ends_with('`')),
+            "{source:?}: {spans:?}"
+        );
+        assert!(!spans.is_empty());
+    }
+}
+
+/// Conversion details: code blocks decode the references pulldown keeps
+/// (then escape once), text doesn't; template runs pass through whole
+/// (strings holding closers included), a multi-line comment paragraph
+/// too; inline code is template-literal except inside `raw`; an element
+/// with its own class gets `markdown` added to it.
+#[test]
+fn conversion_details() {
+    assert_eq!(
+        to_html("```\n&lt;b&gt;\n```\n\n`&lt;i&gt;` and a &amp;lt; b\n"),
+        "\n<pre class=\"markdown\"><code>&lt;b&gt;\n</code></pre>\n\n<p class=\"markdown\"><code>&lt;i&gt;</code> and a &amp;lt; b</p>\n"
+    );
+    assert_eq!(
+        to_html_template("text {{ \"}}\" }} and {% if b %}x{% endif %} y {# c #} z\n"),
+        "\n<p class=\"markdown\">text {{ \"}}\" }} and {% if b %}x{% endif %} y {# c #} z</p>\n"
+    );
+    assert_eq!(to_html_template("{# a\nb #}\n"), "{# a\nb #}");
+    assert_eq!(
+        to_html_template("{% raw %}\n`{{ x }}`\n{% endraw %}\n"),
+        "{% raw %}\n<p class=\"markdown\"><code>{{ x }}</code></p>\n{% endraw %}"
+    );
+    assert_eq!(
+        to_html_template("`{{ x }}`\n"),
+        "\n<p class=\"markdown\"><code>{{ \"{\" }}{{ \"{\" }} x }}</code></p>\n"
+    );
+    assert!(
+        to_html("a[^1]\n\n[^1]: note\n")
+            .contains("<div class=\"footnote-definition markdown\" id=\"1\">")
+    );
+}

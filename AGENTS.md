@@ -1747,6 +1747,75 @@ known gaps:
     `Node::sibling` (19), `css/property.rs` (99), `css/value.rs`
     `evaluate` (18), `svg.rs`/`svg_bounds.rs` (168), `build_html_ui` (25),
     `measure_window_heights` (26). Survivor lists: the run's artifacts.
+    The follow-up (`46401361597`, 6 shards, 48–92 min) caught 70 of
+    build's 355 with `properties` and `windowing_model` (`window.rs` 46,
+    `skeleton.rs` 16) and none of css's 457: `properties` adds nothing
+    over css's own suites. Left in `window.rs`: 63, of them 18
+    `WindowModel::probe` (the testbench's, no library test reads it),
+    `WindowCtx` 21 (`estimate` → `Some(c)` among them),
+    `measure_window_heights` 11.
+  - [ ] Second grouped run (2026-11-30, `46422102633` + follow-up
+    `46453090021` at `3f4bf06`, the same source as the first): all 20
+    shards in 1.5–2.9 h (svg 1.7–2.9 h, 106 timeouts), the follow-up in
+    41–84 min. 1,117 survivors after both (css 377, templates 261, build
+    245 after `build-slow`'s 68, interaction 57, svg 177, now complete).
+    Gone: 144 (`apply_keyword` 73, `eased`/`cubic_bezier` 41,
+    `parse_literal` 18, …). `css-slow` again caught nothing (0 of 377).
+    Twenty new: 9 `svg_bounds.rs` (`arc_curves`, `whole`: the first
+    run never reached them) and 11 that the first run caught on the same
+    source — caught only by randomized tests on some seeds (ftl_check's
+    CRLF blank and string-literal line break and callee spelling,
+    `attribute_matches` on short or multi-byte values, a canvas's zero
+    attribute side); now pinned by fixed cases
+    (`the_port_finds_fluent_syntaxs_entries_on_fixed_cases`,
+    `attribute_selectors_match_data_attributes`,
+    `one_declared_side_takes_the_attributes_ratio`). Largest clusters
+    left: `ftl_check.rs` `Parser` 41, `svg_bounds.rs` `arc_curves` 27,
+    `normalize_self_closing` 25, `cascade/selector.rs` `Node` 25,
+    `marker_in_live_position` 24, `build_html_ui` 23, `tpl` `ExprParser`
+    22, `WindowCtx` 21.
+    Tests added for them on 2026-12-01 (a local rerun of the survivors
+    against them is pending): unit modules for the CSS property,
+    selector and sheet parsers (`testing/unit/css/{property,select,
+    sheet}.rs`), exact math/units/depth (`css/value.rs`), mid-tone
+    colors against CSS Color 4's sample code in f64, the cascade's
+    calc resets, `var()` substitution text, grid names and caps, an
+    exhaustive sibling-list selector model (`threaded_siblings_match_
+    the_model`), FTL fixed cases, every template parse/render limit at
+    its edge, `normalize_self_closing`, Markdown dedent/separation,
+    l10n markers, SVG work per element kind, arc counts on ellipses,
+    parse/draw budgets, the cost model's terms and stroke padding;
+    transitions per channel, `%` images and `calc()`, ADR 0021's
+    pairing back-off (33rd build), root components, focus edges, three
+    deterministic windowing tests, and app tests in `signals`/`canvas`.
+    Some build-group survivors (`collect.rs` submit detection) are
+    caught only by `tests/signals.rs`, which that group doesn't run:
+    tested directly instead. Still without tests: `build/diff.rs`,
+    `skeleton.rs`, `spec.rs`, the rest of `text.rs`/`window.rs`,
+    `anchor.rs` at a UI scale, parts of `canvas.rs`/`tooltips.rs`, the
+    SVG redraw systems and the cost walk's internals.
+    Equivalent (no behavior to test): `css/color.rs` 359/364/369
+    (continuous CIE thresholds), 375 (× white point 1); `css/grid.rs`
+    313 + 336 (each guards the other); `css/property.rs` 1076 (debug
+    log); `cascade.rs` 149/153/155/159 (index or line 0 never occurs),
+    1354 (log once), 1939 (a cycle member's value is discarded anyway),
+    1960 (`{}` is invalid in every property), 2595 (line count unused
+    after an auto repeat), 2791; `cascade/selector.rs` 475 (`steps / a`
+    and `steps * a` share their sign when `steps % a == 0`),
+    546/570/579–581/608 (forward walks happen only on stand-ins; an
+    ancestor's sibling list is never walked: sibling combinators only
+    sit next to the subject), 675/684/693/704/713 (a stand-in's
+    `entry()` is `None` anyway); `tpl` 617 (the early `range()` check
+    and the fuel fail alike); `template.rs` 757, 791–793 (an unquoted
+    value's scan is redundant: `in_name` is already false); `md.rs`
+    714/724 (a paragraph always ends), 773/780 (only how often the raw
+    depth is scanned); `html.rs` 318–320, 340 (an identical render
+    changes nothing); `transitions.rs` 50 (writes the current value),
+    201/203 (the final clamp; the one-step arm), 228; `text.rs`
+    280/286 (ancestor links never walked); `build/style.rs` 275, 530,
+    579 (`ImageNode`'s default color); `collect.rs` 451/452 and
+    `custom_elements.rs` 135 (logging); `svg.rs` 382, 1687/1699/1705/
+    1860 (`MAX_COST_DEPTH` 512 is past `svg_bounds::MAX_DEPTH` 256).
   - [x] Every CI run red from 2026-10-14 to 2026-11-01, for two reasons.
     Shard 3 lost its runner each time (“the runner has received a shutdown
     signal”): the mutant `src/md.rs:763` `cursor += 1` → `*= 1` never

@@ -219,6 +219,76 @@ proptest! {
     }
 }
 
+/// Fixed cases of `the_port_finds_fluent_syntaxs_entries` that its
+/// generator reaches only on some seeds (two mutation runs at the same
+/// source disagreed): CRLF and a lone CR in a placeable's blank, a line
+/// break inside a string literal, and the callee spelling rule
+/// (uppercase, digits, `_`, `-`).
+#[test]
+fn the_port_finds_fluent_syntaxs_entries_on_fixed_cases() {
+    for body in [
+        "{\r\n$x\r\n}",
+        "{ \r\n $x \r\n }",
+        "{ \r$x }",
+        "{ $x\r }",
+        "{ $x ->\r\n [a] A\r\n *[b] B\r\n}",
+        "{ \"a\nb\" }",
+        "{ \"a\" }",
+        "{ F_A(1) }",
+        "{ F-A(1) }",
+        "{ F1(1) }",
+        "{ f(1) }",
+        "{ Fa(1) }",
+        "{ F-B(1) }",
+        "{ F9(1) }",
+        "{ \"a\\\\b\" }",
+        "{ \"\\{\" }",
+        "{ \"\\\"\" }",
+        "{ \"\\n\" }",
+        "{ -1 }",
+        "{ -t }",
+        "{ -t.a }",
+        "{ - }",
+        "{ F(a: -1) }",
+        "{ F(a: -t) }",
+        "{ F(a: $x) }",
+        "{ F(a: { 1 }) }",
+        "{ F(a: \"s\") }",
+        "{ F(1, a: 2) }",
+        "{ F(a: 1, 2) }",
+        "{ F(",
+        "{ $x }>",
+        "{ $x -> }",
+        "   ",
+        "a\r\n  b",
+        "a\r\n  b\r\n",
+        "\r\n    .a = b",
+        "a\rb",
+        "a\r",
+    ] {
+        let source = format!("x = {body}\ny = v\n");
+        assert_eq!(port_entries(&source), real_entries(&source), "{source:?}");
+    }
+    for source in [
+        "# c\r\nx = v\r\n",
+        "# c\r\n# d\r\nx = v\r\n",
+        "## g\r\nx = v\r\n",
+        "# a\n# b\nx = v\n",
+        "# a\r# b\nx = v\n",
+        "x = a\ry = b\n",
+        "x =\r\n  .a = b\r\ny = v",
+        "x = v\r\n\r\n-t = w\r\n",
+        "#",
+        "# c",
+    ] {
+        assert_eq!(port_entries(source), real_entries(source), "{source:?}");
+    }
+    // Each call's arguments are one level while open, not after: many
+    // calls in a row stay within the nesting limit.
+    let source = format!("x = {}\n", "{ F(1) }".repeat(MAX_FTL_NESTING + 8));
+    assert_eq!(port_entries(&source), real_entries(&source));
+}
+
 /// review_0009 M05 / bug_0243: wide calls are refused before the
 /// duplicate-name scan (here and in fluent-syntax) grows quadratically.
 #[test]

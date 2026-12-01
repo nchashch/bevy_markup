@@ -839,3 +839,7 @@ fn functional_pseudo_class<'i>(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../testing/unit/css/select.rs"]
+mod tests;

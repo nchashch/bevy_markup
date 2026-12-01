@@ -181,6 +181,12 @@ mod budget_tests {
         assert_eq!(b.admit(15.0), 20.0, "20/15 < 15/10");
         assert_eq!(b.admit(1000.0), 40.0);
         assert_eq!(b.len(), 3);
+        // Exactly between two sizes by ratio (40/20 = 20/10): the smaller.
+        let mut b = budget(2048.0, 3);
+        for size in [10.0, 40.0, 100.0] {
+            b.admit(size);
+        }
+        assert_eq!(b.admit(20.0), 10.0);
         // A budget of zero still admits one size.
         let mut b = budget(2048.0, 0);
         assert_eq!(b.admit(12.0), 12.0);

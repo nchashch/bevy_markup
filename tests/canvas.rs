@@ -923,3 +923,72 @@ proptest::proptest! {
         );
     }
 }
+
+/// The picture fills the canvas's padding box from its corner; at a UI
+/// scale its corner radii stay logical; it takes and gives back the
+/// canvas's `Pickable`; a new image source replaces the shown image.
+#[test]
+fn the_picture_tracks_scale_pickability_and_source() {
+    let mut ui = page_with(
+        "canvas_picture_state",
+        "<canvas class='{{ class }}' data-canvas='photo' width='120' height='120'></canvas>",
+        ".round { border-radius: 50px; border-width: 4px }\
+         .ghost { border-radius: 50px; border-width: 4px; pointer-events: none }",
+        TemplateContext::default().with("class", "round"),
+    );
+    let image = |ui: &mut TestUi| {
+        ui.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::new_target_texture(
+                16,
+                16,
+                TextureFormat::Bgra8UnormSrgb,
+                None,
+            ))
+    };
+    let first = image(&mut ui);
+    register(&mut ui, "photo", CanvasSource::Image(first.clone()));
+    ui.update(3);
+    let canvas = canvases(&mut ui)[0];
+    let picture_entity = picture(&mut ui, canvas).expect("a picture");
+    let node = ui.world_mut().get::<Node>(picture_entity).unwrap().clone();
+    assert_eq!(node.position_type, PositionType::Absolute);
+    assert_eq!((node.left, node.top), (Val::Px(0.0), Val::Px(0.0)));
+    assert_eq!(
+        (node.width, node.height),
+        (Val::Percent(100.0), Val::Percent(100.0))
+    );
+    assert_eq!(shown_image(&mut ui, canvas), Some(first));
+
+    let second = image(&mut ui);
+    register(&mut ui, "photo", CanvasSource::Image(second.clone()));
+    ui.update(3);
+    assert_eq!(shown_image(&mut ui, canvas), Some(second));
+
+    set(&mut ui, "class", "ghost");
+    ui.settle();
+    ui.update(3);
+    let picture_entity = picture(&mut ui, canvas).expect("a picture");
+    assert_eq!(
+        ui.world_mut().get::<Pickable>(picture_entity),
+        Some(&Pickable::IGNORE)
+    );
+    set(&mut ui, "class", "round");
+    ui.settle();
+    ui.update(3);
+    let picture_entity = picture(&mut ui, canvas).expect("a picture");
+    assert_eq!(ui.world_mut().get::<Pickable>(picture_entity), None);
+
+    ui.world_mut().insert_resource(UiScale(2.0));
+    ui.update(4);
+    let picture_entity = picture(&mut ui, canvas).expect("a picture");
+    let radius = ui
+        .world_mut()
+        .get::<Node>(picture_entity)
+        .unwrap()
+        .border_radius;
+    assert_eq!(
+        (radius.top_left.x, radius.top_left.y),
+        (Val::Px(46.0), Val::Px(46.0))
+    );
+}
