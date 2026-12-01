@@ -13180,3 +13180,508 @@ fn rem_size_follows_the_root_and_vars_restyle_everything() {
     assert!(!dump.contains("#ff0000"), "{dump}");
     assert_eq!(dump.matches("#0000ff").count(), 2, "{dump}");
 }
+
+/// Build-group survivors (third grouped run): what an in-place update
+/// writes and what it leaves alone.
+mod in_place_updates {
+    use super::*;
+
+    fn swap(ui: &mut TestUi, sheet: &str) {
+        let sheet = ui.load::<Stylesheet>(sheet);
+        ui.world_mut().resource_mut::<DefaultStylesheet>().0 = Some(sheet);
+        ui.settle();
+    }
+
+    /// The text spans of a block, depth first.
+    fn spans(world: &mut World, block: Entity) -> Vec<Entity> {
+        let mut found = Vec::new();
+        let mut stack = vec![block];
+        while let Some(entity) = stack.pop() {
+            if let Some(children) = world.get::<Children>(entity) {
+                stack.extend(children.iter());
+            }
+            if entity != block && world.get::<TextSpan>(entity).is_some() {
+                found.push(entity);
+            }
+        }
+        found
+    }
+
+    /// A restyle resets what CSS stopped declaring (`visibility` back to
+    /// visible) and leaves an app's own `BorderColor` and `Outline` on an
+    /// element CSS never styled with them.
+    #[test]
+    fn a_restyle_resets_only_what_css_owned() {
+        let mut ui = TestUi::new(
+            "in-place-owned",
+            &[
+                ("page.html", r#"<div id="d"><p>x</p></div>"#),
+                ("hidden.css", "#d { visibility: hidden }"),
+                ("plain.css", "#d { padding: 1px }"),
+            ],
+        )
+        .stylesheet("hidden.css")
+        .spawn("page.html", TemplateContext::new(), Node::default());
+        ui.settle();
+        let root = ui.root();
+        let world = ui.world_mut();
+        let d = element_by_id(world, root, "d");
+        assert_eq!(world.get::<Visibility>(d), Some(&Visibility::Hidden));
+        let red = BorderColor::all(Color::srgb(1.0, 0.0, 0.0));
+        let outline = Outline::new(Val::Px(3.0), Val::Px(1.0), Color::srgb(0.0, 0.0, 1.0));
+        world.entity_mut(d).insert((red, outline));
+        swap(&mut ui, "plain.css");
+        let world = ui.world_mut();
+        assert_eq!(element_by_id(world, root, "d"), d, "updated in place");
+        assert_eq!(world.get::<Visibility>(d), Some(&Visibility::Visible));
+        assert_eq!(
+            world.get::<BorderColor>(d),
+            Some(&red),
+            "the app's border color"
+        );
+        assert_eq!(
+            world.get::<Outline>(d).map(|o| (o.width, o.offset)),
+            Some((Val::Px(3.0), Val::Px(1.0))),
+            "the app's outline"
+        );
+    }
+
+    /// Spawned and updated in place: a container's `EmSize` follows its
+    /// computed font size, a block's `TextLayout` its `text-align`, and its
+    /// spans are pickable unless `pointer-events: none`.
+    #[test]
+    fn em_size_text_layout_and_span_picking_follow_the_cascade() {
+        let mut ui = TestUi::new(
+            "in-place-text",
+            &[
+                (
+                    "page.html",
+                    r#"<div id="c"><div id="e"></div><p id="p">Text <b>bold</b></p></div>"#,
+                ),
+                ("a.css", "#c { font-size: 20px } p { text-align: left }"),
+                (
+                    "b.css",
+                    "#c { font-size: 30px } p { text-align: center; pointer-events: none; white-space: nowrap }",
+                ),
+                (
+                    "c.css",
+                    "#c { font-size: 30px } p { text-align: center; pointer-events: none }",
+                ),
+                (
+                    "d.css",
+                    "#c { font-size: 30px } p { text-align: right; pointer-events: none }",
+                ),
+            ],
+        )
+        .stylesheet("a.css")
+        .spawn("page.html", TemplateContext::new(), Node::default());
+        ui.settle();
+        let root = ui.root();
+        let world = ui.world_mut();
+        let (e, p) = (
+            element_by_id(world, root, "e"),
+            element_by_id(world, root, "p"),
+        );
+        assert_eq!(world.get::<EmSize>(e).map(|em| em.0), Some(20.0));
+        assert_eq!(
+            world.get::<TextLayout>(p).map(|layout| layout.justify),
+            Some(Justify::Left)
+        );
+        let before = spans(world, p);
+        assert!(!before.is_empty());
+        assert!(
+            before
+                .iter()
+                .all(|&span| world.get::<Pickable>(span).is_none()),
+            "pickable spans"
+        );
+        swap(&mut ui, "b.css");
+        let world = ui.world_mut();
+        assert_eq!(world.get::<EmSize>(e).map(|em| em.0), Some(30.0));
+        assert_eq!(
+            world
+                .get::<TextLayout>(p)
+                .map(|layout| (layout.justify, layout.linebreak)),
+            Some((Justify::Center, LineBreak::NoWrap))
+        );
+        let after = spans(world, p);
+        assert!(
+            after
+                .iter()
+                .all(|&span| world.get::<Pickable>(span) == Some(&Pickable::IGNORE)),
+            "pointer-events: none reaches the spans"
+        );
+        // Each field alone: the line break, then the alignment.
+        swap(&mut ui, "c.css");
+        let layout = |ui: &mut TestUi| {
+            let layout = ui.world_mut().get::<TextLayout>(p).unwrap();
+            (layout.justify, layout.linebreak)
+        };
+        assert_eq!(layout(&mut ui), (Justify::Center, LineBreak::WordBoundary));
+        swap(&mut ui, "d.css");
+        assert_eq!(layout(&mut ui), (Justify::Right, LineBreak::WordBoundary));
+    }
+
+    /// A content update keeps an anonymous block (loose text in a
+    /// container) and moves `id`'d siblings with their ids.
+    #[test]
+    fn anonymous_blocks_stay_and_ids_move() {
+        let page = r#"{% if swap %}<p id="b">B</p><p id="a">A</p>{% else %}<p id="a">A</p><p id="b">B</p>{% endif %}<div id="box">loose {{ n }}</div>"#;
+        let mut ui = TestUi::new("in-place-identity", &[("page.html", page)]).spawn(
+            "page.html",
+            TemplateContext::new().with("swap", &false).with("n", &1),
+            Node::default(),
+        );
+        ui.settle();
+        let root = ui.root();
+        let world = ui.world_mut();
+        let a = element_by_id(world, root, "a");
+        let b = element_by_id(world, root, "b");
+        let boxed = element_by_id(world, root, "box");
+        let anonymous = world.get::<Children>(boxed).unwrap()[0];
+        world
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert("n", &2);
+        ui.settle();
+        let world = ui.world_mut();
+        assert_eq!(
+            world.get::<Children>(boxed).unwrap()[0],
+            anonymous,
+            "its text changed: updated in place"
+        );
+        world
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert("swap", &true);
+        ui.settle();
+        let world = ui.world_mut();
+        assert_eq!(
+            (
+                element_by_id(world, root, "a"),
+                element_by_id(world, root, "b")
+            ),
+            (a, b),
+            "matched by id, not position"
+        );
+    }
+
+    /// An `<img>` with only a `%` width is sized by the layout pass (the
+    /// height keeps the 32 × 24 aspect).
+    #[test]
+    fn a_percent_width_alone_sizes_the_image() {
+        let mut ui = TestUi::with_layout(
+            "in-place-percent-img",
+            &[
+                (
+                    "page.html",
+                    r#"<div id="w"><p><img class="half" src="frame.png"></p></div>"#,
+                ),
+                ("style.css", "#w { width: 200px } img.half { width: 50% }"),
+            ],
+            UVec2::new(400, 300),
+        )
+        .stylesheet("style.css")
+        .spawn("page.html", TemplateContext::new(), Node::default());
+        ui.settle();
+        ui.update(3);
+        let world = ui.world_mut();
+        let mut images = world.query::<&bevy::ui::widget::InlineImage>();
+        let sizes: Vec<_> = images.iter(world).map(|i| (i.width, i.height)).collect();
+        assert_eq!(sizes, [(Some(100.0), Some(75.0))]);
+    }
+
+    /// An `<img>` directly in a container is an anonymous block holding
+    /// its image; other inline elements there are text.
+    #[test]
+    fn images_directly_in_containers_are_blocks() {
+        let mut ui = TestUi::new(
+            "in-place-container-img",
+            &[(
+                "page.html",
+                r#"<div><img src="frame.png"></div><div><b>x</b></div>"#,
+            )],
+        )
+        .spawn("page.html", TemplateContext::new(), Node::default());
+        ui.settle();
+        ui.assert_dump(
+            r#"
+html-ui
+  div
+    -
+      "frame.png" img 32x24
+  div
+    -
+      "x" default 16px #ffffff
+"#,
+        );
+    }
+
+    /// An element that gains a `data-on-click` in a content update (kept
+    /// in place) gets its pointer observers: a click emits.
+    #[test]
+    fn a_binding_added_by_an_update_clicks() {
+        let page = r#"<div id="b"{% if bound %} data-on-click="go"{% endif %}></div>"#;
+        let mut ui = TestUi::with_pointer(
+            "in-place-binding",
+            &[
+                ("page.html", page),
+                ("style.css", "#b { width: 100px; height: 30px }"),
+            ],
+            UVec2::new(320, 240),
+        )
+        .stylesheet("style.css")
+        .spawn(
+            "page.html",
+            TemplateContext::new().with("bound", &false),
+            Node::default(),
+        );
+        ui.settle();
+        let root = ui.root();
+        let world = ui.world_mut();
+        let b = element_by_id(world, root, "b");
+        world
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert("bound", &true);
+        ui.settle();
+        ui.update(1);
+        let world = ui.world_mut();
+        assert_eq!(element_by_id(world, root, "b"), b, "kept");
+        let at = node_rect(world, b).unwrap().center();
+        ui.click_at(at);
+        let clicks = ui
+            .take_signals()
+            .iter()
+            .filter(|signal| signal.trigger == SignalTrigger::Click && signal.name.as_ref() == "go")
+            .count();
+        assert_eq!(clicks, 1);
+    }
+
+    /// A block's color transition carries its spans that showed the
+    /// block's old color (held at it while the 100 s run starts); a span
+    /// with its own color takes its new one at once.
+    #[test]
+    fn spans_follow_their_blocks_transition_only_in_its_color() {
+        let mut ui = TestUi::new(
+            "in-place-span-transition",
+            &[
+                ("page.html", r#"<p>hi <b class="r">x</b></p>"#),
+                (
+                    "style.css",
+                    "html { color: #ffffff } p { color: #000000; transition: color 100s linear } \
+                     p:active { color: #ffffff } .r { color: #ff0000 } p:active .r { color: #0000ff }",
+                ),
+            ],
+        )
+        .stylesheet("style.css")
+        .spawn("page.html", TemplateContext::new(), Node::default());
+        ui.settle();
+        let world = ui.world_mut();
+        let p = world
+            .query::<(Entity, &HtmlElement)>()
+            .iter(world)
+            .find(|(_, element)| element.tag == "p")
+            .unwrap()
+            .0;
+        world.entity_mut(p).insert(PseudoState {
+            active: true,
+            ..default()
+        });
+        ui.settle();
+        ui.update(10);
+        ui.assert_dump(
+            r#"
+html-ui
+  p
+    "hi " default 16px #000000
+    "x" default 16px #0000ff
+"#,
+        );
+    }
+
+    /// An `<img>` sized by its height alone keeps the 32 × 24 aspect;
+    /// in a `pre` (padded by the UA style) a `%` width is of its content
+    /// box.
+    #[test]
+    fn images_sized_by_one_side() {
+        let mut ui = TestUi::with_layout(
+            "in-place-img-sides",
+            &[
+                (
+                    "page.html",
+                    r#"<p><img class="tall" src="frame.png"></p><pre id="pre"><img class="half" src="frame.png"></pre>"#,
+                ),
+                (
+                    "style.css",
+                    "img.tall { height: 48px } pre { width: 216px } img.half { width: 50% }",
+                ),
+            ],
+            UVec2::new(400, 300),
+        )
+        .stylesheet("style.css")
+        .spawn("page.html", TemplateContext::new(), Node::default());
+        ui.settle();
+        ui.update(3);
+        let world = ui.world_mut();
+        let mut images = world.query::<&bevy::ui::widget::InlineImage>();
+        let mut sizes: Vec<_> = images.iter(world).map(|i| (i.width, i.height)).collect();
+        sizes.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(sizes, [(Some(64.0), Some(48.0)), (Some(108.0), Some(81.0))]);
+    }
+
+    /// A hover flip restyles only the flipped element's path — unless the
+    /// same frame also brings a style-side change (a context `var()`, a
+    /// default sheet swap, a new own sheet): then everything restyles.
+    #[test]
+    fn a_style_change_with_a_hover_flip_restyles_everything() {
+        let style = "html { color: #ffffff } #a:hover { color: #0000ff } #b { color: var(--c) }";
+        let mut ui = TestUi::new(
+            "in-place-full-style",
+            &[
+                ("page.html", r#"<p id="a">A</p><p id="b">B</p>"#),
+                ("one.css", style),
+                ("two.css", &format!("{style} #b {{ font-size: 20px }}")),
+                ("own.css", &format!("{style} #b {{ font-size: 30px }}")),
+            ],
+        )
+        .stylesheet("one.css")
+        .spawn(
+            "page.html",
+            TemplateContext::new().with("--c", "#ff0000"),
+            Node::default(),
+        );
+        ui.settle();
+        let root = ui.root();
+        let a = element_by_id(ui.world_mut(), root, "a");
+        let mut hovered = false;
+        let mut flip = |ui: &mut TestUi| {
+            hovered = !hovered;
+            ui.world_mut().entity_mut(a).insert(PseudoState {
+                hovered,
+                ..default()
+            });
+        };
+        let b_run = |ui: &mut TestUi| {
+            let dump = ui.dump();
+            dump.lines()
+                .find(|line| line.contains("\"B\""))
+                .unwrap()
+                .trim()
+                .to_owned()
+        };
+        flip(&mut ui);
+        ui.world_mut()
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert("--c", "#00ff00");
+        ui.settle();
+        assert_eq!(b_run(&mut ui), "\"B\" default 16px #00ff00", "a var()");
+        flip(&mut ui);
+        let two = ui.load::<Stylesheet>("two.css");
+        ui.world_mut().resource_mut::<DefaultStylesheet>().0 = Some(two);
+        ui.settle();
+        assert_eq!(
+            b_run(&mut ui),
+            "\"B\" default 20px #00ff00",
+            "the default sheet"
+        );
+        let own = ui.load::<Stylesheet>("own.css");
+        ui.settle_quiet();
+        flip(&mut ui);
+        ui.world_mut().entity_mut(root).insert(HtmlStylesheet(own));
+        ui.settle();
+        assert_eq!(b_run(&mut ui), "\"B\" default 30px #00ff00", "an own sheet");
+    }
+
+    /// A text field's box is content-box with its CSS border; a new
+    /// `maxlength` reaches the widget in place.
+    #[cfg(feature = "text-input")]
+    #[test]
+    fn a_text_fields_box_and_maxlength() {
+        let mut ui = TestUi::new(
+            "in-place-input",
+            &[
+                (
+                    "page.html",
+                    r#"<input type="text" id="f" value="v" maxlength="{{ max }}">"#,
+                ),
+                ("style.css", "#f { border-width: 3px; width: 100px }"),
+            ],
+        )
+        .stylesheet("style.css")
+        .spawn(
+            "page.html",
+            TemplateContext::new().with("max", &5),
+            Node::default(),
+        );
+        ui.update(30);
+        let root = ui.root();
+        let world = ui.world_mut();
+        let f = element_by_id(world, root, "f");
+        let node = world.get::<Node>(f).unwrap();
+        assert_eq!(node.box_sizing, BoxSizing::ContentBox);
+        assert_eq!(node.border, UiRect::all(Val::Px(3.0)));
+        let max = |world: &World| {
+            world
+                .get::<bevy::text::EditableText>(f)
+                .unwrap()
+                .max_characters
+        };
+        assert_eq!(max(world), Some(5));
+        world
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert("max", &9);
+        ui.update(30);
+        let world = ui.world_mut();
+        assert_eq!(element_by_id(world, root, "f"), f, "kept");
+        assert_eq!(max(world), Some(9));
+    }
+
+    /// ADR 0021's pairing, by its reuse counts (reused, total) after one
+    /// content change: comments pair with comments (their container stays
+    /// clean); an insertion aligns siblings by identical head and tail
+    /// source, comments and text included; a changed paragraph leaves its
+    /// containers dirty and its clean siblings reused.
+    #[test]
+    fn pairing_reuses_what_stayed_the_same() {
+        for (page, reuse) in [
+            (r#"<div><!-- c --><p>x</p></div><p>{{ n }}</p>"#, (1, 2)),
+            (
+                r#"<div>a<p>x</p>{% if n > 1 %}<p>e</p>{% endif %}b<p>y</p></div>"#,
+                (2, 6),
+            ),
+            (
+                r#"<div><!-- c -->{% if n > 1 %}<p>e</p>{% endif %}<p>y</p><!-- d --></div>"#,
+                (1, 3),
+            ),
+            (
+                r#"<div><p>a</p><div><p>b</p><p>{{ n }}</p></div><p>c</p></div>"#,
+                (3, 6),
+            ),
+            (
+                r#"<section><div><p>a</p></div><div><p>{{ n }}</p></div></section><p>z</p>"#,
+                (2, 5),
+            ),
+        ] {
+            let mut ui = TestUi::new("in-place-reuse", &[("page.html", page)]).spawn(
+                "page.html",
+                TemplateContext::new().with("n", &1),
+                Node::default(),
+            );
+            ui.settle();
+            let root = ui.root();
+            ui.world_mut()
+                .get_mut::<TemplateContext>(root)
+                .unwrap()
+                .insert("n", &2);
+            ui.settle();
+            let reused = ui
+                .world_mut()
+                .get::<bevy_markup::Skeleton>(root)
+                .and_then(|skeleton| skeleton.last_reuse());
+            assert_eq!(reused, Some(reuse), "{page}");
+        }
+    }
+}

@@ -638,3 +638,7 @@ fn collapse_runs(runs: Vec<Run>) -> Vec<Run> {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "../../testing/unit/build/text.rs"]
+mod tests;

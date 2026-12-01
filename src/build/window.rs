@@ -634,3 +634,7 @@ pub(super) fn column_height(
         Some(sum + column_height(ctx, win, *child, gap, depth + 1)?)
     })
 }
+
+#[cfg(test)]
+#[path = "../../testing/unit/build/window.rs"]
+mod tests;

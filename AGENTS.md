@@ -1855,6 +1855,21 @@ known gaps:
     `focus.rs` 440, `signals.rs` 93, `canvas.rs` 455 (corner radius one
     frame late) and the inline-SVG cache bookkeeping in `svg.rs`
     (`INLINE_SYNC_BYTES`, `finish_inline_svgs`, the resize hysteresis).
+    Build tests after that (same day): `testing/unit/build/window.rs`
+    (cull/reuse slack, the sibling-mean estimate, `remap`, `probe`,
+    `children_are_opaque`), `testing/unit/build/text.rs`
+    (`ImageSize::px`, `capitalize`), and `html_ui`'s `in_place_updates`
+    (CSS-owned resets vs app components, `EmSize`/`TextLayout`/span
+    picking in place, anonymous and `id`'d identity, a binding gained by
+    an update, span color transitions, text-field box and `maxlength`,
+    one-sided `<img>` sizes and `pre`'s padding, reuse counts): build
+    195 → 115, 250 in all. Equivalent: `build/mod.rs` 514–518 (the
+    `style_pending` latch carries every style signal), `diff.rs` 68/69,
+    799/800 (`size_images` rewrites the sizes), 194/652 (`EmSize`
+    written at spawn and update), `layout_passes.rs` 223 (a `%` height
+    in a text block resolves against itself), `collect.rs` 451/452,
+    1088/1094 (logging), `text.rs` 532/534 (UAX #29 splits there
+    already).
   - [x] Every CI run red from 2026-10-14 to 2026-11-01, for two reasons.
     Shard 3 lost its runner each time (“the runner has received a shutdown
     signal”): the mutant `src/md.rs:763` `cursor += 1` → `*= 1` never
