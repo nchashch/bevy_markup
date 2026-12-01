@@ -11447,6 +11447,23 @@ mod svg_display_size {
             .insert("src", "square.svg");
         ui.settle();
         shows(&mut ui, UVec2::new(64, 64));
+        // Settled: the shown raster isn't rewritten every frame.
+        let tick = |ui: &mut TestUi| {
+            let world = ui.world_mut();
+            let span = world
+                .query_filtered::<Entity, With<InlineImage>>()
+                .single(world)
+                .unwrap();
+            world
+                .entity(span)
+                .get_ref::<InlineImage>()
+                .unwrap()
+                .last_changed()
+        };
+        ui.update(3);
+        let before = tick(&mut ui);
+        ui.update(3);
+        assert_eq!(tick(&mut ui), before, "the raster rewritten");
         ui.world_mut()
             .get_mut::<TemplateContext>(root)
             .unwrap()
@@ -12310,6 +12327,25 @@ mod svg_css_images {
         until(&mut ui, UVec2::new(200, 100));
         swap(&mut ui, "narrow.css");
         until(&mut ui, UVec2::new(120, 100));
+        // Settled: the shown raster isn't rewritten every frame.
+        let tick = |ui: &mut TestUi| {
+            let world = ui.world_mut();
+            let mut nodes = world.query::<(Entity, &HtmlElement)>();
+            let boxed = nodes
+                .iter(world)
+                .find(|(_, element)| element.classes.iter().any(|class| class == "box"))
+                .unwrap()
+                .0;
+            world
+                .entity(boxed)
+                .get_ref::<ImageNode>()
+                .unwrap()
+                .last_changed()
+        };
+        ui.update(3);
+        let before = tick(&mut ui);
+        ui.update(3);
+        assert_eq!(tick(&mut ui), before, "the raster rewritten");
         swap(&mut ui, "recolored.css");
         ui.update(5);
         assert_eq!(
@@ -13683,5 +13719,232 @@ html-ui
                 .and_then(|skeleton| skeleton.last_reuse());
             assert_eq!(reused, Some(reuse), "{page}");
         }
+    }
+
+    /// A translated element never pairs for reuse: a locale switch that
+    /// lands with a content change (one build) shows the new translation
+    /// in it, though its own markup is the same.
+    #[test]
+    fn a_translated_element_rerenders_with_a_content_change() {
+        let mut ui = TestUi::new(
+            "in-place-translated",
+            &[
+                (
+                    "page.html",
+                    r#"<div><p data-l10n-id="title">Own</p></div><p>{{ n }}</p>"#,
+                ),
+                (
+                    "locales/en-US/main.ftl.ron",
+                    r#"(locale: "en-US", resources: ["ui.ftl"])"#,
+                ),
+                ("locales/en-US/ui.ftl", "title = English"),
+                (
+                    "locales/de/main.ftl.ron",
+                    r#"(locale: "de", resources: ["ui.ftl"])"#,
+                ),
+                ("locales/de/ui.ftl", "title = Deutsch"),
+            ],
+        )
+        .locale("locales/en-US/main.ftl.ron")
+        .spawn(
+            "page.html",
+            TemplateContext::new().with("n", &1),
+            Node::default(),
+        );
+        ui.settle();
+        let de = ui.load::<LocaleBundle>("locales/de/main.ftl.ron");
+        ui.settle_quiet();
+        let root = ui.root();
+        ui.world_mut().resource_mut::<ActiveLocale>().0 = Some(de);
+        ui.world_mut()
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert("n", &2);
+        ui.settle();
+        let dump = ui.dump();
+        assert!(dump.contains("\"Deutsch\""), "{dump}");
+        assert!(dump.contains("\"2\""), "{dump}");
+    }
+
+    /// Content nested to `MAX_DOM_DEPTH` (100) never pairs, so all of it
+    /// re-collects on a content change; one level less pairs and is reused
+    /// as one subtree. A build that keeps the root's font size leaves
+    /// `RemSize` untouched (no change tick: Bevy re-resolves every `rem`
+    /// on one).
+    #[test]
+    fn pairing_stops_at_the_depth_limit_and_rem_size_stays_put() {
+        for (depth, reuse) in [(99usize, (1, 2)), (100, (0, 101))] {
+            let page = format!(
+                "{}x{}<p>{{{{ n }}}}</p>",
+                "<div>".repeat(depth),
+                "</div>".repeat(depth)
+            );
+            let mut ui = TestUi::new("in-place-depth", &[("page.html", page.as_str())]).spawn(
+                "page.html",
+                TemplateContext::new().with("n", &1),
+                Node::default(),
+            );
+            ui.settle();
+            let root = ui.root();
+            let ticks = ui.world_mut().resource_ref::<RemSize>().last_changed();
+            ui.world_mut()
+                .get_mut::<TemplateContext>(root)
+                .unwrap()
+                .insert("n", &2);
+            ui.settle();
+            let world = ui.world_mut();
+            let reused = world
+                .get::<bevy_markup::Skeleton>(root)
+                .and_then(|skeleton| skeleton.last_reuse());
+            assert_eq!(reused, Some(reuse), "{depth} levels");
+            assert_eq!(
+                world.resource_ref::<RemSize>().last_changed(),
+                ticks,
+                "RemSize rewritten"
+            );
+        }
+    }
+
+    /// Once settled, a sized `<img>`'s `InlineImage` keeps its change
+    /// tick; a content update that keeps every child leaves the parent's
+    /// `Children` alone; a reused element still answers `:hover` (its
+    /// `DomNode` names the fresh document's node); a restyle applies a
+    /// new `border-color` in place.
+    #[test]
+    fn kept_state_keeps_its_ticks_and_handles() {
+        let mut ui = TestUi::with_layout(
+            "in-place-ticks",
+            &[
+                (
+                    "page.html",
+                    r#"<p><img class="w" src="frame.png"></p><p id="n">{{ n }}</p>"#,
+                ),
+                ("style.css", "html { color: #ffffff } img.w { width: 64px }"),
+            ],
+            UVec2::new(400, 300),
+        )
+        .stylesheet("style.css")
+        .spawn(
+            "page.html",
+            TemplateContext::new().with("n", &1),
+            Node::default(),
+        );
+        ui.settle();
+        ui.update(3);
+        let root = ui.root();
+        let world = ui.world_mut();
+        let image = world
+            .query_filtered::<Entity, With<bevy::ui::widget::InlineImage>>()
+            .single(world)
+            .unwrap();
+        let image_tick = world
+            .entity(image)
+            .get_ref::<bevy::ui::widget::InlineImage>()
+            .unwrap()
+            .last_changed();
+        let children_tick = world
+            .entity(root)
+            .get_ref::<Children>()
+            .unwrap()
+            .last_changed();
+        ui.update(3);
+        let world = ui.world_mut();
+        assert_eq!(
+            world
+                .entity(image)
+                .get_ref::<bevy::ui::widget::InlineImage>()
+                .unwrap()
+                .last_changed(),
+            image_tick,
+            "the image rewritten"
+        );
+        world
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert("n", &2);
+        ui.settle();
+        let world = ui.world_mut();
+        assert_eq!(
+            world
+                .entity(root)
+                .get_ref::<Children>()
+                .unwrap()
+                .last_changed(),
+            children_tick,
+            "the kept children reordered"
+        );
+        // Hover by hand (the layout harness's picking rewrites it): a
+        // plain harness, the same page.
+        let mut ui = TestUi::new(
+            "in-place-handles",
+            &[
+                ("page.html", r#"<p id="a">A</p><p id="n">{{ n }}</p>"#),
+                ("style.css", "html { color: #ffffff } #a:hover { color: #ff0000 }"),
+                (
+                    "red.css",
+                    "html { color: #ffffff } #a:hover { color: #ff0000 } #a { border-color: #ff0000 }",
+                ),
+            ],
+        )
+        .stylesheet("style.css")
+        .spawn(
+            "page.html",
+            TemplateContext::new().with("n", &1),
+            Node::default(),
+        );
+        ui.settle();
+        let root = ui.root();
+        ui.world_mut()
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert("n", &2);
+        ui.settle();
+        let world = ui.world_mut();
+        let a = element_by_id(world, root, "a");
+        world.entity_mut(a).insert(PseudoState {
+            hovered: true,
+            ..default()
+        });
+        ui.settle();
+        let dump = ui.dump();
+        assert!(dump.contains("\"A\" default 16px #ff0000"), "{dump}");
+        let red = ui.load::<Stylesheet>("red.css");
+        ui.world_mut().resource_mut::<DefaultStylesheet>().0 = Some(red);
+        ui.settle();
+        let world = ui.world_mut();
+        assert_eq!(element_by_id(world, root, "a"), a);
+        assert_eq!(
+            world.get::<BorderColor>(a),
+            Some(&BorderColor::all(Color::srgb(1.0, 0.0, 0.0)))
+        );
+    }
+
+    /// A focus move alone (no visibility change, nothing added) updates
+    /// the elements' focus states the same frame.
+    #[test]
+    fn a_focus_move_marks_the_element_the_same_frame() {
+        let mut ui = TestUi::new(
+            "in-place-focus",
+            &[(
+                "page.html",
+                r#"<button id="a">A</button><button id="b">B</button>"#,
+            )],
+        )
+        .spawn("page.html", TemplateContext::new(), Node::default());
+        ui.settle();
+        ui.update(2);
+        let root = ui.root();
+        let world = ui.world_mut();
+        let b = element_by_id(world, root, "b");
+        world
+            .resource_mut::<bevy::input_focus::InputFocus>()
+            .set(b, bevy::input_focus::FocusCause::Navigated);
+        ui.update(1);
+        assert!(
+            ui.world_mut()
+                .get::<PseudoState>(b)
+                .is_some_and(|state| state.focused),
+            "focused after one frame"
+        );
     }
 }

@@ -82,3 +82,4 @@
 ## [2026-12-01 08:01] update | Build-group mutation tests: window.rs/text.rs unit modules and in-place update tests in html_ui; build survivors 195 -> 115 (250 overall)
 ## [2026-12-01 08:12] update | measure_window_heights unit tests: all 40 measurement mutants caught; window.rs survivors 58 -> 7
 ## [2026-12-01 09:15] update | Arc sweep tests; build mutation groups now enable svg (their inline-svg paths were untestable without it)
+## [2026-12-01 09:41] update | Pinned reuse/change-tick bookkeeping in tests; ~30 more build/interaction/svg survivors caught; five still unexplained

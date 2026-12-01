@@ -1890,6 +1890,16 @@ known gaps:
     `template::tests::entity_decoding_stays_linear_without_terminators`
     (18× for 4× the input, limit 8×): the scaling guard flakes on a busy
     machine.
+    Bookkeeping pinned next: reuse counts at `MAX_DOM_DEPTH` (99 levels
+    reuse, 100 re-collect), a translated element with a same-frame locale
+    and content change, change ticks that must hold (`RemSize`, a kept
+    parent's `Children`, `InlineImage`, an open tooltip's `HtmlAnchor`,
+    the SVG redraws' `InlineImage`/`ImageNode`), `:hover` on a reused
+    element, `border-color` in place, a focus move the same frame.
+    Equivalent: `skeleton.rs` 444/480 (`None` arms: `pair_node`'s result
+    is discarded). Still unexplained (each survived a test aimed at it):
+    `build/mod.rs` 687, `skeleton.rs` 393, `diff.rs` 512/521/548,
+    `focus.rs` 440, `signals.rs` 93.
   - [x] Every CI run red from 2026-10-14 to 2026-11-01, for two reasons.
     Shard 3 lost its runner each time (“the runner has received a shutdown
     signal”): the mutant `src/md.rs:763` `cursor += 1` → `*= 1` never

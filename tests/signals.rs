@@ -2396,6 +2396,22 @@ fn an_open_tooltip_follows_its_gap_and_placement() {
         anchors[0]
     };
     assert_eq!(anchor(&mut ui), (AnchorPlacement::Above, 8.0));
+    // Held, unchanged: the anchor isn't rewritten.
+    let tick = |ui: &mut TestUi| {
+        let world = ui.world_mut();
+        let tooltip = world
+            .query_filtered::<Entity, With<HtmlAnchor>>()
+            .single(world)
+            .unwrap();
+        world
+            .entity(tooltip)
+            .get_ref::<HtmlAnchor>()
+            .unwrap()
+            .last_changed()
+    };
+    let before = tick(&mut ui);
+    ui.update(3);
+    assert_eq!(tick(&mut ui), before, "the anchor rewritten");
     ui.world_mut().resource_mut::<HtmlTooltips>().gap = 12.0;
     ui.update(2);
     assert_eq!(
