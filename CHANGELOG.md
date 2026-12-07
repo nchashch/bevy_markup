@@ -35,6 +35,10 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
   bytes, when it has a `<style>` element in any namespace (SVG-namespace
   style sheets were already refused), or when its DTD entities could
   expand to more than 4 MiB (`svg::MAX_SVG_ENTITY_EXPANSION`).
+- Markdown in which one table could be padded with 2¹⁸ or more empty
+  cells (a delimiter row's `-`s × the lines after it) converts without
+  table support: far past any authored table, and pulldown-cmark ends a
+  table at that limit.
 - SVG drawings made of many long edges (thin lines, hairline strokes)
   cost more in the render-cost estimate: each pixel row an edge spans
   counts 12 units instead of 1, what drawing it takes. Such a document

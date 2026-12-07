@@ -105,7 +105,11 @@ src/
                    `MAX_RENDERED_BYTES` 16 MiB (bug_0220), HtmlDocument (+ outline, cut at
                    1 MiB, bug_0244), decode_text / decode_attribute (htmlize, ADR 0036)
   md.rs            Markdown → HTML (ADR 0014, 0020): `to_html` / `to_html_template` (pulldown-cmark,
-                   template syntax kept verbatim), `code_ranges`, `dedent_blocks` (ADR 0024)
+                   template syntax kept verbatim), `code_ranges`, `dedent_blocks` (ADR 0024);
+                   `options_for`: a text in which one table could be padded past
+                   pulldown-cmark's own 2¹⁸-cell limit (`table_padding_bound`: a `|` line's
+                   `-`s × the lines after it) converts without tables, conversion and code
+                   scans alike
   ftl/             (ADR 0054) Fluent, parsed and formatted by bevy_markup (fluent-rs is
                    only a dev-dependency, the differential oracle): `parser.rs` (fluent-syntax
                    0.12's `parse_runtime` grammar and output — same entries, Junk spans, pattern

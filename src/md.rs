@@ -37,6 +37,44 @@ const OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_TASKLISTS)
     .union(Options::ENABLE_FOOTNOTES);
 
+/// pulldown-cmark pads a table's short rows with empty cells up to its own
+/// limit of 2¹⁸ per table and ends the table there. A text in which one
+/// table could reach that many converts without table support instead
+/// ([`options_for`]): such a table is far past anything authored, and its
+/// output would depend on where the limit falls.
+const MAX_TABLE_PADDING: u64 = 1 << 18;
+
+/// An upper bound on the empty cells one table in `text` could be padded
+/// with: every column of a delimiter row (a line holding `|`) has a `-`,
+/// so it has at most as many columns as `-`s; every later line is at most
+/// one row, missing at most all columns but one. `\r` counts as a line
+/// break, as it does for pulldown.
+fn table_padding_bound(text: &str) -> u64 {
+    let lines = text.split(['\n', '\r']).count() as u64;
+    text.split(['\n', '\r'])
+        .enumerate()
+        .filter(|(_, line)| line.contains('|'))
+        .map(|(at, line)| {
+            let columns = line.bytes().filter(|&byte| byte == b'-').count() as u64;
+            columns
+                .saturating_sub(1)
+                .saturating_mul(lines - at as u64 - 1)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// The dialect for `text`: [`OPTIONS`], without tables when one could pad
+/// past [`MAX_TABLE_PADDING`]. The conversion and the code scans both ask
+/// here, so they agree on what is code.
+fn options_for(text: &str) -> Options {
+    if table_padding_bound(text) >= MAX_TABLE_PADDING {
+        OPTIONS.difference(Options::ENABLE_TABLES)
+    } else {
+        OPTIONS
+    }
+}
+
 /// Converts Markdown `source` to the HTML `tl` parses. Not a round trip:
 /// the output is one `<p>` per paragraph etc., which the walk reads
 /// transparently (a `<p>` inside a translated block's fragment becomes
@@ -64,7 +102,7 @@ pub(crate) fn to_html_template(source: &str) -> String {
 /// blocks inside lists and quotes), not a re-implementation of them
 /// (review_0003 G13/G17, review_0004 H04).
 fn code_ranges(text: &str) -> Vec<Range<usize>> {
-    Parser::new_ext(text, OPTIONS)
+    Parser::new_ext(text, options_for(text))
         .into_offset_iter()
         .filter(|(event, _)| matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_))))
         .map(|(_, range)| range)
@@ -548,7 +586,7 @@ fn separate_statements_mapped(source: &str) -> (String, Vec<usize>) {
 /// through verbatim (ADR 0020) or converts as Markdown text.
 fn convert(source: &str, tera: bool) -> String {
     let mut html = String::with_capacity(source.len() * 2);
-    let parser = Parser::new_ext(source, OPTIONS);
+    let parser = Parser::new_ext(source, options_for(source));
     let marked = Marked {
         parser,
         pending: None,

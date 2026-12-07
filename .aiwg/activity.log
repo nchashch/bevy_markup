@@ -91,3 +91,4 @@
 ## [2026-12-07 14:47] update | Nightly 47808346214 triage: ftl clean on the own parser/formatter; svg: bug_0269 (quadratic url( reference scan) fixed, DTD entity expansion bounded before parsing, style elements refused in any namespace, ids capped at 1 KiB; triage script stops calling svg replays slow and groups svg timing panics by stage.
 ## [2026-12-07 16:32] update | svg fuzz target: calibrate rates only once a stage passes 25 ms (AFL/test-fuzz ran the ~0.85 s calibration per input; Nightly 47830672027 test-fuzz svg aborted its dry run)
 ## [2026-12-07 16:38] update | svg cost estimate: charge anti-aliased strokes at most a device pixel wide as tiny-skia hairlines, 64 units per pixel of length (bug_0272, Nightly 47830672027)
+## [2026-12-07 16:42] update | md: text in which one table could be padded past pulldown-cmark's 2^18-cell limit converts without tables (conversion and code scans alike)

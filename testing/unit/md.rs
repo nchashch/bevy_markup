@@ -890,3 +890,43 @@ fn separation_dedent_and_runs_edge_cases() {
         assert_eq!(tera_runs(text), runs, "{text:?}");
     }
 }
+
+/// The padding bound: a delimiter row's `-`s (an upper bound on its
+/// columns, less the one every row keeps) × the lines after it, the
+/// largest over lines holding `|`; `\r` breaks lines too.
+#[test]
+fn table_padding_is_bounded_by_dashes_times_later_lines() {
+    assert_eq!(table_padding_bound(""), 0);
+    assert_eq!(table_padding_bound("no table\n-----\nhere\n"), 0);
+    // `-|-|-`: 3 dashes, 2 padded at most; 3 lines after (the last empty).
+    assert_eq!(table_padding_bound("a|b|c\n-|-|-\nx\ny\n"), 2 * 3);
+    assert_eq!(table_padding_bound("a|b|c\r-|-|-\rx\ry"), 2 * 2);
+    // The largest delimiter row counts, wherever it is.
+    // 4 dashes (3 padded) × 2 later lines.
+    assert_eq!(table_padding_bound("|-|\nx\n|-|-|-|-|\nx\n"), 3 * 2);
+    assert_eq!(table_padding_bound("|-|-|\n\n\n\n\n"), 5);
+}
+
+/// Text whose bound reaches `MAX_TABLE_PADDING` converts without table
+/// support, in the conversion and the code scan alike; below it, tables
+/// convert as before.
+#[test]
+fn text_that_could_pad_past_the_limit_converts_without_tables() {
+    let table = "| a | b |\n|---|---|\n| `x` | y |\n";
+    assert!(to_html(table).contains("<table"), "{}", to_html(table));
+    assert_eq!(options_for(table), OPTIONS);
+
+    // 1025 dashes × 256 later lines: 1024 × 256 = 2¹⁸.
+    let at_limit = format!("{table}|{}|\n{}", "-".repeat(1025), "\n".repeat(255));
+    assert_eq!(table_padding_bound(&at_limit), MAX_TABLE_PADDING);
+    assert_eq!(options_for(&at_limit), OPTIONS - Options::ENABLE_TABLES);
+    let html = to_html(&at_limit);
+    assert!(!html.contains("<table"), "{html}");
+    // The code span still converts, and the scan finds it in both cases.
+    assert!(html.contains("<code"), "{html}");
+    assert_eq!(code_ranges(table).len(), 1);
+    assert_eq!(code_ranges(&at_limit).len(), 1);
+
+    let below = format!("{table}|{}|\n{}", "-".repeat(1025), "\n".repeat(254));
+    assert_eq!(options_for(&below), OPTIONS);
+}
