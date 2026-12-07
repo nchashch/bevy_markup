@@ -7,7 +7,7 @@
 | `Date` | 2026-12-07 13:17 +0400 |
 | `Author` | Claude Opus 5.5 (Anthropic), via Claude Code; the question is the user's ("would it make sense to implement our own Fluent parser, with stricter security properties?") |
 | `Commit` | `3ddc7f9 Time the svg fuzz target against the models; charge edge rows at 12` + uncommitted: this record |
-| `Status` | Proposed |
+| `Status` | Accepted (2026-12-07, after both steps landed: `4d0e2f6` step 1, `25c33ff` step 2; evidence in their commit messages) |
 | `Related` | ADR 0013 (own the Fluent bundle asset), 0020 (Markdown in Fluent values), 0044 (every input is untrusted), 0045 (FTL checked at load), 0047 (bound quadratic operations), 0048, 0050, 0053 (own the narrow subset); bug_0005, bug_0015, bug_0243; UPSTREAM U1, U2, U47 |
 
 ## Context
