@@ -61,6 +61,10 @@ const SEGMENT_WORK: u64 = 4;
 /// of all its cubics, then hands them out with `Vec::remove(0)`, each
 /// moving the rest (UPSTREAM U22): ~0.18 ns per square, a fifth of this.
 const ARC_SQUARE_WORK: f64 = 1.0 / 64.0;
+/// The longest `id` a document may hold (a longer one fails the load):
+/// reference candidates longer than the longest id can't name an element,
+/// so this bounds the text the check compares per candidate.
+pub(crate) const MAX_ID_BYTES: usize = 1024;
 /// The longest `style` attribute a document may hold (a longer one fails
 /// the load before any of it is read): an icon's is tens of bytes, an
 /// editor's a few hundred. [`bounds`] reads every declaration the way usvg
@@ -259,9 +263,17 @@ impl<'a, 'input> Graph<'a, 'input> {
                 .unwrap_or(0)
         ];
         let mut ids: HashMap<&str, Vec<u32>> = HashMap::new();
+        let mut longest_id = 0;
         for (i, element) in elements.iter().enumerate() {
             index[element.id().get_usize()] = i as u32;
             if let Some(id) = element.attribute("id") {
+                if id.len() > MAX_ID_BYTES {
+                    return Err(SvgError::IdTooLong {
+                        len: id.len(),
+                        max: MAX_ID_BYTES,
+                    });
+                }
+                longest_id = longest_id.max(id.len());
                 ids.entry(id).or_default().push(i as u32);
             }
         }
@@ -301,7 +313,7 @@ impl<'a, 'input> Graph<'a, 'input> {
             let mut hrefs = Vec::new();
             for &(name, value) in &declarations {
                 let before = targets.len();
-                reference_targets(value, &mut targets);
+                reference_targets(value, longest_id, &mut targets);
                 if graph.kinds[i] == Kind::Use && name == "href" {
                     hrefs.extend_from_slice(&targets[before..]);
                 }
@@ -854,27 +866,51 @@ fn whole(n: f64) -> f64 {
 }
 
 /// Adds the ids `value` may reference: a value that is `#id` (an `href`),
-/// and every `url(#id)` in it (quoted or not; `url(` in any case).
-pub(crate) fn reference_targets<'a>(value: &'a str, targets: &mut Vec<&'a str>) {
-    let id = |rest: &'a str| {
-        let end = rest
-            .find(|c: char| c == ')' || c == '"' || c == '\'' || c.is_ascii_whitespace())
-            .unwrap_or(rest.len());
-        &rest[..end]
-    };
-    if let Some(rest) = value.trim_start().strip_prefix('#') {
-        targets.push(id(rest));
-    }
+/// and every `url(#id)` in it (quoted or not; `url(` in any case), each
+/// running to the next `)`, quote or whitespace. Candidates longer than
+/// `longest_id` (the document's longest `id`) can name no element and are
+/// left out. Linear in `value` (bug_0269): occurrences between the same
+/// two terminators share one search for the terminator.
+pub(crate) fn reference_targets<'a>(value: &'a str, longest_id: usize, targets: &mut Vec<&'a str>) {
+    let is_end = |b: u8| b == b')' || b == b'"' || b == b'\'' || b.is_ascii_whitespace();
     let bytes = value.as_bytes();
+    // The last terminator found and where its search started: every
+    // position between them has it as its next terminator.
+    let mut searched: Option<(usize, usize)> = None;
+    let mut push = |start: usize, targets: &mut Vec<&'a str>| {
+        let end = match searched {
+            Some((from, end)) if from <= start && start <= end => end,
+            _ => {
+                let end = bytes[start..]
+                    .iter()
+                    .position(|&b| is_end(b))
+                    .map_or(bytes.len(), |at| start + at);
+                searched = Some((start, end));
+                end
+            }
+        };
+        if end - start <= longest_id {
+            targets.push(&value[start..end]);
+        }
+    };
+    let leading = value.len() - value.trim_start().len();
+    if bytes.get(leading) == Some(&b'#') {
+        push(leading + 1, targets);
+    }
     let mut at = 0;
     while let Some(found) = bytes[at..]
         .windows(4)
         .position(|window| window.eq_ignore_ascii_case(b"url("))
     {
-        let rest = value[at + found + 4..]
-            .trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '"' || c == '\'');
-        if let Some(rest) = rest.strip_prefix('#') {
-            targets.push(id(rest));
+        let mut start = at + found + 4;
+        while bytes
+            .get(start)
+            .is_some_and(|&b| b.is_ascii_whitespace() || b == b'"' || b == b'\'')
+        {
+            start += 1;
+        }
+        if bytes.get(start) == Some(&b'#') {
+            push(start + 1, targets);
         }
         at += found + 4;
     }

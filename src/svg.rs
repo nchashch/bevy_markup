@@ -274,6 +274,16 @@ pub(crate) enum SvgError {
         len: usize,
         max: usize,
     },
+    /// An `id` longer than [`MAX_ID_BYTES`](crate::svg_bounds::MAX_ID_BYTES).
+    IdTooLong {
+        len: usize,
+        max: usize,
+    },
+    /// The DTD's entities could expand past [`MAX_SVG_ENTITY_EXPANSION`].
+    EntityExpansion {
+        bound: u64,
+        max: u64,
+    },
     /// A path reaches farther from the image than [`MAX_SVG_EXTENT`].
     TooFarOut {
         extent: f32,
@@ -328,6 +338,14 @@ impl fmt::Display for SvgError {
             Self::TooManyReferences { max } => {
                 write!(f, "more than {max} url(#…)/href references")
             }
+            Self::IdTooLong { len, max } => {
+                write!(f, "an id is {len} bytes long (limit {max})")
+            }
+            Self::EntityExpansion { bound, max } => write!(
+                f,
+                "its DTD entities could expand to {bound} bytes (limit {max}): remove the \
+                 entity declarations or their uses"
+            ),
             Self::StyleTooLong { len, max } => write!(
                 f,
                 "a style attribute is {len} bytes long (limit {max}): move its \
@@ -459,12 +477,7 @@ fn parse_unguarded(
     }
     let text =
         std::str::from_utf8(bytes).map_err(|_| SvgError::Parse(usvg::Error::NotAnUtf8Str))?;
-    let xml_options = roxmltree::ParsingOptions {
-        allow_dtd: true,
-        ..roxmltree::ParsingOptions::default()
-    };
-    let document = roxmltree::Document::parse_with_options(text, xml_options)
-        .map_err(|err| SvgError::Parse(usvg::Error::ParsingFailed(err)))?;
+    let document = parse_xml(text)?;
     check_subset(&document)?;
     let bounds = svg_bounds::bounds(&document, svg_bounds::MAX_REFERENCES)?;
     if bounds.depth > svg_bounds::MAX_DEPTH {
@@ -518,21 +531,82 @@ pub(crate) const ALLOWED_ELEMENTS: [&str; 20] = [
     "metadata",
 ];
 
+/// The most text a document's DTD entities may expand to, as the loader
+/// estimates it before parsing (4 MiB: a few milliseconds of XML parsing;
+/// an editor's `ns_*` URI entities need kilobytes).
+pub const MAX_SVG_ENTITY_EXPANSION: u64 = 1 << 22;
+
+/// The most nodes the XML parse builds: past what any document within
+/// [`MAX_SVG_WORK`] can hold (an element instance costs 16 units).
+const MAX_XML_NODES: u32 = 1 << 20;
+
+/// An upper bound on what `text`'s internal DTD entities can expand to:
+/// every `&` taken as a reference, each expanding to at most 256 entity
+/// values, each as long as the longest value declared. 0 without an
+/// entity declaration.
+pub(crate) fn entity_expansion_bound(text: &str) -> u64 {
+    const DECLARATION: &str = "<!ENTITY";
+    if !text.contains(DECLARATION) {
+        return 0;
+    }
+    let mut longest = 0;
+    let mut rest = text;
+    while let Some(at) = rest.find(DECLARATION) {
+        rest = &rest[at + DECLARATION.len()..];
+        // The value is the first quoted string; unclosed, it runs to the
+        // end (an over-estimate either way).
+        let length = match rest.find(['"', '\'']) {
+            Some(open) => {
+                let quote = rest.as_bytes()[open] as char;
+                let value = &rest[open + 1..];
+                value.find(quote).unwrap_or(value.len())
+            }
+            None => rest.len(),
+        };
+        longest = longest.max(length);
+    }
+    let references = text.bytes().filter(|&b| b == b'&').count() as u64;
+    references
+        .saturating_mul(256)
+        .saturating_mul(longest as u64)
+}
+
+/// Parses SVG text as XML, as usvg configures roxmltree (DTDs allowed), once
+/// its entities' expansion is bounded ([`MAX_SVG_ENTITY_EXPANSION`]) and
+/// with at most [`MAX_XML_NODES`] nodes.
+pub(crate) fn parse_xml(text: &str) -> Result<roxmltree::Document<'_>, SvgError> {
+    let bound = entity_expansion_bound(text);
+    if bound > MAX_SVG_ENTITY_EXPANSION {
+        return Err(SvgError::EntityExpansion {
+            bound,
+            max: MAX_SVG_ENTITY_EXPANSION,
+        });
+    }
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        nodes_limit: MAX_XML_NODES,
+        ..roxmltree::ParsingOptions::default()
+    };
+    roxmltree::Document::parse_with_options(text, options)
+        .map_err(|err| SvgError::Parse(usvg::Error::ParsingFailed(err)))
+}
+
 /// Refuses a document with an SVG element outside [`ALLOWED_ELEMENTS`], a
 /// `style` attribute longer than [`svg_bounds::MAX_STYLE_BYTES`] (before
 /// reading any), or a `filter` property other than `none` (as an attribute
 /// or in `style`):
 /// usvg turns CSS filter functions (`blur()`, `drop-shadow()`) into filters
 /// with no `<filter>` element. Elements in other namespaces (an editor's
-/// own, such as Inkscape's) are skipped: usvg ignores them. An element in
-/// no namespace is checked like an SVG one.
+/// own, such as Inkscape's) are skipped: usvg ignores them — except a
+/// `style` element, refused in any namespace: usvg reads style sheets by
+/// local name. An element in no namespace is checked like an SVG one.
 fn check_subset(document: &roxmltree::Document) -> Result<(), SvgError> {
     svg_bounds::check_style_lengths(document)?;
     let filter = || SvgError::Unsupported("the filter property".to_owned());
     for node in document.descendants().filter(roxmltree::Node::is_element) {
         let tag = node.tag_name();
         let svg = matches!(tag.namespace(), None | Some("http://www.w3.org/2000/svg"));
-        if svg && !ALLOWED_ELEMENTS.contains(&tag.name()) {
+        if (svg && !ALLOWED_ELEMENTS.contains(&tag.name())) || tag.name() == "style" {
             return Err(SvgError::Unsupported(format!("<{}>", tag.name())));
         }
         for attribute in node.attributes() {

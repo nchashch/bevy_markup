@@ -306,6 +306,7 @@ immediately paid for themselves; bug_0006–0007: the Fluent oracle; bug_0008–
 | [bug_0263](bug_0263.md) | Markdown block dedenting omits MiniJinja's `macro`, `call`, `with`, and `autoescape` tags | `src/md.rs` | medium | fixed | review_0010 (N07) |
 | [bug_0264](bug_0264.md) | CSS parser and cascade regressions after ADR 0048 (`background`, `grid`, `transition`) | `src/css/property.rs`, `src/css/grid.rs`, `src/cascade.rs` | low | fixed | review_0010 (N08) |
 | [bug_0265](bug_0265.md) | String-input filters and ordering comparisons walk shared nested tuples without fuel | `src/template.rs`; minijinja (U66) | high (DoS) | open | cargo-fuzz `html`, Nightly 46129290740, 2026-11-28 |
+| [bug_0269](bug_0269.md) | The SVG reference scan is quadratic on unterminated `url(` fragments | `src/svg_bounds.rs` | high (DoS) | fixed | cargo-fuzz/honggfuzz `svg`, Nightly 47808346214, 2026-12-07 |
 
 ## Discovery session metadata: bug_0265 (2026-11-28)
 

@@ -629,11 +629,13 @@ fn svg_stages(
     // The bounds' work on a parse of its own (the loader doesn't return
     // it), timed with the stage: a slow check is a miss too.
     if let Ok(text) = std::str::from_utf8(bytes) {
-        let options = roxmltree::ParsingOptions {
-            allow_dtd: true,
-            ..roxmltree::ParsingOptions::default()
-        };
-        if let Ok(document) = roxmltree::Document::parse_with_options(text, options) {
+        // What DTD entities can expand to is parsed too: the loader's
+        // bound on it (`MAX_SVG_ENTITY_EXPANSION` caps it) counts as bytes.
+        let expansion = crate::svg::entity_expansion_bound(text);
+        if expansion <= crate::svg::MAX_SVG_ENTITY_EXPANSION {
+            sample.bytes += expansion;
+        }
+        if let Ok(document) = crate::svg::parse_xml(text) {
             match crate::svg_bounds::bounds(&document, crate::svg_bounds::MAX_REFERENCES) {
                 Ok(bounds) => {
                     let work = bounds.work.min(limits.work);
@@ -921,12 +923,7 @@ pub fn svg_parse(source: &[u8]) -> Result<SvgTree, String> {
 /// Only the XML parse and the depth and work bounds (what the check adds
 /// before usvg runs): the depth.
 pub fn svg_depth(source: &str) -> Result<u32, String> {
-    let options = roxmltree::ParsingOptions {
-        allow_dtd: true,
-        ..roxmltree::ParsingOptions::default()
-    };
-    let document =
-        roxmltree::Document::parse_with_options(source, options).map_err(|err| err.to_string())?;
+    let document = crate::svg::parse_xml(source).map_err(|err| err.to_string())?;
     crate::svg_bounds::bounds(&document, crate::svg_bounds::MAX_REFERENCES)
         .map(|bounds| bounds.depth)
         .map_err(|err| err.to_string())
@@ -934,12 +931,7 @@ pub fn svg_depth(source: &str) -> Result<u32, String> {
 
 /// The depth and work bounds of `source` (ADR 0040): `(depth, work)`.
 pub fn svg_work(source: &str) -> Result<(u32, u64), String> {
-    let options = roxmltree::ParsingOptions {
-        allow_dtd: true,
-        ..roxmltree::ParsingOptions::default()
-    };
-    let document =
-        roxmltree::Document::parse_with_options(source, options).map_err(|err| err.to_string())?;
+    let document = crate::svg::parse_xml(source).map_err(|err| err.to_string())?;
     crate::svg_bounds::bounds(&document, crate::svg_bounds::MAX_REFERENCES)
         .map(|bounds| (bounds.depth, bounds.work))
         .map_err(|err| err.to_string())

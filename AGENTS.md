@@ -210,15 +210,22 @@ testing/
                    a huge-radius arc (reset by absolute coordinates; bug_0254); a run of more
                    than `MAX_CLOSE_RUN` 64 closes refuses the path; each `style` attribute
                    costs its length² / 256 per instance (measured: usvg reads it per copy)
-                   and one over `MAX_STYLE_BYTES` refuses the document; shape
+                   and one over `MAX_STYLE_BYTES` refuses the document; an `id` over
+                   `MAX_ID_BYTES` 1024 refuses it (`IdTooLong`), and `reference_targets` drops
+                   candidates longer than the longest id and shares one terminator search
+                   between the `url(` fragments it runs through (linear, bug_0269); shape
                    radii resolve like usvg's `convert_length` (`em` against the inherited
                    font-size, `%` against the inherited viewport). One unit ≈ 60 ns of release
                    conversion (ADR 0040 §3)
   svg.rs           (`svg` feature, ADR 0038; the icon subset, ADR 0051) `.svg` → `Image` loader:
-                   `parse`/`parse_within` (roxmltree once, as usvg configures it →
+                   `parse`/`parse_within` (`parse_xml`: roxmltree once, as usvg configures it,
+                   after `entity_expansion_bound` — every `&` × 256 × the longest DTD entity
+                   value — is within `MAX_SVG_ENTITY_EXPANSION` 4 MiB, else `EntityExpansion`;
+                   at most 2²⁰ nodes →
                    `check_subset`: an SVG-namespace element outside `ALLOWED_ELEMENTS` (shapes,
                    paths, `g`/`defs`/`symbol`/`use`/`a`, gradients and stops, `clipPath`,
-                   `title`/`desc`/`metadata`) or a `filter` property other than `none` (attribute
+                   `title`/`desc`/`metadata`), a `style` element in any namespace (usvg reads
+                   style sheets by local name) or a `filter` property other than `none` (attribute
                    or `style`) → `Unsupported`; a `style` attribute over `MAX_STYLE_BYTES`
                    2048 → `StyleTooLong`, before any declaration is read → `svg_bounds::bounds`: depth ≤ 256, work ≤
                    `MAX_SVG_WORK` 2²³ (`Limits::work`; the fuzz harness uses 1/16) →
@@ -558,7 +565,10 @@ scripts/
   fuzz-triage.sh     locally: download a Nightly run's sealed bundles, decrypt them with the
                      maintainer's key, replay the crashing inputs with CI's limits (`-timeout=10
                      -rss_limit_mb=3072`), group them by signature (an input that finishes but
-                     takes over `TRIAGE_SLOW_MS`, 1 s, is "slow"), list each input's time and
+                     takes over `TRIAGE_SLOW_MS`, 1 s, is "slow" — not for `svg`, whose target
+                     times each stage itself and whose replays include its ~1.5 s calibration;
+                     its timing panics group by stage, "the parse ran past its prediction"),
+                     list each input's time and
                      peak memory in `results.tsv`, archive new signatures in
                      `docs/agents/bugs/private/fuzz-findings/`
   fuzz-<driver>.sh   run one fuzzer over one target:

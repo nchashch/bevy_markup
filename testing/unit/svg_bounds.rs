@@ -523,3 +523,109 @@ fn style_attributes_are_charged_and_capped() {
         }
     }
 }
+
+/// The scan before bug_0269, as a reference model: each candidate searched
+/// for its own terminator.
+fn reference_targets_model<'a>(value: &'a str) -> Vec<&'a str> {
+    let id = |rest: &'a str| {
+        let end = rest
+            .find(|c: char| c == ')' || c == '"' || c == '\'' || c.is_ascii_whitespace())
+            .unwrap_or(rest.len());
+        &rest[..end]
+    };
+    let mut targets = Vec::new();
+    if let Some(rest) = value.trim_start().strip_prefix('#') {
+        targets.push(id(rest));
+    }
+    let bytes = value.as_bytes();
+    let mut at = 0;
+    while let Some(found) = bytes[at..]
+        .windows(4)
+        .position(|window| window.eq_ignore_ascii_case(b"url("))
+    {
+        let rest = value[at + found + 4..]
+            .trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '"' || c == '\'');
+        if let Some(rest) = rest.strip_prefix('#') {
+            targets.push(id(rest));
+        }
+        at += found + 4;
+    }
+    targets
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4000))]
+
+    /// bug_0269: the linear scan finds the model's candidates, in order,
+    /// less those longer than the longest id.
+    #[test]
+    fn reference_targets_match_the_model(
+        pieces in proptest::collection::vec(
+            proptest::sample::select(vec![
+                "url(", "URL(", "uRl( ", "url('", "url(\"", "#", "a", "bc", ")", "'", "\"",
+                " ", "\n", "\t", "x", "é", "url(#", "url( '#", "w.wurl(#r", "#id", ";",
+            ]),
+            0..24,
+        ),
+        longest in 0usize..12,
+    ) {
+        let value: String = pieces.concat();
+        for limit in [usize::MAX, longest] {
+            let mut ours = Vec::new();
+            reference_targets(&value, limit, &mut ours);
+            let model: Vec<&str> = reference_targets_model(&value)
+                .into_iter()
+                .filter(|target| target.len() <= limit)
+                .collect();
+            proptest::prop_assert_eq!(&ours, &model, "{:?} limit {}", value, limit);
+        }
+    }
+}
+
+/// bug_0269: a value of unterminated `url(` fragments costs linear time
+/// (best of three at N and 4N, the larger at most 8× the smaller: it was
+/// 16× when each fragment searched to the end).
+#[test]
+fn reference_scanning_stays_linear() {
+    let time = |n: usize| {
+        let source = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' width='1' height='1'/>\
+             <ellipse cx='{}' rx='1' ry='1'/></svg>",
+            "w.wurl(#r".repeat(n)
+        );
+        let document = roxmltree::Document::parse(&source).unwrap();
+        (0..3)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                bounds(&document, MAX_REFERENCES).unwrap();
+                started.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    // Large enough to time (tens of ms in debug): the quadratic scan took
+    // 333 ms at 4,000 fragments and 5.3 s at 16,000.
+    let small = time(25_000);
+    let large = time(100_000);
+    assert!(large < small * 8, "{small:?} → {large:?}");
+}
+
+/// An `id` up to `MAX_ID_BYTES` loads; one byte more fails the load.
+#[test]
+fn ids_are_capped() {
+    for (len, ok) in [(MAX_ID_BYTES, true), (MAX_ID_BYTES + 1, false)] {
+        let source = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg'><rect id='{}' width='1' height='1'/></svg>",
+            "i".repeat(len)
+        );
+        let document = roxmltree::Document::parse(&source).unwrap();
+        match bounds(&document, MAX_REFERENCES) {
+            Ok(_) => assert!(ok, "{len}"),
+            Err(SvgError::IdTooLong { len: got, max }) => {
+                assert!(!ok, "{len}");
+                assert_eq!((got, max), (len, MAX_ID_BYTES));
+            }
+            Err(err) => panic!("{len}: {err}"),
+        }
+    }
+}

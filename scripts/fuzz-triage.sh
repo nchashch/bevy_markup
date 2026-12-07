@@ -12,7 +12,9 @@
 #   BEVY_MARKUP_FUZZ_KEY   the age identity (default ~/.config/bevy_markup/fuzz-artifacts.key)
 #   BEVY_MARKUP_NIGHTLY    toolchain for the replays (default: nightly)
 #   TRIAGE_SLOW_MS         an input that finishes but takes longer is reported
-#                          as slow (default 1000)
+#                          as slow (default 1000; not for `svg`, whose target
+#                          times each input itself against its cost models
+#                          and panics past them)
 #
 # Output:
 #   docs/agents/bugs/private/fuzz-inbox/<run>/        decrypted bundles, triage.md and
@@ -70,6 +72,13 @@ manual=()
 host=$(rustc "+$toolchain" -vV | sed -n 's/^host: //p')
 
 signature_of() {
+    # The svg target's timing verdict, by stage (its message carries the
+    # input's numbers, its location is the same for every stage).
+    if stage=$(grep -m1 -oE "svg: the [a-z]+ took" "$1"); then
+        stage=${stage#svg: }
+        echo "${stage% took} ran past its prediction"
+        return
+    fi
     # The first line naming the failure: a panic's location and message,
     # a sanitizer's report, a libFuzzer verdict or a signal.
     grep -m1 -oE "panicked at [^ ]+|ERROR: AddressSanitizer: [a-z-]+|ERROR: libFuzzer: [a-z-]+|SUMMARY: [A-Za-z]+: [a-z-]+|deadly signal|fatal runtime error: [a-z ]+" "$1" ||
@@ -113,7 +122,10 @@ for dir in "$inbox"/*/; do
         # A slow input that finishes is a finding too: on the runner, under
         # ASan and four workers, it crossed the limit (Nightly 45740232198:
         # 78 such inputs, 3–94 s locally, all real).
-        if [ "$sig" = "does not reproduce" ] && [ "${ms:-0}" -ge "$slow_ms" ]; then
+        # Not for svg: its replay time includes the target's calibration
+        # (~1.5 s under ASan, once per process), and the target itself
+        # fails an input that runs past its prediction.
+        if [ "$target" != svg ] && [ "$sig" = "does not reproduce" ] && [ "${ms:-0}" -ge "$slow_ms" ]; then
             sig="$target: slow (over ${slow_ms} ms, no crash)"
         fi
         printf '%s\t%s\t%s\t%s\n' "$sig" "${ms:-}" "${kb:-}" "${file#"$inbox"/}" >>"$results"

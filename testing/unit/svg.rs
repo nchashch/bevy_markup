@@ -1222,6 +1222,17 @@ fn everything_outside_the_subset_is_refused() {
         br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="8" height="8"><inkscape:grid/><rect width="8" height="8"/></svg>"#,
     )
     .unwrap();
+    // Except a `style` element: usvg reads style sheets by local name, in
+    // any namespace, and in a document with no SVG root too.
+    for source in [
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://example.org/x" width="8" height="8"><x:style>rect { fill: red }</x:style><rect width="8" height="8"/></svg>"#,
+        r#"<svg xmlns="http://example.org/not-svg"><style>a { fill: red }</style></svg>"#,
+    ] {
+        assert!(
+            matches!(parse(source.as_bytes()), Err(SvgError::Unsupported(what)) if what == "<style>"),
+            "{source}"
+        );
+    }
 }
 
 /// The tree check refuses what the cost and extent models don't price,
@@ -1767,4 +1778,32 @@ fn long_style_attributes_are_refused_unread() {
         Err(SvgError::StyleTooLong { len, max: limit }) => assert_eq!((len, limit), (max + 1, max)),
         other => panic!("{:?}", other.map(|raster| raster.cost)),
     }
+}
+
+/// The loader bounds what DTD entities can expand to before the XML parse:
+/// an editor's URI entities load (and resolve), a document whose entities
+/// could expand past `MAX_SVG_ENTITY_EXPANSION` fails at once.
+#[test]
+fn entity_expansion_is_bounded_before_parsing() {
+    let editor = "<!DOCTYPE svg [<!ENTITY ns_svg \"http://www.w3.org/2000/svg\">]>\
+                  <svg xmlns=\"&ns_svg;\" width=\"8\" height=\"8\"><rect width=\"8\" height=\"8\"/></svg>";
+    assert_eq!(entity_expansion_bound(editor), 256 * 26);
+    assert!(draw(editor).is_ok());
+    assert_eq!(entity_expansion_bound(&svg(8, 8, "")), 0);
+    // 20 references of a 1 KB value: 20 × 256 × 1000 = 5.1 MB, over 4 MiB.
+    let wide = format!(
+        "<!DOCTYPE svg [<!ENTITY e \"{}\">]><svg xmlns='http://www.w3.org/2000/svg'><desc>{}</desc></svg>",
+        "a".repeat(1000),
+        "&e;".repeat(20)
+    );
+    let started = std::time::Instant::now();
+    match draw(&wide) {
+        Err(SvgError::EntityExpansion { bound, max }) => {
+            assert_eq!((bound, max), (20 * 256 * 1000, MAX_SVG_ENTITY_EXPANSION));
+        }
+        other => panic!("{:?}", other.map(|raster| raster.cost)),
+    }
+    assert!(started.elapsed() < std::time::Duration::from_millis(50));
+    // An unclosed value counts to the end of the text.
+    assert!(entity_expansion_bound("<!ENTITY e \"abc & &") >= 2 * 256 * 5);
 }
