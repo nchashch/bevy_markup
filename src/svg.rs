@@ -527,6 +527,7 @@ pub(crate) const ALLOWED_ELEMENTS: [&str; 20] = [
 /// own, such as Inkscape's) are skipped: usvg ignores them. An element in
 /// no namespace is checked like an SVG one.
 fn check_subset(document: &roxmltree::Document) -> Result<(), SvgError> {
+    svg_bounds::check_style_lengths(document)?;
     let filter = || SvgError::Unsupported("the filter property".to_owned());
     for node in document.descendants().filter(roxmltree::Node::is_element) {
         let tag = node.tag_name();
@@ -538,13 +539,6 @@ fn check_subset(document: &roxmltree::Document) -> Result<(), SvgError> {
             match attribute.name() {
                 "filter" if attribute.value().trim() != "none" => return Err(filter()),
                 "style" => {
-                    let len = attribute.value().len();
-                    if len > svg_bounds::MAX_STYLE_BYTES {
-                        return Err(SvgError::StyleTooLong {
-                            len,
-                            max: svg_bounds::MAX_STYLE_BYTES,
-                        });
-                    }
                     for declaration in simplecss::DeclarationTokenizer::from(attribute.value()) {
                         if declaration.name == "filter" && declaration.value.trim() != "none" {
                             return Err(filter());
@@ -1639,6 +1633,13 @@ const DASH_COST: u64 = 32;
 /// Cost of one point of a stroke outline ([`CostWalk::layer_strokes`]): 60–76 ns a point measured at
 /// 32,768–65,536 units, charged at about 1.6 times that.
 const STROKE_POINT_COST: u64 = 32;
+/// Cost of one pixel row an edge walks: tiny-skia's anti-aliased fill
+/// steps each active edge through four sub-rows per row, ~15 ns in
+/// release (1,224 coincident edges over 256 rows: 5.8 ms; 2,448: 11.4 ms)
+/// against ~1.3 ns per unit of covered area (the `svg` fuzz target's
+/// references). Charged as 12 area units, so edge-bound drawings meet the
+/// area's rate instead of running ~10× past their estimate.
+const EDGE_ROW_COST: f64 = 12.0;
 /// Pixel rows a stroke's cap adds per contour beyond its square: a round
 /// cap is a few curves, each spanning the width (bug_0230: 10⁶ round-capped
 /// dashes 40 px wide drew for 33 s on an estimate under half the budget).
@@ -2015,7 +2016,7 @@ impl CostWalk {
         // stroke — each subpath, each dash — is stroked with its own caps.
         let shape = self.measure(path);
         if path.fill().is_some() {
-            self.add_area(shape.rows, 1.0)?;
+            self.add_area(shape.rows, EDGE_ROW_COST)?;
         }
         if let Some(stroke) = path.stroke() {
             let (sx, sy) = path.abs_transform().get_scale();
@@ -2031,7 +2032,7 @@ impl CostWalk {
                 width * (shape.length + contours * (width + STROKE_CAP_EDGES)),
                 1.0,
             )?;
-            self.add_area(shape.rows, 2.0)?;
+            self.add_area(shape.rows, 2.0 * EDGE_ROW_COST)?;
         }
         // The control bounds padded by the stroke, transformed: a
         // conservative box that costs nothing to compute.

@@ -90,6 +90,10 @@ pub(crate) struct Bounds {
     /// The conversion's work, in units of ~60 ns of release-build conversion
     /// (an element instance is [`ELEMENT_WORK`]); saturating.
     pub work: u64,
+    /// The part of `work` that is reading `style` attributes (for the fuzz
+    /// target's timing).
+    #[cfg_attr(not(any(test, feature = "fuzzing")), allow(dead_code))]
+    pub style_work: u64,
 }
 
 /// Bounds the recursion depth and the work of usvg's conversion of
@@ -102,10 +106,52 @@ pub(crate) fn bounds(
     document: &roxmltree::Document,
     max_references: usize,
 ) -> Result<Bounds, SvgError> {
+    check_style_lengths(document)?;
     let mut graph = Graph::new(document, max_references)?;
     let order = graph.order().ok_or(SvgError::ReferenceCycle)?;
     graph.inherit(&order, max_references)?;
     graph.measure()
+}
+
+/// Refuses a `style` attribute longer than [`MAX_STYLE_BYTES`] anywhere in
+/// `document`, reading only lengths: run before any declaration is read,
+/// so a refusal costs no declaration tokenizing.
+pub(crate) fn check_style_lengths(document: &roxmltree::Document) -> Result<(), SvgError> {
+    for node in document.descendants().filter(roxmltree::Node::is_element) {
+        for attribute in node.attributes() {
+            if attribute.name() == "style" && attribute.value().len() > MAX_STYLE_BYTES {
+                return Err(SvgError::StyleTooLong {
+                    len: attribute.value().len(),
+                    max: MAX_STYLE_BYTES,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The work of reading every `style` attribute in `document` once: what
+/// the checks spend on it even when they refuse the document (the fuzz
+/// target's prediction for a refusal).
+#[cfg(feature = "fuzzing")]
+pub(crate) fn style_read_work(document: &roxmltree::Document) -> u64 {
+    document
+        .descendants()
+        .filter(roxmltree::Node::is_element)
+        .map(|element| style_work(&element))
+        .fold(0u64, u64::saturating_add)
+}
+
+/// The work of reading `element`'s `style` attributes once.
+fn style_work(element: &roxmltree::Node) -> u64 {
+    element
+        .attributes()
+        .filter(|attribute| attribute.name() == "style")
+        .map(|attribute| {
+            let len = attribute.value().len() as f64;
+            (len * len * STYLE_SQUARE_WORK).ceil() as u64
+        })
+        .fold(0u64, u64::saturating_add)
 }
 
 /// What an element is, for the work model.
@@ -236,12 +282,6 @@ impl<'a, 'input> Graph<'a, 'input> {
             for attribute in element.attributes() {
                 declarations.push((attribute.name(), attribute.value()));
                 if attribute.name() == "style" {
-                    if attribute.value().len() > MAX_STYLE_BYTES {
-                        return Err(SvgError::StyleTooLong {
-                            len: attribute.value().len(),
-                            max: MAX_STYLE_BYTES,
-                        });
-                    }
                     for declaration in simplecss::DeclarationTokenizer::from(attribute.value()) {
                         declarations.push((declaration.name, declaration.value));
                     }
@@ -452,14 +492,7 @@ impl<'a, 'input> Graph<'a, 'input> {
         // `as` saturates (and maps NaN to 0, which the arcs never produce:
         // `quarter_arc` and `arc_curves` turn NaN into infinity).
         let segments = segments.ceil() as u64;
-        let style = element
-            .attributes()
-            .filter(|attribute| attribute.name() == "style")
-            .map(|attribute| {
-                let len = attribute.value().len() as f64;
-                (len * len * STYLE_SQUARE_WORK).ceil() as u64
-            })
-            .fold(0u64, u64::saturating_add);
+        let style = style_work(element);
         if self.kinds[i] == Kind::Stop {
             return STOP_WORK.saturating_add(style);
         }
@@ -484,10 +517,13 @@ impl<'a, 'input> Graph<'a, 'input> {
         let mut instances: Vec<u64> = has_incoming.iter().map(|&inc| u64::from(!inc)).collect();
         let mut deepest = 0;
         let mut work = 0u64;
+        let mut style = 0u64;
         for from in order {
             let from = from as usize;
             deepest = deepest.max(depth[from]);
             work = work.saturating_add(instances[from].saturating_mul(self.work[from]));
+            style = style
+                .saturating_add(instances[from].saturating_mul(style_work(&self.elements[from])));
             for edge in &self.edges[from] {
                 let to = edge.to as usize;
                 depth[to] = depth[to].max(depth[from].saturating_add(edge.depth));
@@ -498,6 +534,7 @@ impl<'a, 'input> Graph<'a, 'input> {
         Ok(Bounds {
             depth: deepest,
             work,
+            style_work: style,
         })
     }
 }

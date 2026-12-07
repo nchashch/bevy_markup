@@ -274,7 +274,8 @@ fn overlapping_strokes_and_tall_edges_are_charged() {
             ),
         ),
     ] {
-        assert!(estimate(&svg) < 0.25, "{name}: {}", estimate(&svg));
+        // The dashed curves are the costliest: ~62 ms in release, 25%.
+        assert!(estimate(&svg) < 0.3, "{name}: {}", estimate(&svg));
     }
 }
 
@@ -1631,8 +1632,9 @@ fn cost_walk_measures_by_hand() {
     // A 10-unit line scaled 2× by its transform, drawn at 2×: 40 px long,
     // stroked 3 → 12 px wide, one dash (5 5 over 10 units). Node 64,
     // segments 24 each, the dash 32; the band 12 × (40 + 2 contours ×
-    // (12 + 4)) = 864; its one row twice; the padded bounds (miter 4:
-    // pad 6) (-6, -6)–(16, 6) → 44 × 24 → 88 × 48 px, painted once.
+    // (12 + 4)) = 864; its one row twice at `EDGE_ROW_COST`; the padded
+    // bounds (miter 4: pad 6) (-6, -6)–(16, 6) → 44 × 24 → 88 × 48 px,
+    // painted once.
     let tree = parse(
         svg(
             100,
@@ -1647,7 +1649,7 @@ fn cost_walk_measures_by_hand() {
     let mut walk = cost_walk((2.0, 2.0), (1000.0, 1000.0), u64::MAX);
     assert!(walk.path(path).is_ok());
     let segments = path.data().len() as u64;
-    assert_eq!(walk.total, 64 + 24 * segments + 32 + 864 + 2 + 88 * 48);
+    assert_eq!(walk.total, 64 + 24 * segments + 32 + 864 + 2 * 12 + 88 * 48);
 
     // Two dash pairs over a 4-unit interval: 10 units make 5 dashes.
     let tree = parse(

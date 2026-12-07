@@ -578,53 +578,312 @@ mod tests {
 /// even under ASan (a slow input means the work bound missed a cost).
 pub const SVG_FUZZ_WORK: u64 = crate::svg::MAX_SVG_WORK / 16;
 
-/// The `svg` loader's whole path on arbitrary bytes: usvg parse (with the
-/// refusing image resolver), the size cap, the render-cost estimate, and
-/// the resvg draw when the estimate allows it. Drawn within a 256 px side
-/// and a budget scaled to that area, so one input stays fast; the fuzz
-/// target times the call, and a slow one means the estimate missed a cost.
-/// `Ok` carries the size and the estimate.
-pub fn svg(source: &[u8]) -> Result<String, String> {
+/// The limits the `svg` target draws within: a 256 px side, the render
+/// cost scaled to that area, [`SVG_FUZZ_WORK`].
+fn svg_limits() -> crate::svg::Limits {
     let side = 256;
     let full = u64::from(crate::svg::MAX_SVG_SIDE).pow(2);
-    let limits = crate::svg::Limits {
+    crate::svg::Limits {
         side,
         cost: crate::svg::MAX_SVG_COST / (full / u64::from(side).pow(2)),
         work: SVG_FUZZ_WORK,
-    };
+    }
+}
+
+/// One pass of [`svg`], per stage: its time and what the models said.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct SvgSample {
+    /// Bytes parsed (the inline text, then the source).
+    bytes: u64,
+    /// `svg_bounds`' work of what was parsed, without its `style` part
+    /// (none where the bounds refused).
+    work: u64,
+    /// The `style` part of the work: reading declarations, which the
+    /// instrumentation slows far more than converting elements.
+    style: u64,
+    /// The cost estimate of what was drawn (none where nothing was).
+    cost: u64,
+    /// The XML parse, the subset and bounds checks, usvg's conversion.
+    parse: std::time::Duration,
+    /// The size, the cost estimate, the extent check, resvg's draw.
+    draw: std::time::Duration,
+}
+
+impl SvgSample {
+    /// The faster of two passes over the same input, stage by stage.
+    fn fastest(self, other: SvgSample) -> SvgSample {
+        SvgSample {
+            parse: self.parse.min(other.parse),
+            draw: self.draw.min(other.draw),
+            ..self
+        }
+    }
+}
+
+/// The loader's path on `bytes`, timed into `sample`.
+fn svg_stages(
+    bytes: &[u8],
+    limits: crate::svg::Limits,
+    sample: &mut SvgSample,
+) -> Result<crate::svg::Raster, String> {
+    sample.bytes += bytes.len() as u64;
+    let started = std::time::Instant::now();
+    // The bounds' work on a parse of its own (the loader doesn't return
+    // it), timed with the stage: a slow check is a miss too.
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..roxmltree::ParsingOptions::default()
+        };
+        if let Ok(document) = roxmltree::Document::parse_with_options(text, options) {
+            match crate::svg_bounds::bounds(&document, crate::svg_bounds::MAX_REFERENCES) {
+                Ok(bounds) => {
+                    let work = bounds.work.min(limits.work);
+                    let style = bounds.style_work.min(work);
+                    sample.work += work - style;
+                    sample.style += style;
+                }
+                // A long `style` is refused before any is read.
+                Err(crate::svg::SvgError::StyleTooLong { .. }) => {}
+                // Refused later (a cycle, too many references): the checks
+                // have read each `style`, once.
+                Err(_) => sample.style += crate::svg_bounds::style_read_work(&document),
+            }
+        }
+    }
+    let tree = crate::svg::parse_within(bytes, limits.work);
+    sample.parse += started.elapsed();
+    let tree = tree.map_err(|err| err.to_string())?;
+    let started = std::time::Instant::now();
+    let raster =
+        crate::svg::raster_size(&tree, 1.0, limits.side).and_then(|(width, height, downscaled)| {
+            crate::svg::draw(&tree, width, height, limits).map(|(image, cost)| crate::svg::Raster {
+                image,
+                width,
+                height,
+                downscaled,
+                cost,
+            })
+        });
+    sample.draw += started.elapsed();
+    let raster = raster.map_err(|err| err.to_string())?;
+    sample.cost += raster.cost;
+    Ok(raster)
+}
+
+/// [`svg`], timed into `sample`.
+fn svg_pass(source: &[u8], sample: &mut SvgSample) -> Result<String, String> {
+    let limits = svg_limits();
     // The inline-`<svg>` path too (ADR 0038 §4): the same bytes as an
     // element's source text, prepared (namespaces, the cascade color).
-    if let Some(prepared) = std::str::from_utf8(source)
+    let started = std::time::Instant::now();
+    let prepared = std::str::from_utf8(source)
         .ok()
-        .and_then(|text| crate::svg::prepare_inline(text, Some([255, 0, 0, 255])))
-    {
-        let _ = crate::svg::rasterize(prepared.as_bytes(), 1.0, limits);
+        .and_then(|text| crate::svg::prepare_inline(text, Some([255, 0, 0, 255])));
+    sample.parse += started.elapsed();
+    if let Some(prepared) = prepared {
+        let _ = svg_stages(prepared.as_bytes(), limits, sample);
     }
-    let raster = crate::svg::rasterize(source, 1.0, limits).map_err(|err| err.to_string())?;
+    let raster = svg_stages(source, limits, sample)?;
     Ok(format!(
         "{}x{} cost {}",
         raster.width, raster.height, raster.cost
     ))
 }
 
-/// How long one `svg` input may take in a fuzz target.
-pub const SVG_FUZZ_TIME: std::time::Duration = std::time::Duration::from_secs(5);
+/// The `svg` loader's whole path on arbitrary bytes: usvg parse (with the
+/// refusing image resolver), the size cap, the render-cost estimate, and
+/// the resvg draw when the estimate allows it. Drawn within a 256 px side
+/// and a budget scaled to that area, so one input stays fast; the fuzz
+/// target times the call against what the models predict for it.
+/// `Ok` carries the size and the estimate.
+pub fn svg(source: &[u8]) -> Result<String, String> {
+    svg_pass(source, &mut SvgSample::default())
+}
+
+/// How far past its prediction a stage may run: the models' error across
+/// shapes, and the instrumentation slowing stages unevenly (ADR 0040's
+/// work and the probe report's cost are calibrated in release).
+const SVG_SLACK: f64 = 10.0;
+/// Time any stage may take beyond its allowance: a scheduler pause.
+const SVG_FLOOR: std::time::Duration = std::time::Duration::from_millis(25);
+/// Passes over a suspect input; the fastest counts.
+const SVG_PASSES: usize = 3;
+
+/// This process's time per unit of each model (ns), measured on reference
+/// documents by [`svg_rates`]: whatever slows the input (the fuzz
+/// build's instrumentation, the machine, its load) slowed them too.
+#[derive(Clone, Copy, Debug)]
+struct SvgRates {
+    /// An empty document's parse and draw.
+    base_parse: f64,
+    base_draw: f64,
+    /// Per byte parsed.
+    byte: f64,
+    /// Per unit of `svg_bounds` work (conversion; also charged to the draw
+    /// stage: its estimate and the draw walk every converted instance).
+    work: f64,
+    /// Per unit of its `style` part.
+    style: f64,
+    /// Per unit of the render-cost estimate.
+    cost: f64,
+}
+
+/// What a stage of `sample` was predicted to take, and its time, when it
+/// ran past `SVG_SLACK` × the prediction + `SVG_FLOOR`.
+fn svg_overrun(rates: &SvgRates, sample: &SvgSample) -> Option<String> {
+    let work = sample.work as f64 * rates.work;
+    let stages = [
+        (
+            "parse",
+            sample.parse,
+            rates.base_parse
+                + sample.bytes as f64 * rates.byte
+                + work
+                + sample.style as f64 * rates.style,
+        ),
+        (
+            "draw",
+            sample.draw,
+            rates.base_draw + sample.cost as f64 * rates.cost + work,
+        ),
+    ];
+    stages.into_iter().find_map(|(stage, took, predicted)| {
+        let predicted = std::time::Duration::from_nanos(predicted as u64);
+        let allowed = predicted.mul_f64(SVG_SLACK) + SVG_FLOOR;
+        (took > allowed).then(|| {
+            format!(
+                "the {stage} took {took:?}, predicted {predicted:?} (allowed {allowed:?}; \
+                 {} bytes, work {}, style {}, cost {})",
+                sample.bytes, sample.work, sample.style, sample.cost
+            )
+        })
+    })
+}
+
+/// The fastest of [`SVG_PASSES`] passes over `source`.
+fn svg_fastest(source: &[u8]) -> SvgSample {
+    (0..SVG_PASSES)
+        .map(|_| {
+            let mut sample = SvgSample::default();
+            let _ = svg_pass(source, &mut sample);
+            sample
+        })
+        .reduce(SvgSample::fastest)
+        .expect("at least one pass")
+}
+
+/// Measures [`SvgRates`] on references: an empty document, one of bytes
+/// alone (a long attribute), one of conversion work (a `<use>` fan-out of
+/// rects, drawn at 8 px), one of `style` work (a long `style` on a rect
+/// copied by `<use>`), two of drawing (large stroked circles, plain and
+/// under group opacity). Each takes ~0.1–0.3 s in the fuzz build.
+fn svg_rates() -> SvgRates {
+    let doc = |side: u32, body: &str| {
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='{side}' height='{side}'>{body}</svg>"
+        )
+    };
+    let positive = |ns: f64, units: u64| (ns / units.max(1) as f64).max(0.01);
+    let ns = |duration: std::time::Duration| duration.as_nanos() as f64;
+
+    let empty = svg_fastest(doc(8, "").as_bytes());
+    let (base_parse, base_draw) = (ns(empty.parse), ns(empty.draw));
+
+    let bytes = svg_fastest(doc(8, &format!("<g data-x='{}'/>", "x".repeat(60_000))).as_bytes());
+    let byte = positive(ns(bytes.parse) - base_parse, bytes.bytes);
+
+    let rects = "<rect width='4' height='4'/>".repeat(16);
+    let uses = |of: &str, n: usize| format!("<use href='#{of}'/>").repeat(n);
+    let fan_out = doc(
+        8,
+        &format!(
+            "<defs><g id='a'>{rects}</g><g id='b'>{}</g></defs>{}",
+            uses("a", 16),
+            uses("b", 2)
+        ),
+    );
+    let work = svg_fastest(fan_out.as_bytes());
+    let work_rate = positive(
+        ns(work.parse) - base_parse - byte * work.bytes as f64,
+        work.work,
+    );
+
+    // A `style` at the length cap of what costs most to read (unitless
+    // numbers), copied four times.
+    let declarations = format!("fill:red{}", " +".repeat(1_000));
+    let styled = svg_fastest(
+        doc(
+            8,
+            &format!(
+                "<defs><g id='s'><rect width='1' height='1' style='{declarations}'/></g></defs>{}",
+                uses("s", 4)
+            ),
+        )
+        .as_bytes(),
+    );
+    let style = positive(
+        ns(styled.parse) - base_parse - byte * styled.bytes as f64 - work_rate * styled.work as f64,
+        styled.style,
+    );
+
+    // Two drawings, pooled: plain fills and strokes, and an isolated
+    // layer (group opacity); each about a fifth of the cost budget.
+    let circle = |cx: u32| {
+        format!("<circle cx='{cx}' cy='64' r='55' fill='#48c' stroke='#000' stroke-width='5'/>")
+    };
+    let drawings = [
+        doc(128, &format!("<g>{}{}</g>", circle(50), circle(53))),
+        doc(128, &format!("<g opacity='0.5'>{}</g>", circle(50))),
+    ]
+    .map(|source| svg_fastest(source.as_bytes()));
+    let drawn: f64 = drawings
+        .iter()
+        .map(|drawing| ns(drawing.draw) - base_draw - work_rate * drawing.work as f64)
+        .sum();
+    let cost = positive(drawn, drawings.iter().map(|drawing| drawing.cost).sum());
+    SvgRates {
+        base_parse,
+        base_draw,
+        byte,
+        work: work_rate,
+        style,
+        cost,
+    }
+}
+
+static SVG_RATES: std::sync::OnceLock<SvgRates> = std::sync::OnceLock::new();
 
 /// The `svg` fuzz target, shared by every driver: [`svg`] on inputs up to
-/// 64 KiB, timed. The budget allows a few milliseconds of drawing, so a
-/// slow input means the estimate missed a cost (or a parse step is
-/// superlinear) and panics here instead of passing as a mere refusal.
+/// 64 KiB, each stage timed against what the bounds' work and the cost
+/// estimate predict for this input at this process's measured rates
+/// ([`SvgRates`], calibrated once). A stage past `SVG_SLACK` × its
+/// prediction (fastest of `SVG_PASSES`) means a model missed a cost (or a
+/// step is superlinear) and panics here instead of passing as a refusal.
+/// Instrumentation and load slow the references alike, so a slow build
+/// or machine doesn't fail an input; libFuzzer's `-timeout` still catches
+/// hangs.
 pub fn svg_target(data: &[u8]) {
     if data.len() > 64 * 1024 {
         return;
     }
-    let started = std::time::Instant::now();
-    let outcome = svg(data);
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < SVG_FUZZ_TIME,
-        "svg took {elapsed:?} ({outcome:?}): the depth check or the cost estimate missed a cost"
-    );
+    let rates = *SVG_RATES.get_or_init(svg_rates);
+    let mut sample = SvgSample::default();
+    let outcome = svg_pass(data, &mut sample);
+    for _ in 1..SVG_PASSES {
+        if svg_overrun(&rates, &sample).is_none() {
+            return;
+        }
+        let mut again = SvgSample::default();
+        let _ = svg_pass(data, &mut again);
+        sample = sample.fastest(again);
+    }
+    if let Some(overrun) = svg_overrun(&rates, &sample) {
+        panic!(
+            "svg: {overrun} ({outcome:?}; rates {rates:?}): the depth check, the work bound or \
+             the cost estimate missed a cost"
+        );
+    }
 }
 
 /// The `svg` loader's size and cost estimate at its default limits, without
@@ -716,8 +975,77 @@ pub fn svg_prepare_inline(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod svg_tests {
+    use super::{SVG_FLOOR, SVG_SLACK, SvgRates, SvgSample, svg_overrun};
+    use std::time::Duration;
+
     fn svg(body: &str) -> String {
         format!("<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>{body}</svg>")
+    }
+
+    /// Each stage is allowed `SVG_SLACK` × its prediction + `SVG_FLOOR`,
+    /// inclusive: parse = base + bytes + work + style, draw = base + cost +
+    /// work.
+    #[test]
+    fn a_stage_overruns_past_slack_times_its_prediction() {
+        let rates = SvgRates {
+            base_parse: 1_000.0,
+            base_draw: 2_000.0,
+            byte: 1.0,
+            work: 10.0,
+            style: 1_000.0,
+            cost: 100.0,
+        };
+        let sample = |parse_ns: u64, draw_ns: u64| SvgSample {
+            bytes: 4_000,
+            work: 500,
+            style: 3,
+            cost: 300,
+            parse: Duration::from_nanos(parse_ns),
+            draw: Duration::from_nanos(draw_ns),
+        };
+        // Parse: 1000 + 4000 + 5000 + 3000 = 13 µs; draw: 2000 + 30000 + 5000
+        // = 37 µs (the style is read in the parse only).
+        let parse = Duration::from_nanos(13_000).mul_f64(SVG_SLACK) + SVG_FLOOR;
+        let draw = Duration::from_nanos(37_000).mul_f64(SVG_SLACK) + SVG_FLOOR;
+        let ns = |d: Duration| d.as_nanos() as u64;
+        assert_eq!(svg_overrun(&rates, &sample(ns(parse), ns(draw))), None);
+        let over = svg_overrun(&rates, &sample(ns(parse) + 1, 0)).expect("parse over");
+        assert!(over.starts_with("the parse took"), "{over}");
+        let over = svg_overrun(&rates, &sample(0, ns(draw) + 1)).expect("draw over");
+        assert!(over.starts_with("the draw took"), "{over}");
+    }
+
+    /// The references measure every rate: none falls back to the minimum,
+    /// and the fastest of two samples keeps each stage's faster time.
+    #[test]
+    fn the_rates_are_measured_on_their_references() {
+        let rates = super::svg_rates();
+        for (name, rate) in [
+            ("byte", rates.byte),
+            ("work", rates.work),
+            ("style", rates.style),
+            ("cost", rates.cost),
+        ] {
+            assert!(rate > 0.01, "{name}: {rate} ({rates:?})");
+        }
+        let a = SvgSample {
+            parse: Duration::from_millis(1),
+            draw: Duration::from_millis(9),
+            ..SvgSample::default()
+        };
+        let b = SvgSample {
+            parse: Duration::from_millis(5),
+            draw: Duration::from_millis(2),
+            ..SvgSample::default()
+        };
+        assert_eq!(
+            a.fastest(b),
+            SvgSample {
+                parse: Duration::from_millis(1),
+                draw: Duration::from_millis(2),
+                ..SvgSample::default()
+            }
+        );
     }
 
     /// Text is outside the icon subset (ADR 0051): the harness reaches its
@@ -736,11 +1064,16 @@ mod svg_tests {
     /// (an `feTurbulence` filter) is outside the subset.
     #[test]
     fn known_upstream_panics_are_refused() {
-        // One pair: enough to pass the extent, under the cost estimate (which
-        // counts the rows each edge walks, bug_0230).
+        // One pair: enough to pass the extent. The harness's budget refuses
+        // its edges' rows first (bug_0230); the loader's reaches the extent.
         let arcs = "A1e9 1e9 0 1 1 1e9 0 A1e9 1e9 0 1 1 0 0 ";
         let u24 = svg(&format!("<path d='M0 0 {arcs}'/>"));
         let err = super::svg(u24.as_bytes()).expect_err("U24");
+        assert!(err.contains("too expensive"), "U24: {err}");
+        let err = crate::svg::rasterize(u24.as_bytes(), 1.0, crate::svg::Limits::DEFAULT)
+            .map(|raster| raster.cost)
+            .expect_err("U24 at the loader's limits")
+            .to_string();
         assert!(err.contains("too far outside the image"), "U24: {err}");
         let u20 = svg(
             "<filter id='f'><feTurbulence baseFrequency='1e20'/></filter><rect width='64' height='64' filter='url(#f)'/>",

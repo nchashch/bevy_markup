@@ -6,8 +6,9 @@
 //! drivers' `svg` targets.
 //!
 //! Contract: never panics, overflows the stack or aborts; refusals are
-//! fine. The call is timed: the budget allows a few milliseconds of
-//! drawing, so a slow input means the estimate missed a cost (or a parse
+//! fine. Each stage is timed against what the work bound and the cost
+//! estimate predict for the input, at rates measured in this process: an
+//! input far slower than its estimate means a model missed a cost (or a
 //! step is superlinear) and fails here instead of passing as a mere
 //! refusal.
 //!

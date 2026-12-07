@@ -19,6 +19,10 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
   fails to load (`svg_bounds::MAX_STYLE_BYTES`), and each `style`
   attribute counts toward the conversion work limit by its length, per
   copy (`<use>`). Move long declarations into presentation attributes.
+- SVG drawings made of many long edges (thin lines, hairline strokes)
+  cost more in the render-cost estimate: each pixel row an edge spans
+  counts 12 units instead of 1, what drawing it takes. Such a document
+  near the old budget may now be refused (`MAX_SVG_COST`).
 
 ## [0.9.0] - 2026-12-01
 

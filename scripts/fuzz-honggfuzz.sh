@@ -42,7 +42,8 @@ for extra in ${FUZZ_EXTRA_CORPUS:-}; do
     cp -n "$dir"/* "hfuzz_workspace/$target/input/" 2>/dev/null || true
 done
 # honggfuzz kills an input after 1 s by default: too tight for a loaded
-# machine or a CI runner (and under the svg target's own 5 s assertion).
+# machine or a CI runner (and under the svg target's own timing, which
+# allows a slow build or machine: its rates are measured in the process).
 # = cargo-fuzz's -timeout. The 4 GiB address-space limit (= its
 # -rss_limit_mb) makes a memory blowup a saved crash: without it the input
 # starved the CI runner, which died with no artifact (bug_0244).

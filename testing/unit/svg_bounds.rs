@@ -474,18 +474,20 @@ fn arc_sweeps_by_quarter() {
 fn style_attributes_are_charged_and_capped() {
     let style = |len: usize| format!("fill:red{}", " ".repeat(len - 8));
     let squares = |len: usize| (len * len).div_ceil(256) as u64;
-    let work = |len: usize, uses: usize| {
+    let styled = |len: usize, uses: usize| {
         let body = format!(
             "<defs><g id='g'><circle r='10' style='{}'/></g></defs>{}",
             style(len),
             "<use href='#g'/>".repeat(uses)
         );
-        measured(&body).work
+        measured(&body)
     };
+    let work = |len: usize, uses: usize| styled(len, uses).work;
     for len in [8, 9, 100, 1000, MAX_STYLE_BYTES] {
         for uses in [0, 3] {
             // The `<defs>` copy and one per `<use>`.
             let instances = 1 + uses as u64;
+            assert_eq!(styled(len, uses).style_work, instances * squares(len));
             assert_eq!(
                 work(len, uses) - work(8, uses),
                 instances * (squares(len) - squares(8)),

@@ -220,7 +220,8 @@ testing/
                    calibrated in docs/agents/performance/adr-0038-probe.md §7; a dashed stroke is
                    charged `DASH_COST` per dash, `dash_count` ≤ tiny-skia's 10⁶, bug_0205;
                    `CostWalk::measure` takes each path's control polygon in device px — the
-                   rows its edges walk (fill once, stroke outline twice) and every stroke
+                   rows its edges walk (`EDGE_ROW_COST` 12 a row: fill once, stroke outline
+                   twice; tiny-skia steps four anti-aliasing sub-rows) and every stroke
                    contour (subpath or dash) with its caps, bug_0230),
                    `check_extent` (before drawing: each path's control bounds, strokes padded,
                    through every transform resvg applies — groups and clip paths — must stay
@@ -551,8 +552,13 @@ scripts/
                      described under Testing TODO 5)
 fuzz/
   fuzz_targets/      cargo-fuzz targets (`html`, `css`, `ftl`, `svg`) over `bevy_markup::fuzz`
-                     (every driver's `svg` target is `fuzz::svg_target`: it asserts each
-                     input finishes in 5 s; every panic aborts, tiny-skia's included —
+                     (every driver's `svg` target is `fuzz::svg_target`: it times each
+                     stage against what its bytes, the bounds' work (its `style` part apart:
+                     ASan slows declaration reading far more than conversion) and the cost
+                     estimate predict at rates the process measures once on reference
+                     documents (`SvgRates`, ~1.5 s: the instrumentation and load slow those
+                     alike) and fails one past 10× its prediction + 25 ms, fastest of three
+                     passes (a refusal is credited each `style` read once); every panic aborts, tiny-skia's included —
                      resvg's turbulence overflow, U20, was excused until ADR 0051 refused
                      filters)
   seeds/<target>/    committed minimized seed corpora (read-only extra input to every
