@@ -245,7 +245,9 @@ testing/
                    `CostWalk::measure` takes each path's control polygon in device px — the
                    rows its edges walk (`EDGE_ROW_COST` 12 a row: fill once, stroke outline
                    twice; tiny-skia steps four anti-aliasing sub-rows) and every stroke
-                   contour (subpath or dash) with its caps, bug_0230),
+                   contour (subpath or dash) with its caps, bug_0230; a stroke at most a device
+                   pixel wide by its narrower scale and anti-aliased is a tiny-skia hairline,
+                   charged `HAIRLINE_COST` 64 per pixel of length instead, bug_0272),
                    `check_extent` (before drawing: each path's control bounds, strokes padded,
                    through every transform resvg applies — groups and clip paths — must stay
                    within `MAX_SVG_EXTENT` 2¹⁹ px of the image, else `TooFarOut`: tiny-skia

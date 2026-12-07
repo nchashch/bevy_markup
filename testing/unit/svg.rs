@@ -1049,6 +1049,49 @@ fn paths_far_outside_the_image_are_refused() {
     .unwrap();
 }
 
+/// An anti-aliased stroke at most a device pixel wide is plotted pixel by
+/// pixel along its length (tiny-skia's hairline), ~60 times a covered
+/// pixel's cost: such a stroke is charged `HAIRLINE_COST` per pixel of
+/// its length instead of a pixel-wide band (bug_0272: near-horizontal
+/// lines a pixel wide drew at ~5× their estimate). A transform that thins
+/// a stroke to a hairline counts; a wider stroke, or one drawn without
+/// anti-aliasing (`crispEdges`), keeps the band.
+#[test]
+fn hairline_strokes_are_charged_per_pixel_of_length() {
+    let estimate = |body: &str| {
+        let tree = parse(svg(256, 256, body).as_bytes()).unwrap();
+        estimate_cost(&tree, 256, 256, u64::MAX / 2)
+    };
+    let lines = |attributes: &str| {
+        let d: String = (0..60)
+            .map(|i| format!("M0 {} L256 {} ", 2 + i * 4, 3 + i * 4))
+            .collect();
+        format!("<path d='{d}' fill='none' stroke='black' {attributes}/>")
+    };
+    // 60 lines of ~256 px: at least their length at the hairline rate.
+    let length = 60.0 * 256.0;
+    for attributes in [
+        "stroke-width='1'",
+        "stroke-width='0.5'",
+        "stroke-width='4' transform='scale(1 0.25)' vector-effect='none'",
+    ] {
+        let cost = estimate(&lines(attributes));
+        assert!(
+            cost as f64 >= length * HAIRLINE_COST,
+            "{attributes}: {cost}"
+        );
+    }
+    let hair = estimate(&lines("stroke-width='1'"));
+    for attributes in [
+        "stroke-width='1.5'",
+        "stroke-width='3'",
+        "stroke-width='1' shape-rendering='crispEdges'",
+    ] {
+        let cost = estimate(&lines(attributes));
+        assert!(cost * 4 < hair, "{attributes}: {cost} vs hairline {hair}");
+    }
+}
+
 /// tiny-skia cuts a dashed stroke into up to 10⁶ dashes per path and
 /// strokes each (bug_0205: 16 lines of ~490 000 dashes drew for half a
 /// second on an estimate under 1% of the budget). Each dash is charged,

@@ -44,6 +44,11 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 
 - Checking an SVG's references took time quadratic in an attribute made of
   many unterminated `url(` fragments (bug_0269).
+- The SVG render-cost estimate charged strokes at most a device pixel
+  wide (drawn as anti-aliased hairlines, pixel by pixel) like wider ones,
+  so such drawings ran up to ~60× past what the budget allows. They now
+  count 64 units per pixel of length: a document of many long thin lines
+  near the budget may now be refused (`MAX_SVG_COST`) (bug_0272).
 
 ## [0.9.0] - 2026-12-01
 

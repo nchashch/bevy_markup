@@ -1718,6 +1718,13 @@ const EDGE_ROW_COST: f64 = 12.0;
 /// cap is a few curves, each spanning the width (bug_0230: 10⁶ round-capped
 /// dashes 40 px wide drew for 33 s on an estimate under half the budget).
 const STROKE_CAP_EDGES: f64 = 4.0;
+/// Cost of one pixel of a hairline stroke's length: an anti-aliased
+/// stroke at most a device pixel wide is plotted pixel by pixel along its
+/// major axis (tiny-skia's `stroke_hairline`), ~55–60 ns a pixel in
+/// release against ~1 ns per unit of the loader's references (bug_0272:
+/// 60 near-horizontal 256 px lines, 1 px wide, drew in 1.0 ms on an
+/// estimate of 0.2 ms; 3 px wide, in 0.18 ms).
+const HAIRLINE_COST: f64 = 64.0;
 /// tiny-skia's `MAX_DASH_COUNT`: a path that would cut into more dashes
 /// isn't dashed (nor drawn) at all.
 const MAX_DASH_COUNT: f64 = 1_000_000.0;
@@ -2094,19 +2101,29 @@ impl CostWalk {
         }
         if let Some(stroke) = path.stroke() {
             let (sx, sy) = path.abs_transform().get_scale();
-            let width = (f64::from(stroke.width().get())
-                * f64::from(sx.max(sy))
-                * self.scale_x.max(self.scale_y))
-            .clamp(1.0, self.max_width.max(self.max_height).max(1.0));
+            let device = f64::from(stroke.width().get());
             let contours = (shape.subpaths + dashes) as f64;
-            // The band along the path, a cap's square per contour end and
-            // its outline's edges (a round cap's few curves span `width`
-            // rows each), then the outline's own edges.
-            self.add_area(
-                width * (shape.length + contours * (width + STROKE_CAP_EDGES)),
-                1.0,
-            )?;
-            self.add_area(shape.rows, 2.0 * EDGE_ROW_COST)?;
+            // tiny-skia plots an anti-aliased stroke whose device width is
+            // at most a pixel as a hairline. The narrower scale decides
+            // here, so a stroke that might be one is charged as one.
+            let thinnest = device * f64::from(sx.min(sy)) * self.scale_x.min(self.scale_y);
+            if path.rendering_mode().use_shape_antialiasing() && thinnest <= 1.0 {
+                // Every pixel of its length (an upper bound on its major
+                // axis), and a pixel of cap per contour (`DASH_COST`
+                // charges cutting each dash).
+                self.add_area(shape.length + contours, HAIRLINE_COST)?;
+            } else {
+                let width = (device * f64::from(sx.max(sy)) * self.scale_x.max(self.scale_y))
+                    .clamp(1.0, self.max_width.max(self.max_height).max(1.0));
+                // The band along the path, a cap's square per contour end
+                // and its outline's edges (a round cap's few curves span
+                // `width` rows each), then the outline's own edges.
+                self.add_area(
+                    width * (shape.length + contours * (width + STROKE_CAP_EDGES)),
+                    1.0,
+                )?;
+                self.add_area(shape.rows, 2.0 * EDGE_ROW_COST)?;
+            }
         }
         // The control bounds padded by the stroke, transformed: a
         // conservative box that costs nothing to compute.
