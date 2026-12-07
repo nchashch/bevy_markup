@@ -91,9 +91,9 @@ tl = { package = "astral-tl", version = "0.8.0" }
 # Character references, which tl leaves as written: the spec's text and
 # attribute rules (ADR 0036; replaced a generated WHATWG table).
 htmlize = { version = "1.1.0", features = ["unescape"] }
-# Localization (https://projectfluent.org): FTL is parsed by fluent-syntax
-# (below) and formatted by bevy_markup (`src/ftl/`, ADR 0054). CLDR plural
-# rules, and the locale lookup that picks them (fluent-bundle's choice).
+# Localization (https://projectfluent.org): FTL is parsed and formatted by
+# bevy_markup (`src/ftl/`, ADR 0054). CLDR plural rules, and the locale
+# lookup that picks them (fluent-bundle's choice).
 intl_pluralrules = "7.0.2"
 fluent-langneg = "0.13.1"
 # Locale identifiers: the `*.ftl.ron` manifest's `locale` field.
@@ -116,11 +116,6 @@ icu_casemap = "2"
 pulldown-cmark = { version = "0.13.5", default-features = false, features = [
     "html",
 ] }
-# The FTL parser and AST: `src/ftl/` formats its tree (ADR 0054), and the
-# per-message Markdown patterns pre-convert from it at bundle load (ADR 0020
-# Decision 3). 0.12.0 still has UPSTREAM U1, U2, U47: `ftl_check` (ADR 0045)
-# refuses at load what would panic, overflow or stall it.
-fluent-syntax = "0.12.0"
 # Profiling instrumentation, only with the `hotpath*` features: the
 # attributes are `cfg_attr(feature = "hotpath", …)`, so users who don't
 # profile never compile it.
@@ -154,9 +149,11 @@ svgtypes = { version = "0.16.2", optional = true }
 bevy_mcp_harness = { version = "0.4.0", optional = true }
 
 [dev-dependencies]
-# fluent-bundle as the formatter's differential oracle (ADR 0054), and the
-# content lint's pseudo-locale check.
+# fluent-syntax and fluent-bundle as the parser's and the formatter's
+# differential oracles (ADR 0054), and the content lint's pseudo-locale
+# check.
 fluent = "0.17.0"
+fluent-syntax = "0.12.0"
 arbtest = "0.3.2"
 async-trait = "0.1.92"
 # Examples are full apps: Bevy defaults (window, renderer, …) plus system

@@ -39,7 +39,7 @@ declare -A after=(
 # Mutated files (cargo-mutants `--file` globs, from the source tree root).
 declare -A files=(
     [css]="src/css/** src/cascade.rs src/cascade/** src/style.rs src/fonts.rs"
-    [templates]="src/tpl/** src/template.rs src/md.rs src/ftl_check.rs src/l10n.rs src/html.rs"
+    [templates]="src/tpl/** src/template.rs src/md.rs src/ftl/** src/l10n.rs src/html.rs"
     [build]="src/build/** src/rebuild.rs src/nine_slice.rs"
     [interaction]="src/anchor.rs src/canvas.rs src/custom_elements.rs src/focus.rs src/signals.rs src/tooltips.rs"
     [svg]="src/svg.rs src/svg_bounds.rs"

@@ -14,8 +14,8 @@ the issue may already be fixed or reported.
 
 | # | Project | Issue | Impact on bevy_markup | Local workaround | Status |
 |---|---|---|---|---|---|
-| U1 | fluent-syntax (fluent-rs) | Invalid unicode escape before a multi-byte character panics ([bug_0005](bug_0005.md)) | panic from any FTL asset | `ftl_check::bad_escape` at load (ADR 0045); the fork no longer wired in | fix on fork; upstream PR pending |
-| U2 | fluent-syntax (fluent-rs) | Unbounded expression nesting overflows the stack ([bug_0015](bug_0015.md)) | stack overflow (abort) from a few KB of FTL | `ftl_check` nesting limit at load (ADR 0045); the fork no longer wired in | fix on fork; upstream PR pending |
+| U1 | fluent-syntax (fluent-rs) | Invalid unicode escape before a multi-byte character panics ([bug_0005](bug_0005.md)) | panic from any FTL asset | none needed: bevy_markup parses FTL itself (ADR 0054; an incomplete escape is Junk) | fix on fork; upstream PR pending |
+| U2 | fluent-syntax (fluent-rs) | Unbounded expression nesting overflows the stack ([bug_0015](bug_0015.md)) | stack overflow (abort) from a few KB of FTL | none needed: bevy_markup's parser counts nesting (`MAX_FTL_NESTING`, ADR 0054) | fix on fork; upstream PR pending |
 | U3 | honggfuzz-rs | Bundled honggfuzz doesn't build against current binutils | honggfuzz driver doesn't build | vendored patch | unreported |
 | U4 | fuzzcheck | Coverage sensor misreads LLVM 21+ `__llvm_prf_data` | fuzzcheck driver gets no usable coverage | vendored patch | unreported |
 | U5 | fuzzcheck | `observing_only_files_from_current_dir` drops absolute paths | fuzzcheck observes no project code | vendored patch | unreported |
@@ -60,7 +60,7 @@ the issue may already be fixed or reported.
 | U44 | fuzzcheck | The fuzzer unwraps `String::from_utf8` of every serialized input it keeps (for an assertion message) | a `ByteSerializer` target panics on its first non-UTF-8 input | vendored patch | unreported |
 | U45 | lightningcss 1.0.0-alpha.72 / cssparser-color 0.5.0 | An infinite `hsl()`/`hwb()` hue normalizes to NaN, and `hsl_to_rgb` `debug_assert!`s its hue range | panic at parse time in debug builds, from any CSS text ([bug_0238](bug_0238.md)) | `cascade::guarded_parse` (catch_unwind around the three lightningcss parses); the fuzz targets let it unwind (`fuzz::is_known_upstream_panic`, pinned to cssparser-color 0.5.0) | unreported; **moot for bevy_markup**: lightningcss removed (ADR 0048) |
 | U46 | Tera 2.4.0 | `unique` compares every pair of distinct items ([bug_0241](bug_0241.md)) | unmodeled quadratic render work | charge comparisons, refuse context-sized `unique` (ADR 0047) | unreported **Moot for bevy_markup since ADR 0049 (2026-11-25): it no longer uses Tera.** |
-| U47 | fluent-syntax 0.11.1, 0.12.0 | Duplicate named-argument scan is quadratic ([bug_0243](bug_0243.md)) | flat FTL call stalls resource loading | `MAX_FTL_ARGUMENTS` = 64 in the pre-check (ADR 0047) | unreported |
+| U47 | fluent-syntax 0.11.1, 0.12.0 | Duplicate named-argument scan is quadratic ([bug_0243](bug_0243.md)) | flat FTL call stalls resource loading | none needed: bevy_markup's parser (ADR 0054) keeps `MAX_FTL_ARGUMENTS` = 64 | unreported |
 | U48 | cargo-afl 0.18.2 | `target-cpu=native` also reaches proc macros and build scripts | cached test-fuzz builds hit SIGILL on runners with older CPUs | append `-C target-cpu=x86-64` in `scripts/fuzz-{setup,test-fuzz}.sh` | unreported |
 | U49 | lightningcss 1.0.0-alpha.72 | A NaN argument to `min()`/`max()`/`clamp()` reaches `unreachable!()` in `Percentage::parse` | panic at parse time in every build profile, from any CSS text; an app with `panic = "abort"` aborts ([bug_0245](bug_0245.md)) | `cascade::guarded_parse` (unwinding builds only); the fuzz targets let it unwind (`fuzz::is_known_upstream_panic`, pinned to 1.0.0-alpha.72) | fixed on master ([`b0939ab`](https://github.com/parcel-bundler/lightningcss/commit/b0939ab684793d2ba3ccc1a91e0f4d3ba837a708)), awaiting release; **moot for bevy_markup**: lightningcss removed (ADR 0048) |
 | U52 | bevy_ui 0.20.1 (bevy_math 0.20.0) | `ComputedNode::border_box` calls `Rect::from_center_size`, which `assert!`s a non-negative size: a node laid out to a NaN size panics ([bug_0249](bug_0249.md)) | panic in every build from a NaN `Node` value (a CSS `calc()` overflowing at layout) | CSS magnitudes bounded at 10⁸, `CalcExpr::resolve` skips non-finite results | unreported |
@@ -104,6 +104,7 @@ CI clippy command and workspace tests pass on both.
   (`chars().next().map(char::len_utf8)`) instead of one byte. The first
   local fix (vendored, now removed) clamped every slice to a char boundary.
 - **Workaround now (2026-11-11, ADR 0045):** `ftl_check::bad_escape` refuses the file at load, before fluent-syntax parses it; the fork is no longer wired in (`[patch]` removed from every manifest), so dependents need nothing. Drop the check's part once a released fluent-syntax that `fluent` uses carries the fix.
+- **Workaround removed (2026-12-07, ADR 0054):** bevy_markup parses FTL itself; fluent-syntax is only the test oracle, and the parser makes such an entry Junk.
 - **Tests:** fork `robustness.rs` `invalid_unicode_escape_before_multibyte_char`
   (includes the exact error text); bevy_markup `src/fuzz.rs`
   `broken_unicode_escape_after_multibyte_char_does_not_panic`.
@@ -130,6 +131,7 @@ CI clippy command and workspace tests pass on both.
   local fix (vendored, now removed) counted placeables only and missed the
   call cycle.
 - **Workaround now (2026-11-11, ADR 0045):** `ftl_check`'s port of the parser refuses nesting past `MAX_FTL_NESTING` (64) at load, before fluent-syntax parses it; the fork is no longer wired in (`[patch]` removed from every manifest), so dependents need nothing. Drop the check's part once a released fluent-syntax that `fluent` uses carries the fix.
+- **Workaround removed (2026-12-07, ADR 0054):** bevy_markup parses FTL itself and counts the nesting (`MAX_FTL_NESTING` stays its limit); fluent-syntax is only the test oracle.
 - **Tests:** fork `robustness.rs` (100,000 nested placeables and calls on a
   2 MiB stack; the boundaries 100/101 braces and 99/100 calls, derived by
   hand; a too-deep entry leaves the next message intact); bevy_markup
@@ -1121,6 +1123,8 @@ CI clippy command and workspace tests pass on both.
 - **Local workaround:** the shared load-time checker refuses the 65th
   argument of each call, before this upstream parser runs. The same
   limit protects the port's scan, the fuzz harness and Markdown paths.
+  Since 2026-12-07 (ADR 0054) bevy_markup parses FTL itself, with the
+  same limit; fluent-syntax is only the test oracle.
 - **PR sketch:** use a hash set for duplicate names while retaining the
   ordered output vector and the current duplicate-name error position.
 - **On a bump:** compare the port with upstream again and reconsider

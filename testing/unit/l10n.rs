@@ -40,7 +40,7 @@ fn markdown_substitution() {
 
 /// An en-US bundle of one resource, which must parse without errors.
 fn bundle(ftl: &str) -> Bundle {
-    let (resource, errors) = crate::ftl::parse(ftl.to_owned());
+    let (resource, errors) = crate::ftl::parse(ftl).unwrap();
     assert!(errors.is_empty(), "{errors:?}");
     let mut bundle = Bundle::new(&"en-US".parse().unwrap());
     assert!(bundle.add_resource(Arc::new(resource)).is_empty());
@@ -522,7 +522,7 @@ fn marker_in_live_position_detects_trailing_escaped_gt() {
 fn fluent_lookup_unwraps_single_markdown_paragraph() {
     use crate::tpl::{FluentArg, FluentLookup};
     let ftl = "single = Hello **{ $name }**!\nmulti =\n    First para.\n\n    Second para.\n";
-    let res = Arc::new(crate::ftl::parse(ftl.to_owned()).0);
+    let res = Arc::new(crate::ftl::parse(ftl).unwrap().0);
     let concurrent = bundle(ftl);
     let lb = LocaleBundle(Arc::new(BundleState {
         bundle: concurrent,

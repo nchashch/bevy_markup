@@ -1,7 +1,7 @@
-//! Fluent formatting owned by bevy_markup (ADR 0054, step 1): a bundle
-//! over fluent-syntax's AST and a formatter with an explicit budget per
-//! call, replacing fluent-bundle. The parser is still fluent-syntax's,
-//! guarded by [`crate::ftl_check`] (ADR 0045).
+//! Fluent owned by bevy_markup (ADR 0054): the parser (`parser.rs`,
+//! fluent-syntax 0.12's grammar and output, into `ast.rs`), a bundle, and a
+//! formatter with an explicit budget per call (`resolve.rs`), replacing
+//! fluent-syntax and fluent-bundle.
 //!
 //! What it formats is what bevy_markup used fluent-bundle for: messages
 //! and their attributes, terms with arguments, selects (string keys, number
@@ -17,7 +17,9 @@
 //!
 //! Any error fails the whole call, so error output text isn't specified.
 
+pub(crate) mod ast;
 mod number;
+pub(crate) mod parser;
 mod resolve;
 
 use std::borrow::Cow;
@@ -25,25 +27,20 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
-use fluent_syntax::ast;
 use intl_pluralrules::{PluralRuleType, PluralRules};
 use unic_langid::LanguageIdentifier;
 
 pub(crate) use number::Number;
 
-/// A parsed FTL resource (owned strings, so it needs no self-reference).
-pub(crate) type Resource = ast::Resource<String>;
+/// A parsed FTL resource.
+pub(crate) type Resource = ast::Resource;
 
-/// Parses `source` with fluent-syntax's runtime parser: the entries that
-/// parsed, and its errors (Junk) as text. Run `ftl_check::check` first.
-pub(crate) fn parse(source: String) -> (Resource, Vec<String>) {
-    match fluent_syntax::parser::parse_runtime(source) {
-        Ok(resource) => (resource, Vec::new()),
-        Err((resource, errors)) => (
-            resource,
-            errors.iter().map(|error| format!("{error:?}")).collect(),
-        ),
-    }
+pub(crate) use parser::{Refused, SyntaxError};
+
+/// Parses `source`: the resource and its syntax errors (each a Junk
+/// entry), or a refusal of the whole resource (nesting, call width).
+pub(crate) fn parse(source: &str) -> Result<(Resource, Vec<SyntaxError>), Refused> {
+    parser::parse(source)
 }
 
 /// The most placeables one call writes, fluent-bundle's limit: every
@@ -212,19 +209,19 @@ impl Bundle {
         duplicates
     }
 
-    fn entry(&self, at: Option<&(usize, usize)>) -> Option<&ast::Entry<String>> {
+    fn entry(&self, at: Option<&(usize, usize)>) -> Option<&ast::Entry> {
         let &(resource, position) = at?;
         self.resources.get(resource)?.body.get(position)
     }
 
-    pub(crate) fn message(&self, id: &str) -> Option<&ast::Message<String>> {
+    pub(crate) fn message(&self, id: &str) -> Option<&ast::Message> {
         match self.entry(self.messages.get(id))? {
             ast::Entry::Message(message) => Some(message),
             _ => None,
         }
     }
 
-    pub(crate) fn term(&self, id: &str) -> Option<&ast::Term<String>> {
+    pub(crate) fn term(&self, id: &str) -> Option<&ast::Term> {
         match self.entry(self.terms.get(id))? {
             ast::Entry::Term(term) => Some(term),
             _ => None,
@@ -234,7 +231,7 @@ impl Bundle {
     /// Formats `pattern` (a message's value or attribute) with `args`.
     pub(crate) fn format<'a>(
         &'a self,
-        pattern: &'a ast::Pattern<String>,
+        pattern: &'a ast::Pattern,
         args: Option<&'a Args<'_>>,
     ) -> Result<String, FormatError> {
         resolve::Scope::new(self, args).format(pattern)

@@ -214,7 +214,7 @@ fn compare(seed: u64, tally: &mut Tally) {
             args.set(name, ours);
         }
     }
-    let (parsed, errors) = parse(source.clone());
+    let (parsed, errors) = parse(&source).unwrap();
     assert!(
         errors.is_empty(),
         "the generator wrote invalid FTL:\n{source}\n{errors:?}"
@@ -313,7 +313,7 @@ fn formats_as_fluent_bundle_does() {
 #[test]
 fn term_arguments_survive_a_nested_term() {
     let (resource, _) =
-        parse("-inner = in\n-outer = { -inner } { $x }\nm = { -outer(x: \"local\") }\n".to_owned());
+        parse("-inner = in\n-outer = { -inner } { $x }\nm = { -outer(x: \"local\") }\n").unwrap();
     let mut bundle = Bundle::new(&"en".parse().unwrap());
     bundle.add_resource(Arc::new(resource));
     let message = bundle.message("m").unwrap().value.as_ref().unwrap();
@@ -321,7 +321,7 @@ fn term_arguments_survive_a_nested_term() {
     args.set("x", "global");
     assert_eq!(bundle.format(message, Some(&args)).unwrap(), "in local");
     // Without the argument the term prints it as written, no error.
-    let (resource, _) = parse("-t = { $x }\nm = { -t }\n".to_owned());
+    let (resource, _) = parse("-t = { $x }\nm = { -t }\n").unwrap();
     let mut bundle = Bundle::new(&"en".parse().unwrap());
     bundle.add_resource(Arc::new(resource));
     let message = bundle.message("m").unwrap().value.as_ref().unwrap();
@@ -332,7 +332,7 @@ fn term_arguments_survive_a_nested_term() {
 /// kept; a duplicate within one kind keeps the first and is reported.
 #[test]
 fn messages_and_terms_have_separate_names() {
-    let (resource, _) = parse("-brand = Term\nbrand = { -brand } msg\nbrand = second\n".to_owned());
+    let (resource, _) = parse("-brand = Term\nbrand = { -brand } msg\nbrand = second\n").unwrap();
     let mut bundle = Bundle::new(&"en".parse().unwrap());
     let duplicates = bundle.add_resource(Arc::new(resource));
     assert_eq!(duplicates.len(), 1, "{duplicates:?}");
@@ -345,7 +345,7 @@ fn messages_and_terms_have_separate_names() {
 #[test]
 fn limits_are_errors() {
     let one = |source: String, id: &str| {
-        let (resource, errors) = parse(source);
+        let (resource, errors) = parse(&source).unwrap();
         assert!(errors.is_empty(), "{errors:?}");
         let mut bundle = Bundle::new(&"en".parse().unwrap());
         bundle.add_resource(Arc::new(resource));
@@ -438,7 +438,7 @@ fn speed_against_fluent_bundle() {
                   greet = Hello, { $name }! You have { $count } new messages.\n";
     let locale: unic_langid::LanguageIdentifier = "en-US".parse().unwrap();
     let mut ours = Bundle::new(&locale);
-    ours.add_resource(Arc::new(parse(source.to_owned()).0));
+    ours.add_resource(Arc::new(parse(source).unwrap().0));
     let mut theirs = fluent::FluentBundle::new(vec![locale]);
     theirs.set_use_isolating(false);
     theirs

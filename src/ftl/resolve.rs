@@ -3,7 +3,7 @@
 //! depth, bytes written, steps — and every case the input reaches a value
 //! or an error.
 
-use fluent_syntax::ast;
+use super::ast;
 use intl_pluralrules::PluralCategory;
 
 use super::{
@@ -21,8 +21,8 @@ pub(super) struct Scope<'b, 'a> {
     /// The pattern the call formats, and the referenced ones being
     /// written: cycles, by address (the list allocates only on a
     /// reference).
-    root: *const ast::Pattern<String>,
-    active: Vec<*const ast::Pattern<String>>,
+    root: *const ast::Pattern,
+    active: Vec<*const ast::Pattern>,
     placeables: usize,
     depth: usize,
     written: usize,
@@ -44,7 +44,7 @@ impl<'b, 'a: 'b> Scope<'b, 'a> {
         }
     }
 
-    pub(super) fn format(mut self, pattern: &'b ast::Pattern<String>) -> Step<String> {
+    pub(super) fn format(mut self, pattern: &'b ast::Pattern) -> Step<String> {
         let mut out = String::new();
         self.root = pattern;
         self.pattern(&mut out, pattern)?;
@@ -84,7 +84,7 @@ impl<'b, 'a: 'b> Scope<'b, 'a> {
         charge(&mut self.written, bytes)
     }
 
-    fn pattern(&mut self, out: &mut String, pattern: &'b ast::Pattern<String>) -> Step<()> {
+    fn pattern(&mut self, out: &mut String, pattern: &'b ast::Pattern) -> Step<()> {
         self.enter()?;
         for element in &pattern.elements {
             self.step()?;
@@ -104,8 +104,8 @@ impl<'b, 'a: 'b> Scope<'b, 'a> {
     }
 
     /// A referenced pattern: written unless it's already being written.
-    fn track(&mut self, out: &mut String, pattern: &'b ast::Pattern<String>) -> Step<()> {
-        let address: *const ast::Pattern<String> = pattern;
+    fn track(&mut self, out: &mut String, pattern: &'b ast::Pattern) -> Step<()> {
+        let address: *const ast::Pattern = pattern;
         if address == self.root || self.active.contains(&address) {
             return Err(FormatError::Cyclic);
         }
@@ -115,11 +115,7 @@ impl<'b, 'a: 'b> Scope<'b, 'a> {
         Ok(())
     }
 
-    fn expression(
-        &mut self,
-        out: &mut String,
-        expression: &'b ast::Expression<String>,
-    ) -> Step<()> {
+    fn expression(&mut self, out: &mut String, expression: &'b ast::Expression) -> Step<()> {
         self.enter()?;
         match expression {
             ast::Expression::Inline(inline) => self.inline(out, inline)?,
@@ -144,7 +140,7 @@ impl<'b, 'a: 'b> Scope<'b, 'a> {
     /// Whether variant `key` matches `selector` (fluent-bundle's
     /// `FluentValue::matches`, the key first): equal strings, equal
     /// numbers, or a plural category the number selects.
-    fn matches(&self, key: &ast::VariantKey<String>, selector: &Value) -> bool {
+    fn matches(&self, key: &ast::VariantKey, selector: &Value) -> bool {
         match key {
             ast::VariantKey::Identifier { name } => match selector {
                 Value::Str(text) => text.as_ref() == name.as_str(),
@@ -170,7 +166,7 @@ impl<'b, 'a: 'b> Scope<'b, 'a> {
         }
     }
 
-    fn inline(&mut self, out: &mut String, inline: &'b ast::InlineExpression<String>) -> Step<()> {
+    fn inline(&mut self, out: &mut String, inline: &'b ast::InlineExpression) -> Step<()> {
         self.enter()?;
         match inline {
             ast::InlineExpression::StringLiteral { value } => {
@@ -285,7 +281,7 @@ impl<'b, 'a: 'b> Scope<'b, 'a> {
     }
 
     /// An expression's value, for a selector or an argument.
-    fn resolve(&mut self, inline: &'b ast::InlineExpression<String>) -> Step<Value<'b>> {
+    fn resolve(&mut self, inline: &'b ast::InlineExpression) -> Step<Value<'b>> {
         self.enter()?;
         let value = match inline {
             ast::InlineExpression::StringLiteral { value } => {
@@ -324,7 +320,7 @@ impl<'b, 'a: 'b> Scope<'b, 'a> {
     }
 
     /// A call's named arguments; the positional ones are evaluated too.
-    fn arguments(&mut self, arguments: Option<&'b ast::CallArguments<String>>) -> Step<Args<'b>> {
+    fn arguments(&mut self, arguments: Option<&'b ast::CallArguments>) -> Step<Args<'b>> {
         let mut named = Args::new();
         let Some(arguments) = arguments else {
             return Ok(named);
@@ -352,7 +348,7 @@ fn charge(written: &mut usize, bytes: usize) -> Step<()> {
 fn unknown(
     kind: &'static str,
     id: &str,
-    attribute: Option<&ast::Identifier<String>>,
+    attribute: Option<&ast::Identifier>,
     sigil: &str,
 ) -> FormatError {
     let name = match attribute {

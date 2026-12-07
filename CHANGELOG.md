@@ -10,9 +10,11 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 
 ### Changed
 
-- **Breaking:** Fluent messages are formatted by bevy_markup itself
-  (ADR 0054); fluent-rs's formatter (`fluent`, `fluent-bundle`) is no
-  longer a dependency. The `bevy_markup::fluent` re-export and
+- **Breaking:** Fluent resources are parsed and formatted by bevy_markup
+  itself (ADR 0054); fluent-rs (`fluent`, `fluent-bundle`,
+  `fluent-syntax`) is no longer a dependency, and the `ftl_check` module
+  is gone (its limits are the parser's: 64 levels of nesting, 64
+  arguments per call). The `bevy_markup::fluent` re-export and
   `LocaleBundle`'s `Deref` to a fluent bundle are gone: depend on `fluent`
   yourself if you used its types. Output is unchanged for the same
   resources and arguments, except: a term's arguments now stay its own
@@ -22,7 +24,9 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
   keeps its own content) past 100 placeables, 256 levels of nesting, 1 MiB
   of output or 2²⁰ steps.
 - FTL number literals with more than 19 digits after the `.` load again
-  (0.9.0 refused them).
+  (0.9.0 refused them), and a resource with an incomplete `\u`/`\U` escape
+  before a non-ASCII character loads with that entry skipped (0.9.0
+  refused the resource).
 - **Breaking:** an SVG with a `style` attribute longer than 2048 bytes
   fails to load (`svg_bounds::MAX_STYLE_BYTES`), and each `style`
   attribute counts toward the conversion work limit by its length, per

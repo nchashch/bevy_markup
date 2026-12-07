@@ -156,7 +156,7 @@ impl crate::tpl::FluentLookup for FuzzFluent {
             let locale: unic_langid::LanguageIdentifier = "en-US".parse().unwrap();
             let mut bundle = crate::ftl::Bundle::new(&locale);
             let (resource, _) =
-                crate::ftl::parse("k = <b>{ $a }</b> { $n }\nhp = { $who }: { $hp }\n".to_owned());
+                crate::ftl::parse("k = <b>{ $a }</b> { $n }\nhp = { $who }: { $hp }\n").unwrap();
             bundle.add_resource(std::sync::Arc::new(resource));
             bundle
         });
@@ -394,8 +394,7 @@ pub fn translate(ftl: &str, id: &str, args_json: &str) -> Result<String, String>
     // Unparsable FTL is skipped: this fluent version drops the partial
     // resource, so there is no recovery path to fuzz. The loader's safety check (ADR 0045): what it refuses never reaches
     // fluent-syntax.
-    crate::ftl_check::check(ftl).map_err(|err| err.to_string())?;
-    let (resource, errors) = crate::ftl::parse(ftl.to_owned());
+    let (resource, errors) = crate::ftl::parse(ftl).map_err(|err| err.to_string())?;
     if !errors.is_empty() {
         return Err(format!("{errors:?}"));
     }
@@ -439,8 +438,8 @@ mod tests {
     /// bug_0005, found by honggfuzz (`ftl` target): fluent-syntax 0.11.1
     /// quotes an invalid `\U` escape plus the character that ended it, sliced
     /// one byte past the escape — inside that character if it's multi-byte.
-    /// The load-time check (`ftl_check`, ADR 0045) refuses it before
-    /// fluent-syntax runs; this must never panic.
+    /// bevy_markup's parser (ADR 0054) makes it a syntax error; this must
+    /// never panic.
     #[test]
     fn broken_unicode_escape_after_multibyte_char_does_not_panic() {
         let ftl = "u={\"\\U\u{fffd}";
@@ -448,7 +447,7 @@ mod tests {
     }
 
     /// bug_0015: expressions nested far beyond `MAX_FTL_NESTING` are refused
-    /// before fluent-syntax recurses, even on a 2 MB thread, where unbounded
+    /// by the parser at the limit, even on a 2 MB thread, where unbounded
     /// debug builds overflowed between 200 and 400 levels. Both recursion
     /// paths: placeables and call arguments.
     #[test]
@@ -471,10 +470,10 @@ mod tests {
     }
 
     /// Nesting up to the limit still parses and formats; one more level is
-    /// refused (the whole resource: fluent-syntax would recurse on it).
+    /// refused (the whole resource).
     #[test]
     fn nesting_up_to_the_limit_still_works() {
-        let limit = crate::ftl_check::MAX_FTL_NESTING;
+        let limit = crate::ftl::parser::MAX_FTL_NESTING;
         let nested = |depth: usize| format!("{}\"a\"{}", "{".repeat(depth), "}".repeat(depth));
         assert_eq!(
             translate(&format!("x = {}\n", nested(limit)), "x", "{}"),

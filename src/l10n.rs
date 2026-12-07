@@ -203,13 +203,12 @@ impl AssetLoader for LocaleBundleLoader {
             // reloads every bundle that uses it.
             let bytes = load_context.read_asset_bytes(path.clone()).await?;
             let source = String::from_utf8(bytes)?;
-            // ADR 0045: FTL is untrusted, and fluent-syntax (0.12) panics or
-            // overflows its stack on some resources (UPSTREAM U1, U2): those
-            // are refused before it parses them.
-            crate::ftl_check::check(&source).map_err(|err| format!("`{path}`: {err}"))?;
-            // A resource with syntax errors still loads: Fluent keeps its
-            // valid messages and the errors name the broken ones.
-            let (resource, errors) = crate::ftl::parse(source);
+            // FTL is untrusted (ADR 0044): the parser refuses a resource
+            // nested too deeply or with a call too wide (ADR 0054). A
+            // resource with syntax errors still loads: its valid messages
+            // stay, and the errors name the broken entries.
+            let (resource, errors) =
+                crate::ftl::parse(&source).map_err(|err| format!("`{path}`: {err}"))?;
             for error in errors {
                 error!("parsing `{path}`: {error}");
             }
@@ -494,8 +493,7 @@ fn translate_with(
 #[cfg(feature = "fuzzing")]
 pub(crate) fn markdown_fuzz(ftl: &str, id: &str, args_json: &str) -> Option<String> {
     // As the loader: checked before fluent-syntax parses it (ADR 0045).
-    crate::ftl_check::check(ftl).ok()?;
-    let resource = Arc::new(crate::ftl::parse(ftl.to_owned()).0);
+    let resource = Arc::new(crate::ftl::parse(ftl).ok()?.0);
     let cache = markdown_cache_from_resources(std::slice::from_ref(&resource));
     let entry = cache.messages.get(id)?;
     let locale: unic_langid::LanguageIdentifier = "en".parse().ok()?;
@@ -647,16 +645,14 @@ fn marker_in_live_position(html: &str) -> bool {
 fn markdown_cache(sources: &[String]) -> MarkdownCache {
     let resources: Vec<Arc<Resource>> = sources
         .iter()
-        .map(|source| Arc::new(crate::ftl::parse(source.clone()).0))
+        .map(|source| Arc::new(crate::ftl::parse(source).expect("within the limits").0))
         .collect();
     markdown_cache_from_resources(&resources)
 }
 
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn markdown_cache_from_resources(resources: &[Arc<Resource>]) -> MarkdownCache {
-    use fluent_syntax::ast::Expression;
-    use fluent_syntax::ast::InlineExpression;
-    use fluent_syntax::ast::PatternElement;
+    use crate::ftl::ast::{Expression, InlineExpression, PatternElement};
     let mut cache = MarkdownCache::default();
     // Ids seen so far, across resources: the bundle keeps the FIRST
     // occurrence of a duplicate id — a cacheable later one must not
@@ -665,7 +661,7 @@ fn markdown_cache_from_resources(resources: &[Arc<Resource>]) -> MarkdownCache {
     let mut seen: std::collections::HashSet<String> = Default::default();
     for resource in resources {
         for entry in &resource.body {
-            let fluent_syntax::ast::Entry::Message(message) = entry else {
+            let crate::ftl::ast::Entry::Message(message) = entry else {
                 continue;
             };
             let Some(id) = message.id.name.split('.').next().map(str::to_owned) else {

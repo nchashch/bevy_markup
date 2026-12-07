@@ -106,27 +106,30 @@ src/
                    1 MiB, bug_0244), decode_text / decode_attribute (htmlize, ADR 0036)
   md.rs            Markdown → HTML (ADR 0014, 0020): `to_html` / `to_html_template` (pulldown-cmark,
                    template syntax kept verbatim), `code_ranges`, `dedent_blocks` (ADR 0024)
-  ftl_check.rs     (ADR 0045) the load-time FTL safety check: a port of fluent-syntax 0.11.1's (unchanged in 0.12.0)
-                   `parse_runtime` counting nesting (`MAX_FTL_NESTING` 64, UPSTREAM U2),
-                   call width (`MAX_FTL_ARGUMENTS` 64, UPSTREAM U47), and refusing, in its
-                   string-literal path, an escape cut off by a non-ASCII byte
-                   (`Stop::BadEscape`, UPSTREAM U1; text isn't scanned, bug_0236): the
-                   parser's guard only; formatting is bevy_markup's own (`ftl/`)
-  ftl/             (ADR 0054, step 1) Fluent formatting over fluent-syntax's AST, replacing
-                   fluent-bundle: `Bundle` (messages and terms by name, separate kinds, the
-                   first duplicate kept; CLDR cardinal rules from `intl_pluralrules`, locale
-                   by fluent-langneg lookup, else English), `Bundle::format(pattern, args)`
-                   → `Result<String, FormatError>` (`resolve.rs`: fluent-bundle 0.16's order
-                   and output without isolation marks; limits are errors —
-                   `MAX_PLACEABLES` 100 per call, `MAX_FORMAT_DEPTH` 256 levels,
-                   `MAX_FORMAT_BYTES` 1 MiB written, `MAX_FORMAT_STEPS` 2²⁰; no function is
-                   registered: a call is an error, or no value as a selector/argument),
-                   `number.rs` (`Number`: `f64` `Display` padded to a literal's fraction
-                   digits; equal by value and digits; plural operands keep a fraction's
-                   last 19 digits). Two deliberate
-                   differences from fluent-bundle: a term's arguments survive a nested
-                   term reference, and `-x`/`x` are separate names. `testing/unit/ftl.rs`
-                   compares it with fluent-bundle on generated resources × args × locales
+  ftl/             (ADR 0054) Fluent, parsed and formatted by bevy_markup (fluent-rs is
+                   only a dev-dependency, the differential oracle): `parser.rs` (fluent-syntax
+                   0.12's `parse_runtime` grammar and output — same entries, Junk spans, pattern
+                   text (common indent, CRLF as its own `\n` element, last element trimmed) —
+                   into `ast.rs`, fluent-syntax's runtime AST with owned text; it grew out of
+                   ADR 0045's load-time check: a resource nesting past `MAX_FTL_NESTING` 64 or
+                   a call past `MAX_FTL_ARGUMENTS` 64 is refused (`Refused`), an incomplete
+                   escape before a multi-byte character is a syntax error (Junk; UPSTREAM U1,
+                   U2, U47 don't reach bevy_markup any more)), `mod.rs` (`Bundle`: messages and
+                   terms by name, separate kinds, the first duplicate kept; CLDR cardinal rules
+                   from `intl_pluralrules`, locale by fluent-langneg lookup, else English;
+                   `Bundle::format(pattern, args)` → `Result<String, FormatError>`),
+                   `resolve.rs` (fluent-bundle 0.16's order and output without isolation
+                   marks; limits are errors — `MAX_PLACEABLES` 100 per call,
+                   `MAX_FORMAT_DEPTH` 256 levels, `MAX_FORMAT_BYTES` 1 MiB written,
+                   `MAX_FORMAT_STEPS` 2²⁰; no function is registered: a call is an error, or
+                   no value as a selector/argument), `number.rs` (`Number`: `f64` `Display`
+                   padded to a literal's fraction digits; equal by value and digits; plural
+                   operands keep a fraction's last 19 digits). Two deliberate differences
+                   from fluent-bundle: a term's arguments survive a nested term reference,
+                   and `-x`/`x` are separate names. `testing/unit/ftl_parser.rs` compares the
+                   parser's tree with fluent-syntax's (generated resources, multi-line
+                   patterns, escapes, fixed cases); `testing/unit/ftl.rs` the formatter's
+                   output with fluent-bundle's on generated resources × args × locales
                    (`FTL_DIFFERENTIAL_CASES`, default 3 000 resources)
 testing/
   unit/            All `#[cfg(test)]` unit test modules (`#[path]`-included from `src/`, so `src/`
@@ -753,33 +756,17 @@ examples/assets/   the examples' content (AssetPlugin file_path; no fonts: syste
   (`checked_format`, the fueled filters, the tag limit, the formatter's item
   count). Drop the patch with the MiniJinja release that has the fixes;
   keep the five manifests in step.
-- fluent-syntax is upstream 0.12.0; formatting is bevy_markup's (`src/ftl/`,
-  ADR 0054), and `fluent` 0.17 is only a dev-dependency (the formatter's
-  differential oracle and the content lint). Three of
-  its bugs (still there in 0.12.0, checked 2026-11-25) are reachable from any FTL asset, and `src/ftl_check.rs` (ADR
-  0045) refuses the triggering resources at load, before
-  `FluentResource::try_new` (the bundle loader, the fuzz harness, the
-  Markdown fuzz path):
-  - bug_0005: an invalid `\u`/`\U` escape cut off by a multi-byte
-    character panicked (the error quoted one *byte* of it): the port's
-    `skip_unicode_escape_sequence`, reached only from string literals as
-    fluent-syntax's is, refuses exactly that (a file-wide scan refused
-    `C:\użytkownik` in text, bug_0236).
-  - bug_0015: nesting recursed without a limit (placeables, select
-    variants, call arguments): a port of `parse_runtime`'s control flow
-    (same pointer moves and errors, so Junk recovery restarts where
-    fluent-syntax's does) counts the active `{` and `(` levels,
-    `MAX_FTL_NESTING` = 64 (a 2 MB debug thread fits 192 select levels).
-  - bug_0243: duplicate named-argument checks were quadratic; each call
-    now allows at most `MAX_FTL_ARGUMENTS` = 64 arguments, bounding both
-    the port and fluent-syntax's scan (UPSTREAM U47, ADR 0047).
-  `ftl_check::tests` compares the port's entries with fluent-syntax's on
-  generated FTL and runs the real parser and bevy_markup's formatter at the
-  limit on 2 MB.
-  The fork (`nchashch/fluent-rs` `fix/fuzzing-bugs-0.11`, proposed upstream
-  from `fix/fuzzing-bugs`) was the earlier fix; on a `fluent` bump re-run
-  those tests (the port follows 0.11.1, whose control flow 0.12.0 kept) and
-  UPSTREAM.md U1/U2/U47.
+- Fluent is parsed and formatted by bevy_markup (`src/ftl/`, ADR 0054);
+  `fluent` 0.17 and `fluent-syntax` 0.12 are dev-dependencies only (the
+  differential oracles and the content lint). The parser keeps what ADR
+  0045's check did against fluent-syntax's defects (UPSTREAM U1, U2, U47:
+  bug_0005, bug_0015, bug_0243): nesting is counted (`MAX_FTL_NESTING` 64;
+  a 2 MB debug thread parses and formats every cycle at the limit), a call
+  takes at most `MAX_FTL_ARGUMENTS` 64 arguments, and nothing is sliced at
+  an escape (an incomplete one before a multi-byte character makes its
+  entry Junk). On a fluent-syntax bump (the oracle), re-run
+  `ftl::parser::tests`: a difference is either upstream's change to adopt
+  or a fix to keep.
 - `vendor/honggfuzz` is a patched fork of the honggfuzz crate used only by
   `honggfuzz/` targets: its bundled C source fails against current binutils
   (`bfd.h` no longer defines `TRUE`).
@@ -1687,7 +1674,7 @@ known gaps:
     each mutates one part of the library and runs only the test binaries
     that test it, with the features its code needs — `css` (`src/css/`,
     cascade, style, fonts: lib, html_ui, quickcheck, selector_model),
-    `templates` (`src/tpl/`, template, md, ftl_check, l10n, html: lib,
+    `templates` (`src/tpl/`, template, md, ftl, l10n, html: lib,
     html_ui, content_lint), `build` (`src/build/`, rebuild, nine_slice:
     lib, html_ui, stateful, layout_properties; `text-input`, `svg` — the
     build has inline-`<svg>` paths),
