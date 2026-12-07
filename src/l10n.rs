@@ -96,10 +96,11 @@
 use bevy::asset::{AssetLoader, LoadContext, io::Reader};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use fluent::{FluentArgs, FluentResource, bundle::FluentBundle, memoizer::MemoizerKind};
 use serde::Deserialize;
-use std::{borrow::Borrow, ops::Deref, sync::Arc};
+use std::sync::Arc;
 use unic_langid::LanguageIdentifier;
+
+use crate::ftl::{Args, Bundle, Resource};
 
 use crate::html::RenderedHtml;
 use crate::md;
@@ -114,18 +115,6 @@ use crate::template::decode_attribute;
 #[derive(Asset, Clone, TypePath)]
 pub struct LocaleBundle(Arc<BundleState>);
 
-/// A [`FluentBundle`] over shared resources: an asset must be `Send + Sync`,
-/// so the concurrent memoizer.
-type ConcurrentBundle = fluent::concurrent::FluentBundle<Arc<FluentResource>>;
-
-impl Deref for LocaleBundle {
-    type Target = ConcurrentBundle;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0.bundle
-    }
-}
-
 /// ADR 0020 Decision 3: `markdown: true` messages' patterns pre-convert at
 /// bundle load — each placeable becomes a `\u{2}index\u{3}` marker, the
 /// pattern converts to HTML once, and every frame substitutes the formatted
@@ -133,7 +122,7 @@ impl Deref for LocaleBundle {
 /// placeables and no text between them (their formatted values can't be
 /// split apart textually), convert per frame instead.
 struct BundleState {
-    bundle: ConcurrentBundle,
+    bundle: Bundle,
     markdown: Option<MarkdownCache>,
 }
 
@@ -188,7 +177,7 @@ impl AssetLoader for LocaleBundleLoader {
         reader.read_to_end(&mut bytes).await?;
         let manifest: LocaleBundleDescriptor = ron::de::from_bytes(&bytes)?;
 
-        let mut bundle = ConcurrentBundle::new_concurrent(vec![manifest.locale]);
+        let mut bundle = Bundle::new(&manifest.locale);
         let mut resources = Vec::new();
         // A path listed twice is read once: repeating it only re-parsed the
         // file and warned about every message id as a duplicate (review_0003
@@ -220,20 +209,14 @@ impl AssetLoader for LocaleBundleLoader {
             crate::ftl_check::check(&source).map_err(|err| format!("`{path}`: {err}"))?;
             // A resource with syntax errors still loads: Fluent keeps its
             // valid messages and the errors name the broken ones.
-            let resource = Arc::new(match FluentResource::try_new(source) {
-                Ok(resource) => resource,
-                Err((resource, errors)) => {
-                    for error in errors {
-                        error!("parsing `{path}`: {error}");
-                    }
-                    resource
-                }
-            });
-            // Duplicate message ids across resources: the earlier one wins.
-            if let Err(errors) = bundle.add_resource(Arc::clone(&resource)) {
-                for error in errors {
-                    warn!("adding `{path}`: {error}");
-                }
+            let (resource, errors) = crate::ftl::parse(source);
+            for error in errors {
+                error!("parsing `{path}`: {error}");
+            }
+            let resource = Arc::new(resource);
+            // Duplicate ids across resources: the earlier one wins.
+            for duplicate in bundle.add_resource(Arc::clone(&resource)) {
+                warn!("adding `{path}`: {duplicate}");
             }
             if manifest.markdown {
                 resources.push(resource);
@@ -328,7 +311,7 @@ pub(crate) fn localize(
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn resolve_all(
     dom: &tl::VDom,
-    bundle: &ConcurrentBundle,
+    bundle: &Bundle,
     markdown: Option<&MarkdownCache>,
 ) -> HashMap<tl::NodeHandle, Result<String, String>> {
     let parser = dom.parser();
@@ -372,15 +355,11 @@ fn resolve_all(
     out
 }
 
-pub(crate) fn translate<R, M>(
-    bundle: &FluentBundle<R, M>,
+pub(crate) fn translate(
+    bundle: &Bundle,
     id: &str,
     args_json: Option<&str>,
-) -> Result<String, String>
-where
-    R: Borrow<FluentResource>,
-    M: MemoizerKind,
-{
+) -> Result<String, String> {
     translate_with(bundle, id, args_json, false)
 }
 
@@ -391,15 +370,11 @@ where
 /// *and* made inert (`inert_markdown`: an arg's `[x](url)` or `![x](p)`
 /// became a real link or image here while the cached path showed it as
 /// text, review_0004 H03); the stand-ins are restored after conversion.
-fn markdown_per_value<R, M>(
-    bundle: &FluentBundle<R, M>,
+fn markdown_per_value(
+    bundle: &Bundle,
     id: &str,
     args_json: Option<&str>,
-) -> Result<String, String>
-where
-    R: Borrow<FluentResource>,
-    M: MemoizerKind,
-{
+) -> Result<String, String> {
     translate_with(bundle, id, args_json, true).map(|text| restore_inert(&md::to_html(&text)))
 }
 
@@ -458,8 +433,10 @@ fn restore_inert(html: &str) -> String {
         .collect()
 }
 
-/// Drops the Unicode bidi isolation marks Fluent wraps placeables in; the
-/// bundle is shared behind an `Arc`, so `set_use_isolating` isn't reachable.
+/// Drops the Unicode bidi isolation marks (U+2068, U+2069) from formatted
+/// text. bevy_markup's formatter adds none (ADR 0054); marks written in a
+/// resource or an argument are dropped as fluent-rs's were, so translations
+/// read the same as before.
 fn strip_isolates(text: &str) -> String {
     text.chars()
         .filter(|c| !matches!(c, '\u{2068}' | '\u{2069}'))
@@ -478,44 +455,32 @@ fn escape_arg(text: &str, inert: bool) -> String {
 
 /// Formats message `id` with optional pre-built `args`, stripping Fluent's
 /// bidi isolation marks.
-fn format_message<R, M>(
-    bundle: &FluentBundle<R, M>,
-    id: &str,
-    args: Option<&FluentArgs<'_>>,
-) -> Result<String, String>
-where
-    R: Borrow<FluentResource>,
-    M: MemoizerKind,
-{
+fn format_message(bundle: &Bundle, id: &str, args: Option<&Args>) -> Result<String, String> {
     let message = bundle
-        .get_message(id)
+        .message(id)
         .ok_or_else(|| format!("missing message `{id}`"))?;
     let pattern = message
-        .value()
+        .value
+        .as_ref()
         .ok_or_else(|| format!("message `{id}` has no value"))?;
-    let mut errors = Vec::new();
-    let text = bundle.format_pattern(pattern, args, &mut errors);
-    if let Some(err) = errors.first() {
-        return Err(format!("formatting `{id}`: {err}"));
-    }
+    let text = bundle
+        .format(pattern, args)
+        .map_err(|err| format!("formatting `{id}`: {err}"))?;
     Ok(strip_isolates(&text))
 }
 
-fn translate_with<R, M>(
-    bundle: &FluentBundle<R, M>,
+fn translate_with(
+    bundle: &Bundle,
     id: &str,
     args_json: Option<&str>,
     inert: bool,
-) -> Result<String, String>
-where
-    R: Borrow<FluentResource>,
-    M: MemoizerKind,
-{
+) -> Result<String, String> {
     // Check message presence before parsing `data-l10n-args`, preserving error order.
     let _ = bundle
-        .get_message(id)
+        .message(id)
         .ok_or_else(|| format!("missing message `{id}`"))?
-        .value()
+        .value
+        .as_ref()
         .ok_or_else(|| format!("message `{id}` has no value"))?;
     let args = args_json
         .map(|json| parse_args(json, inert).map_err(|err| format!("`{id}` data-l10n-args: {err}")))
@@ -530,14 +495,11 @@ where
 pub(crate) fn markdown_fuzz(ftl: &str, id: &str, args_json: &str) -> Option<String> {
     // As the loader: checked before fluent-syntax parses it (ADR 0045).
     crate::ftl_check::check(ftl).ok()?;
-    let resource = Arc::new(match FluentResource::try_new(ftl.to_owned()) {
-        Ok(resource) => resource,
-        Err((resource, _)) => resource,
-    });
+    let resource = Arc::new(crate::ftl::parse(ftl.to_owned()).0);
     let cache = markdown_cache_from_resources(std::slice::from_ref(&resource));
     let entry = cache.messages.get(id)?;
     let locale: unic_langid::LanguageIdentifier = "en".parse().ok()?;
-    let mut bundle = ConcurrentBundle::new_concurrent(vec![locale]);
+    let mut bundle = Bundle::new(&locale);
     let _ = bundle.add_resource(resource);
     let text = translate(&bundle, id, Some(args_json)).ok()?;
     substitute(entry, &text)
@@ -683,20 +645,15 @@ fn marker_in_live_position(html: &str) -> bool {
 
 #[cfg(test)]
 fn markdown_cache(sources: &[String]) -> MarkdownCache {
-    let resources: Vec<Arc<FluentResource>> = sources
+    let resources: Vec<Arc<Resource>> = sources
         .iter()
-        .map(|source| {
-            Arc::new(match FluentResource::try_new(source.clone()) {
-                Ok(resource) => resource,
-                Err((resource, _errors)) => resource,
-            })
-        })
+        .map(|source| Arc::new(crate::ftl::parse(source.clone()).0))
         .collect();
     markdown_cache_from_resources(&resources)
 }
 
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
-fn markdown_cache_from_resources(resources: &[Arc<FluentResource>]) -> MarkdownCache {
+fn markdown_cache_from_resources(resources: &[Arc<Resource>]) -> MarkdownCache {
     use fluent_syntax::ast::Expression;
     use fluent_syntax::ast::InlineExpression;
     use fluent_syntax::ast::PatternElement;
@@ -707,7 +664,7 @@ fn markdown_cache_from_resources(resources: &[Arc<FluentResource>]) -> MarkdownC
     // the second).
     let mut seen: std::collections::HashSet<String> = Default::default();
     for resource in resources {
-        for entry in resource.entries() {
+        for entry in &resource.body {
             let fluent_syntax::ast::Entry::Message(message) = entry else {
                 continue;
             };
@@ -785,13 +742,13 @@ fn markdown_cache_from_resources(resources: &[Arc<FluentResource>]) -> MarkdownC
 
 /// `inert`: string values are also made inert for a Markdown conversion
 /// (`inert_markdown`, the per-value path).
-fn parse_args(json: &str, inert: bool) -> Result<FluentArgs<'static>, String> {
+fn parse_args(json: &str, inert: bool) -> Result<Args<'static>, String> {
     let serde_json::Value::Object(map) =
         crate::template::parse_attribute_json(json).map_err(|err| err.to_string())?
     else {
         return Err("expected a JSON object".to_owned());
     };
-    let mut args = FluentArgs::new();
+    let mut args = Args::new();
     for (key, value) in map {
         match value {
             serde_json::Value::Number(number) => match number.as_f64() {
@@ -836,11 +793,11 @@ fn escape_html(text: &str) -> String {
 impl crate::tpl::FluentLookup for LocaleBundle {
     fn format(&self, id: &str, args: &[(&str, crate::tpl::FluentArg<'_>)]) -> Option<String> {
         let format_raw = |inert: bool| -> Option<String> {
-            let mut fluent_args = FluentArgs::new();
+            let mut fluent_args = Args::new();
             for &(key, value) in args {
                 match value {
                     crate::tpl::FluentArg::Str(s) => fluent_args.set(key, escape_arg(s, inert)),
-                    crate::tpl::FluentArg::Int(n) => fluent_args.set(key, n),
+                    crate::tpl::FluentArg::Int(n) => fluent_args.set(key, n as f64),
                     crate::tpl::FluentArg::Float(n) => {
                         if !n.is_finite() {
                             return None;

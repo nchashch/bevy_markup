@@ -151,33 +151,29 @@ struct FuzzFluent;
 impl crate::tpl::FluentLookup for FuzzFluent {
     fn format(&self, id: &str, args: &[(&str, crate::tpl::FluentArg<'_>)]) -> Option<String> {
         use std::sync::OnceLock;
-        static BUNDLE: OnceLock<fluent::concurrent::FluentBundle<fluent::FluentResource>> =
-            OnceLock::new();
+        static BUNDLE: OnceLock<crate::ftl::Bundle> = OnceLock::new();
         let bundle = BUNDLE.get_or_init(|| {
             let locale: unic_langid::LanguageIdentifier = "en-US".parse().unwrap();
-            let mut b = fluent::concurrent::FluentBundle::new_concurrent(vec![locale]);
-            let res = fluent::FluentResource::try_new(
-                "k = <b>{ $a }</b> { $n }\nhp = { $who }: { $hp }\n".to_owned(),
-            )
-            .unwrap();
-            b.add_resource(res).unwrap();
-            b
+            let mut bundle = crate::ftl::Bundle::new(&locale);
+            let (resource, _) =
+                crate::ftl::parse("k = <b>{ $a }</b> { $n }\nhp = { $who }: { $hp }\n".to_owned());
+            bundle.add_resource(std::sync::Arc::new(resource));
+            bundle
         });
-        let msg = bundle.get_message(id)?;
-        let pattern = msg.value()?;
-        let mut fargs = fluent::FluentArgs::new();
+        let pattern = bundle.message(id)?.value.as_ref()?;
+        let mut fargs = crate::ftl::Args::new();
         for &(k, v) in args {
             match v {
                 crate::tpl::FluentArg::Str(s) => fargs.set(k, s),
-                crate::tpl::FluentArg::Int(n) => fargs.set(k, n),
+                crate::tpl::FluentArg::Int(n) => fargs.set(k, n as f64),
                 crate::tpl::FluentArg::Float(f) if f.is_finite() => fargs.set(k, f),
                 crate::tpl::FluentArg::Float(_) => return None,
                 crate::tpl::FluentArg::Bool(b) => fargs.set(k, if b { "true" } else { "false" }),
             }
         }
-        let mut errors = Vec::new();
-        let out = bundle.format_pattern(pattern, (!args.is_empty()).then_some(&fargs), &mut errors);
-        errors.is_empty().then(|| out.into_owned())
+        bundle
+            .format(pattern, (!args.is_empty()).then_some(&fargs))
+            .ok()
     }
 }
 
@@ -399,13 +395,16 @@ pub fn translate(ftl: &str, id: &str, args_json: &str) -> Result<String, String>
     // resource, so there is no recovery path to fuzz. The loader's safety check (ADR 0045): what it refuses never reaches
     // fluent-syntax.
     crate::ftl_check::check(ftl).map_err(|err| err.to_string())?;
-    let resource =
-        fluent::FluentResource::try_new(ftl.to_owned()).map_err(|errors| format!("{errors:?}"))?;
+    let (resource, errors) = crate::ftl::parse(ftl.to_owned());
+    if !errors.is_empty() {
+        return Err(format!("{errors:?}"));
+    }
     let locale: unic_langid::LanguageIdentifier = "en".parse().map_err(|err| format!("{err:?}"))?;
-    let mut bundle = fluent::concurrent::FluentBundle::new_concurrent(vec![locale]);
-    bundle
-        .add_resource(resource)
-        .map_err(|errors| format!("{errors:?}"))?;
+    let mut bundle = crate::ftl::Bundle::new(&locale);
+    let duplicates = bundle.add_resource(std::sync::Arc::new(resource));
+    if !duplicates.is_empty() {
+        return Err(format!("{duplicates:?}"));
+    }
     let text = crate::l10n::translate(&bundle, id, Some(args_json))?;
     // The `markdown: true` path (ADR 0020): the same source builds the
     // cache, and the formatted value substitutes into the converted HTML.

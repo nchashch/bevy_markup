@@ -30,7 +30,6 @@ fn real_entries(source: &str) -> Vec<Entry> {
 
 fn port_entries(source: &str) -> Vec<Entry> {
     let mut parser = Parser::new(source.as_bytes());
-    parser.refuse_constant_wrappers = false;
     parser.parse().expect("within the limit");
     parser.entries
 }
@@ -117,47 +116,52 @@ fn the_limit_fits_a_two_megabyte_stack() {
         .iter()
         .map(|kind| nested(kind, MAX_FTL_NESTING))
         .collect();
-    // Interleaved: a call (1 level) and a select whose variant holds a
-    // placeable (2), ending on a call, exactly at the limit. (Bare braces
-    // nest in the `braces` source; `{ { … } }` around a select's
-    // placeables is refused, `FtlCheckError::ConstantWrapper`.)
+    // Interleaved: a placeable (1 level), a call (1), a select whose
+    // variant holds a placeable (2), up to exactly the limit.
     let mut mixed = "1".to_owned();
     let mut depth = 1; // the outer `{ … }`
-    let mut step = 0;
-    while depth < MAX_FTL_NESTING {
-        if step % 2 == 1 && depth + 2 < MAX_FTL_NESTING {
-            mixed = format!("{{ $n ->\n *[other] {{ {mixed} }}\n}}");
-            depth += 2;
-        } else {
-            mixed = format!("NUMBER({mixed})");
-            depth += 1;
+    for step in 0.. {
+        let (cost, next) = match step % 3 {
+            0 => (1, format!("{{ {mixed} }}")),
+            1 => (1, format!("NUMBER({mixed})")),
+            _ => (2, format!("{{ $n ->\n *[other] {{ {mixed} }}\n}}")),
+        };
+        if depth + cost > MAX_FTL_NESTING {
+            break;
         }
-        step += 1;
+        depth += cost;
+        mixed = next;
     }
-    assert!(mixed.starts_with("NUMBER("));
+    assert!(depth >= MAX_FTL_NESTING - 1);
     sources.push(format!("x = {{ {mixed} }}\n"));
     for source in sources {
         assert_eq!(check(&source), Ok(()), "accepted");
         let formatted = std::thread::Builder::new()
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
-                let resource = fluent::FluentResource::try_new(source).ok()?;
+                // The real parser, and bevy_markup's formatter (ADR 0054).
+                let (resource, errors) = crate::ftl::parse(source);
+                assert!(errors.is_empty(), "{errors:?}");
                 let locale: unic_langid::LanguageIdentifier = "en".parse().ok()?;
-                let mut bundle = fluent::FluentBundle::new(vec![locale]);
-                bundle.add_resource(resource).ok()?;
-                let message = bundle.get_message("x")?;
-                let mut errors = Vec::new();
-                let args = fluent::FluentArgs::new();
-                Some(
-                    bundle
-                        .format_pattern(message.value()?, Some(&args), &mut errors)
-                        .into_owned(),
-                )
+                let mut bundle = crate::ftl::Bundle::new(&locale);
+                bundle.add_resource(std::sync::Arc::new(resource));
+                let pattern = bundle.message("x")?.value.as_ref()?;
+                let mut args = crate::ftl::Args::new();
+                args.set("n", 1.0);
+                Some(bundle.format(pattern, Some(&args)))
             })
             .unwrap()
             .join()
             .expect("no stack overflow");
-        assert!(formatted.is_some());
+        // Within the formatter's depth (the calls' only error: no function
+        // `F` or `NUMBER` is registered).
+        match formatted {
+            Some(Ok(_)) => {}
+            Some(Err(crate::ftl::FormatError::Unknown {
+                kind: "function", ..
+            })) => {}
+            other => panic!("{other:?}"),
+        }
     }
 }
 
@@ -385,12 +389,12 @@ fn review_0009_call_arguments_are_bounded() {
     );
 }
 
-/// A number literal's fraction digits are bounded where they're parsed:
-/// at the limit, the literal selects and formats in every position
-/// (selector, term argument, variant key, placeable); one digit more is
-/// refused before fluent-syntax parses it.
+/// A number literal's fraction digits are unbounded (ADR 0054): any
+/// length parses as fluent-syntax parses it and formats in every position
+/// (selector, term argument, variant key, placeable) — the operands keep
+/// what CLDR rules read (`ftl::Number::operands`).
 #[test]
-fn long_fractions_are_refused() {
+fn long_fractions_parse_and_format() {
     let shapes = |n: &str| {
         [
             format!("m = {{ {n} ->\n    [one] a\n   *[other] b\n }}\n"),
@@ -400,85 +404,20 @@ fn long_fractions_are_refused() {
             format!("m = {{ {n} }}\n"),
         ]
     };
-    let fraction = |digits: usize| format!("1{}.{}", "9".repeat(400), "0".repeat(digits));
-    for source in shapes(&fraction(MAX_FTL_FRACTION_DIGITS)) {
-        assert_eq!(check(&source), Ok(()), "{source}");
-        assert_eq!(port_entries(&source), real_entries(&source), "{source}");
-        let resource = fluent::FluentResource::try_new(source.clone()).expect("valid FTL");
-        let mut bundle = fluent::FluentBundle::new(vec!["en".parse().expect("locale")]);
-        bundle.add_resource(resource).expect("one resource");
-        let pattern = bundle.get_message("m").and_then(|m| m.value()).expect("m");
-        let mut errors = Vec::new();
-        let _ = bundle.format_pattern(pattern, None, &mut errors);
-    }
-    for source in shapes(&fraction(MAX_FTL_FRACTION_DIGITS + 1)) {
-        let line = source[..source.find('.').expect("a fraction")]
-            .matches('\n')
-            .count()
-            + 1;
-        assert_eq!(
-            check(&source),
-            Err(FtlCheckError::LongFraction(line)),
-            "{source}"
-        );
-    }
-}
-
-/// A placeable directly inside another, or a select on a string or number
-/// literal, is refused when its content reaches another placeable (a
-/// message or term reference, a placeable in a variant), on the line it
-/// starts; without one, or with a variable or term attribute as the
-/// selector, it stays. Every refused shape is valid FTL.
-#[test]
-fn constant_wrappers_around_placeables_are_refused() {
-    let refused = [
-        ("m = { { other } }\n", 1),
-        ("m = { { other.attr } }\n", 1),
-        ("m = { { -term } }\n", 1),
-        ("m = { { FUNC(other) } }\n", 1),
-        ("m = { { { other } } }\n", 1),
-        ("m = { 1 ->\n   *[other] {$x}\n}\n", 1),
-        ("m = { -1.5 ->\n   *[other] {\"x\"}\n}\n", 1),
-        ("m = { \"a\" ->\n    [a] {other}\n   *[b] text\n}\n", 1),
-        (
-            "a = b\nm =\n    text { $x ->\n   *[other] { { -t } }\n}\n",
-            4,
-        ),
-    ];
-    for (source, line) in refused {
-        assert!(
-            !real_entries(source)
-                .iter()
-                .any(|entry| matches!(entry, Entry::Junk(..))),
-            "valid FTL: {source}"
-        );
-        assert_eq!(
-            check(source),
-            Err(FtlCheckError::ConstantWrapper(line)),
-            "{source}"
-        );
-    }
-    let kept = [
-        "m = { { $x } }\n",
-        "m = { { \"x\" } }\n",
-        "m = { { 1 } }\n",
-        "m = { { NUMBER($x) } }\n",
-        "m = { 1 ->\n   *[other] text\n}\n",
-        "m = { \"a\" ->\n    [a] one\n   *[b] two\n}\n",
-        "m = { $x ->\n   *[other] {other}\n}\n",
-        "m = { -t.a ->\n   *[other] { -t }\n}\n",
-        "m = { NUMBER($x) ->\n   *[other] { { 1 } }\n}\n",
-        "m = { other } { -t(x: 1) }\n",
-    ];
-    for source in kept {
-        assert_eq!(check(source), Ok(()), "{source}");
-        assert_eq!(port_entries(source), real_entries(source), "{source}");
-        let source = format!("other = o\n-t = t\n    .a = a\n{source}");
-        let resource = fluent::FluentResource::try_new(source.clone()).expect("valid FTL");
-        let mut bundle = fluent::FluentBundle::new(vec!["en".parse().expect("locale")]);
-        bundle.add_resource(resource).expect("one resource");
-        let pattern = bundle.get_message("m").and_then(|m| m.value()).expect("m");
-        let mut errors = Vec::new();
-        let _ = bundle.format_pattern(pattern, None, &mut errors);
+    for digits in [19, 20, 64, 400] {
+        let number = format!("1{}.{}", "9".repeat(400), "0".repeat(digits));
+        for source in shapes(&number) {
+            assert_eq!(check(&source), Ok(()), "{source}");
+            assert_eq!(port_entries(&source), real_entries(&source), "{source}");
+            let (resource, errors) = crate::ftl::parse(source.clone());
+            assert!(errors.is_empty(), "{errors:?}");
+            let mut bundle = crate::ftl::Bundle::new(&"en".parse().expect("locale"));
+            bundle.add_resource(std::sync::Arc::new(resource));
+            let pattern = bundle
+                .message("m")
+                .and_then(|m| m.value.as_ref())
+                .expect("m");
+            assert!(bundle.format(pattern, None).is_ok(), "{source}");
+        }
     }
 }

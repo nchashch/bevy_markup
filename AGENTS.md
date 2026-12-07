@@ -62,8 +62,7 @@ never reach library users. A missing feature shows up in `cargo check --lib`.
 | `FocusEdge { entity, direction }`, `ActivateElement { entity }` | EntityEvent | no neighbour in that direction / emit the element's click signals |
 
 Re-exported crates (their types appear in the API): `tl` (the
-`astral-tl` fork, bug_0019 / UPSTREAM.md U11),
-`fluent`. Cargo features: `system_fonts` (Bevy's
+`astral-tl` fork, bug_0019 / UPSTREAM.md U11). Cargo features: `system_fonts` (Bevy's
 `system_font_discovery`), `text-input` (the editable-text widget),
 `hot-reload` (the file watcher), `svg` (`.svg` images via usvg/resvg,
 ADR 0038, in the icon subset of ADR 0051; `fuzzing` implies it), `fuzzing` (the fuzz harness),
@@ -109,12 +108,26 @@ src/
                    template syntax kept verbatim), `code_ranges`, `dedent_blocks` (ADR 0024)
   ftl_check.rs     (ADR 0045) the load-time FTL safety check: a port of fluent-syntax 0.11.1's (unchanged in 0.12.0)
                    `parse_runtime` counting nesting (`MAX_FTL_NESTING` 64, UPSTREAM U2),
-                   call width (`MAX_FTL_ARGUMENTS` 64, UPSTREAM U47), number literals'
-                   fraction digits (`MAX_FTL_FRACTION_DIGITS` 19, `Stop::LongFraction`), a
-                   placeable in a placeable or a select on a literal around references or
-                   variant placeables (`Stop::ConstantWrapper`: constant forms, counted by
-                   `Parser::reaches`), and refusing, in its string-literal path, an escape cut off by a non-ASCII byte
-                   (`Stop::BadEscape`, UPSTREAM U1; text isn't scanned, bug_0236)
+                   call width (`MAX_FTL_ARGUMENTS` 64, UPSTREAM U47), and refusing, in its
+                   string-literal path, an escape cut off by a non-ASCII byte
+                   (`Stop::BadEscape`, UPSTREAM U1; text isn't scanned, bug_0236): the
+                   parser's guard only; formatting is bevy_markup's own (`ftl/`)
+  ftl/             (ADR 0054, step 1) Fluent formatting over fluent-syntax's AST, replacing
+                   fluent-bundle: `Bundle` (messages and terms by name, separate kinds, the
+                   first duplicate kept; CLDR cardinal rules from `intl_pluralrules`, locale
+                   by fluent-langneg lookup, else English), `Bundle::format(pattern, args)`
+                   → `Result<String, FormatError>` (`resolve.rs`: fluent-bundle 0.16's order
+                   and output without isolation marks; limits are errors —
+                   `MAX_PLACEABLES` 100 per call, `MAX_FORMAT_DEPTH` 256 levels,
+                   `MAX_FORMAT_BYTES` 1 MiB written, `MAX_FORMAT_STEPS` 2²⁰; no function is
+                   registered: a call is an error, or no value as a selector/argument),
+                   `number.rs` (`Number`: `f64` `Display` padded to a literal's fraction
+                   digits; equal by value and digits; plural operands keep a fraction's
+                   last 19 digits). Two deliberate
+                   differences from fluent-bundle: a term's arguments survive a nested
+                   term reference, and `-x`/`x` are separate names. `testing/unit/ftl.rs`
+                   compares it with fluent-bundle on generated resources × args × locales
+                   (`FTL_DIFFERENTIAL_CASES`, default 3 000 resources)
 testing/
   unit/            All `#[cfg(test)]` unit test modules (`#[path]`-included from `src/`, so `src/`
                    contains production code only and `cloc ./src` measures business logic directly)
@@ -740,7 +753,9 @@ examples/assets/   the examples' content (AssetPlugin file_path; no fonts: syste
   (`checked_format`, the fueled filters, the tag limit, the formatter's item
   count). Drop the patch with the MiniJinja release that has the fixes;
   keep the five manifests in step.
-- fluent-syntax is upstream 0.12.0 (what `fluent` 0.17 requires). Three of
+- fluent-syntax is upstream 0.12.0; formatting is bevy_markup's (`src/ftl/`,
+  ADR 0054), and `fluent` 0.17 is only a dev-dependency (the formatter's
+  differential oracle and the content lint). Three of
   its bugs (still there in 0.12.0, checked 2026-11-25) are reachable from any FTL asset, and `src/ftl_check.rs` (ADR
   0045) refuses the triggering resources at load, before
   `FluentResource::try_new` (the bundle loader, the fuzz harness, the
@@ -759,7 +774,8 @@ examples/assets/   the examples' content (AssetPlugin file_path; no fonts: syste
     now allows at most `MAX_FTL_ARGUMENTS` = 64 arguments, bounding both
     the port and fluent-syntax's scan (UPSTREAM U47, ADR 0047).
   `ftl_check::tests` compares the port's entries with fluent-syntax's on
-  generated FTL and runs the real parser and resolver at the limit on 2 MB.
+  generated FTL and runs the real parser and bevy_markup's formatter at the
+  limit on 2 MB.
   The fork (`nchashch/fluent-rs` `fix/fuzzing-bugs-0.11`, proposed upstream
   from `fix/fuzzing-bugs`) was the earlier fix; on a `fluent` bump re-run
   those tests (the port follows 0.11.1, whose control flow 0.12.0 kept) and

@@ -265,6 +265,7 @@ mod css;
 pub mod custom_elements;
 pub mod focus;
 pub mod fonts;
+pub(crate) mod ftl;
 pub mod ftl_check;
 pub mod html;
 pub mod l10n;
@@ -283,7 +284,7 @@ pub mod tooltips;
 pub mod tpl;
 
 /// Dependencies whose types appear in this crate's API.
-pub use {fluent, tl};
+pub use tl;
 
 /// Everything needed to build HTML UIs: `use bevy_markup::prelude::*;`.
 pub mod prelude {

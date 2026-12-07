@@ -20,15 +20,9 @@
 //!   in this port and upstream. Calls wider than [`MAX_FTL_ARGUMENTS`]
 //!   are refused before either scan can grow quadratically.
 //!
-//! It also refuses two constant forms when their content reaches other
-//! placeables: a placeable directly inside another (`{ { … } }`) and a
-//! select on a string or number literal, around a message or term
-//! reference or a placeable in a variant. Each always shows the same
-//! text, so no translation needs them; they're refused (on any line,
-//! `FtlCheckError::ConstantWrapper`) rather than resolved.
-//!
-//! It runs once per resource load (and hot reload), before
-//! `FluentResource::try_new`.
+//! It runs once per resource load (and hot reload), before fluent-syntax
+//! parses the resource. Formatting is bevy_markup's own (`crate::ftl`,
+//! ADR 0054), with its own limits.
 
 use std::fmt;
 
@@ -42,19 +36,12 @@ pub const MAX_FTL_NESTING: usize = 64;
 /// compare each named argument to all preceding names (bug_0243).
 pub const MAX_FTL_ARGUMENTS: usize = 64;
 
-/// The most digits after a number literal's `.`: an `f64` holds about 17
-/// significant digits, so longer fractions carry nothing a translation
-/// can show or select on.
-pub const MAX_FTL_FRACTION_DIGITS: usize = 19;
-
 /// Why a resource was refused (with its 1-based line).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum FtlCheckError {
     TooDeep(usize),
     BadEscape(usize),
     TooManyArguments(usize),
-    LongFraction(usize),
-    ConstantWrapper(usize),
 }
 
 impl fmt::Display for FtlCheckError {
@@ -72,16 +59,6 @@ impl fmt::Display for FtlCheckError {
             Self::TooManyArguments(line) => write!(
                 f,
                 "line {line}: a call has more than MAX_FTL_ARGUMENTS ({MAX_FTL_ARGUMENTS}) arguments"
-            ),
-            Self::LongFraction(line) => write!(
-                f,
-                "line {line}: a number literal has more than MAX_FTL_FRACTION_DIGITS \
-                 ({MAX_FTL_FRACTION_DIGITS}) digits after its `.`"
-            ),
-            Self::ConstantWrapper(line) => write!(
-                f,
-                "line {line}: a placeable inside a placeable, or a select on a literal, \
-                 around a message, a term or more placeables (write the content without it)"
             ),
         }
     }
@@ -105,8 +82,6 @@ pub(crate) fn check(source: &str) -> Result<(), FtlCheckError> {
         Err(Stop::TooManyArguments(at)) => {
             Err(FtlCheckError::TooManyArguments(line_of(source, at)))
         }
-        Err(Stop::LongFraction(at)) => Err(FtlCheckError::LongFraction(line_of(source, at))),
-        Err(Stop::ConstantWrapper(at)) => Err(FtlCheckError::ConstantWrapper(line_of(source, at))),
         Err(Stop::Error) => unreachable!("syntax errors become Junk"),
     }
 }
@@ -120,8 +95,6 @@ pub(crate) enum Stop {
     TooDeep(usize),
     BadEscape(usize),
     TooManyArguments(usize),
-    LongFraction(usize),
-    ConstantWrapper(usize),
 }
 
 type Step<T> = std::result::Result<T, Stop>;
@@ -136,13 +109,6 @@ enum Inline {
     Placeable,
     Term { attribute: bool },
     Message { attribute: bool, id: (usize, usize) },
-}
-
-/// What `get_expression` produced.
-#[derive(Clone, Copy, PartialEq)]
-enum Expression {
-    Inline(Inline),
-    Select { selector: Inline },
 }
 
 /// A parsed entry, for the differential test against fluent-syntax.
@@ -164,15 +130,8 @@ pub(crate) struct Parser<'a> {
     ptr: usize,
     length: usize,
     depth: usize,
-    /// How many message or term references and pattern placeables were
-    /// parsed so far: grows inside a placeable whose content reaches
-    /// other placeables.
-    reaches: usize,
     #[cfg(test)]
     pub(crate) entries: Vec<Entry>,
-    /// Off in the differential tests, which compare entries past it.
-    #[cfg(test)]
-    pub(crate) refuse_constant_wrappers: bool,
 }
 
 macro_rules! fail {
@@ -188,11 +147,8 @@ impl<'a> Parser<'a> {
             ptr: 0,
             length: source.len(),
             depth: 0,
-            reaches: 0,
             #[cfg(test)]
             entries: Vec::new(),
-            #[cfg(test)]
-            refuse_constant_wrappers: true,
         }
     }
 
@@ -222,8 +178,7 @@ impl<'a> Parser<'a> {
     // ---- runtime.rs, core.rs -------------------------------------------
 
     /// `parse_runtime`; `Err` = a refusal ([`Stop::TooDeep`],
-    /// [`Stop::BadEscape`], [`Stop::TooManyArguments`],
-    /// [`Stop::LongFraction`]) and its offset.
+    /// [`Stop::BadEscape`], [`Stop::TooManyArguments`]) and its offset.
     pub(crate) fn parse(&mut self) -> Step<()> {
         self.skip_blank_block();
         while self.ptr < self.length {
@@ -384,30 +339,13 @@ impl<'a> Parser<'a> {
 
     /// After a `{`: one nesting level.
     fn get_placeable(&mut self) -> Step<()> {
-        let start = self.ptr;
-        let reaches = self.reaches;
         self.enter()?;
         self.skip_blank();
         let expression = self.get_expression()?;
         self.skip_blank_inline();
         self.expect_byte(b'}')?;
-        if matches!(
-            expression,
-            Expression::Inline(Inline::Term { attribute: true })
-        ) {
+        if matches!(expression, Some(Inline::Term { attribute: true })) {
             fail!();
-        }
-        let constant = matches!(
-            expression,
-            Expression::Inline(Inline::Placeable)
-                | Expression::Select {
-                    selector: Inline::String | Inline::Number
-                }
-        );
-        #[cfg(test)]
-        let constant = constant && self.refuse_constant_wrappers;
-        if constant && self.reaches > reaches {
-            return Err(Stop::ConstantWrapper(start));
         }
         self.depth -= 1;
         Ok(())
@@ -433,7 +371,6 @@ impl<'a> Parser<'a> {
         };
         while self.ptr < self.length {
             if self.take_byte_if(b'{') {
-                self.reaches += 1;
                 self.get_placeable()?;
                 has_value = true;
                 role = Role::Continuation;
@@ -496,14 +433,15 @@ impl<'a> Parser<'a> {
 
     // ---- expression.rs ---------------------------------------------------
 
-    fn get_expression(&mut self) -> Step<Expression> {
+    /// `None`: a select expression.
+    fn get_expression(&mut self) -> Step<Option<Inline>> {
         let expression = self.get_inline_expression(false)?;
         self.skip_blank();
         if !self.is_current_byte(b'-') || self.byte(self.ptr + 1) != Some(b'>') {
             if matches!(expression, Inline::Term { attribute: true }) {
                 fail!();
             }
-            return Ok(Expression::Inline(expression));
+            return Ok(Some(expression));
         }
         match expression {
             Inline::Message { .. } => fail!(),
@@ -522,9 +460,7 @@ impl<'a> Parser<'a> {
         }
         self.skip_blank();
         self.get_variants()?;
-        Ok(Expression::Select {
-            selector: expression,
-        })
+        Ok(None)
     }
 
     fn get_inline_expression(&mut self, only_literal: bool) -> Step<Inline> {
@@ -564,7 +500,6 @@ impl<'a> Parser<'a> {
                     self.get_identifier_unchecked();
                     let attribute = self.get_attribute_accessor()?;
                     self.get_call_arguments()?;
-                    self.reaches += 1;
                     Ok(Inline::Term { attribute })
                 } else {
                     self.ptr -= 1;
@@ -590,7 +525,6 @@ impl<'a> Parser<'a> {
                     Ok(Inline::Function)
                 } else {
                     let attribute = self.get_attribute_accessor()?;
-                    self.reaches += 1;
                     Ok(Inline::Message { attribute, id })
                 }
             }
@@ -776,11 +710,7 @@ impl<'a> Parser<'a> {
         self.take_byte_if(b'-');
         self.skip_digits()?;
         if self.take_byte_if(b'.') {
-            let start = self.ptr;
             self.skip_digits()?;
-            if self.ptr - start > MAX_FTL_FRACTION_DIGITS {
-                return Err(Stop::LongFraction(start));
-            }
         }
         Ok(())
     }

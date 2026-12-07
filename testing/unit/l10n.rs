@@ -1,5 +1,4 @@
 use super::*;
-use fluent::FluentBundle;
 use proptest::prelude::*;
 
 /// ADR 0020 Decision 3: the cached pattern's HTML substitutes the
@@ -39,14 +38,12 @@ fn markdown_substitution() {
     assert_eq!(substitute(entry, "Completely different"), None);
 }
 
-/// An en-US bundle with Fluent's default bidi isolation on (as
-/// [`LocaleBundle`]s have it).
-fn bundle(ftl: &str) -> FluentBundle<FluentResource> {
-    // The element type is inferred.
-    let mut bundle = FluentBundle::new(vec!["en-US".parse().unwrap()]);
-    bundle
-        .add_resource(FluentResource::try_new(ftl.to_owned()).unwrap())
-        .unwrap();
+/// An en-US bundle of one resource, which must parse without errors.
+fn bundle(ftl: &str) -> Bundle {
+    let (resource, errors) = crate::ftl::parse(ftl.to_owned());
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut bundle = Bundle::new(&"en-US".parse().unwrap());
+    assert!(bundle.add_resource(Arc::new(resource)).is_empty());
     bundle
 }
 
@@ -219,10 +216,7 @@ fn code_span_args_escape_once_per_value() {
         r#"<p data-l10n-id="cmd" data-l10n-args='{"cmd":"a & b","os":"linux"}'></p>"#.to_owned(),
     )
     .unwrap();
-    let resource = std::sync::Arc::new(fluent::FluentResource::try_new(source.to_owned()).unwrap());
-    let mut concurrent =
-        fluent::concurrent::FluentBundle::new_concurrent(vec!["en-US".parse().unwrap()]);
-    concurrent.add_resource(resource).unwrap();
+    let concurrent = bundle(source);
     let cache = markdown_cache(&[source.to_owned()]);
     let localized = resolve_all(dom.dom(), &concurrent, Some(&cache));
     let html = localized
@@ -248,11 +242,7 @@ fn string_args_cannot_inject_markdown_on_the_per_value_path() {
         let args = args.replace('&', "&amp;").replace('\'', "&#39;");
         let page = format!("<p data-l10n-id=\"{id}\" data-l10n-args='{args}'></p>");
         let dom = crate::template::HtmlDocument::parse(page).unwrap();
-        let resource =
-            std::sync::Arc::new(fluent::FluentResource::try_new(source.to_owned()).unwrap());
-        let mut concurrent =
-            fluent::concurrent::FluentBundle::new_concurrent(vec!["en-US".parse().unwrap()]);
-        concurrent.add_resource(resource).unwrap();
+        let concurrent = bundle(source);
         let localized = resolve_all(
             dom.dom(),
             &concurrent,
@@ -313,11 +303,7 @@ fn string_args_cannot_inject_markdown_on_the_per_value_path() {
 fn string_args_cannot_inject_markup_on_the_per_value_path() {
     let run = |source: &str, page: &str| {
         let dom = crate::template::HtmlDocument::parse(page.to_owned()).unwrap();
-        let resource =
-            std::sync::Arc::new(fluent::FluentResource::try_new(source.to_owned()).unwrap());
-        let mut concurrent =
-            fluent::concurrent::FluentBundle::new_concurrent(vec!["en-US".parse().unwrap()]);
-        concurrent.add_resource(resource).unwrap();
+        let concurrent = bundle(source);
         let localized = resolve_all(
             dom.dom(),
             &concurrent,
@@ -536,10 +522,8 @@ fn marker_in_live_position_detects_trailing_escaped_gt() {
 fn fluent_lookup_unwraps_single_markdown_paragraph() {
     use crate::tpl::{FluentArg, FluentLookup};
     let ftl = "single = Hello **{ $name }**!\nmulti =\n    First para.\n\n    Second para.\n";
-    let locale: LanguageIdentifier = "en".parse().unwrap();
-    let mut concurrent = ConcurrentBundle::new_concurrent(vec![locale]);
-    let res = Arc::new(FluentResource::try_new(ftl.to_owned()).unwrap());
-    concurrent.add_resource(Arc::clone(&res)).unwrap();
+    let res = Arc::new(crate::ftl::parse(ftl.to_owned()).0);
+    let concurrent = bundle(ftl);
     let lb = LocaleBundle(Arc::new(BundleState {
         bundle: concurrent,
         markdown: Some(markdown_cache_from_resources(&[res])),
@@ -617,10 +601,7 @@ fn substitution_anchors_on_both_ends() {
 #[test]
 fn fluent_lookup_takes_numbers() {
     use crate::tpl::{FluentArg, FluentLookup};
-    let locale: LanguageIdentifier = "en".parse().unwrap();
-    let mut concurrent = ConcurrentBundle::new_concurrent(vec![locale]);
-    let res = Arc::new(FluentResource::try_new("n = { $x }\n".to_owned()).unwrap());
-    concurrent.add_resource(Arc::clone(&res)).unwrap();
+    let concurrent = bundle("n = { $x }\n");
     let lb = LocaleBundle(Arc::new(BundleState {
         bundle: concurrent,
         markdown: None,
