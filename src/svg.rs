@@ -269,6 +269,11 @@ pub(crate) enum SvgError {
     TooManyReferences {
         max: usize,
     },
+    /// A `style` attribute longer than [`MAX_STYLE_BYTES`](crate::svg_bounds::MAX_STYLE_BYTES).
+    StyleTooLong {
+        len: usize,
+        max: usize,
+    },
     /// A path reaches farther from the image than [`MAX_SVG_EXTENT`].
     TooFarOut {
         extent: f32,
@@ -310,8 +315,8 @@ impl fmt::Display for SvgError {
             Self::TooLarge { work, max } => write!(
                 f,
                 "expands too far to convert (estimated work {work}, limit {max}): \
-                 reduce its <use> copies, the shapes inheriting a gradient, or its \
-                 arcs' radii"
+                 reduce its <use> copies, the shapes inheriting a gradient, its \
+                 arcs' radii or its style attributes"
             ),
             Self::ReferenceCycle => {
                 write!(
@@ -323,6 +328,11 @@ impl fmt::Display for SvgError {
             Self::TooManyReferences { max } => {
                 write!(f, "more than {max} url(#…)/href references")
             }
+            Self::StyleTooLong { len, max } => write!(
+                f,
+                "a style attribute is {len} bytes long (limit {max}): move its \
+                 declarations into presentation attributes"
+            ),
             Self::TooFarOut { extent, max } => write!(
                 f,
                 "draws too far outside the image (a path reaches {extent:.0} px from it at \
@@ -508,8 +518,10 @@ pub(crate) const ALLOWED_ELEMENTS: [&str; 20] = [
     "metadata",
 ];
 
-/// Refuses a document with an SVG element outside [`ALLOWED_ELEMENTS`], or
-/// a `filter` property other than `none` (as an attribute or in `style`):
+/// Refuses a document with an SVG element outside [`ALLOWED_ELEMENTS`], a
+/// `style` attribute longer than [`svg_bounds::MAX_STYLE_BYTES`] (before
+/// reading any), or a `filter` property other than `none` (as an attribute
+/// or in `style`):
 /// usvg turns CSS filter functions (`blur()`, `drop-shadow()`) into filters
 /// with no `<filter>` element. Elements in other namespaces (an editor's
 /// own, such as Inkscape's) are skipped: usvg ignores them. An element in
@@ -526,6 +538,13 @@ fn check_subset(document: &roxmltree::Document) -> Result<(), SvgError> {
             match attribute.name() {
                 "filter" if attribute.value().trim() != "none" => return Err(filter()),
                 "style" => {
+                    let len = attribute.value().len();
+                    if len > svg_bounds::MAX_STYLE_BYTES {
+                        return Err(SvgError::StyleTooLong {
+                            len,
+                            max: svg_bounds::MAX_STYLE_BYTES,
+                        });
+                    }
                     for declaration in simplecss::DeclarationTokenizer::from(attribute.value()) {
                         if declaration.name == "filter" && declaration.value.trim() != "none" {
                             return Err(filter());

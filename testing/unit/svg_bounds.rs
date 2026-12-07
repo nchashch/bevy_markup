@@ -466,3 +466,58 @@ fn arc_sweeps_by_quarter() {
     assert_eq!(whole(1e7), 1e7 + 10.0);
     assert_eq!(whole(0.5), 1.0);
 }
+
+/// A `style` attribute costs its length² / 256 per instance (on any
+/// element, a stop included) and fails past `MAX_STYLE_BYTES`, before
+/// its declarations are read.
+#[test]
+fn style_attributes_are_charged_and_capped() {
+    let style = |len: usize| format!("fill:red{}", " ".repeat(len - 8));
+    let squares = |len: usize| (len * len).div_ceil(256) as u64;
+    let work = |len: usize, uses: usize| {
+        let body = format!(
+            "<defs><g id='g'><circle r='10' style='{}'/></g></defs>{}",
+            style(len),
+            "<use href='#g'/>".repeat(uses)
+        );
+        measured(&body).work
+    };
+    for len in [8, 9, 100, 1000, MAX_STYLE_BYTES] {
+        for uses in [0, 3] {
+            // The `<defs>` copy and one per `<use>`.
+            let instances = 1 + uses as u64;
+            assert_eq!(
+                work(len, uses) - work(8, uses),
+                instances * (squares(len) - squares(8)),
+                "{len} bytes, {uses} uses"
+            );
+        }
+    }
+    let stop = |len: usize| {
+        measured(&format!(
+            "<linearGradient id='p'><stop style='{}'/></linearGradient>",
+            style(len)
+        ))
+        .work
+    };
+    assert_eq!(stop(1000) - stop(8), squares(1000) - squares(8));
+
+    let source = |len: usize| {
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg'><rect width='1' height='1' style='{}'/></svg>",
+            style(len)
+        )
+    };
+    for (len, ok) in [(MAX_STYLE_BYTES, true), (MAX_STYLE_BYTES + 1, false)] {
+        let source = source(len);
+        let document = roxmltree::Document::parse(&source).expect("xml");
+        match bounds(&document, MAX_REFERENCES) {
+            Ok(_) => assert!(ok, "{len} bytes accepted"),
+            Err(SvgError::StyleTooLong { len: got, max }) => {
+                assert!(!ok, "{len} bytes refused");
+                assert_eq!((got, max), (len, MAX_STYLE_BYTES));
+            }
+            Err(err) => panic!("{len} bytes: {err}"),
+        }
+    }
+}

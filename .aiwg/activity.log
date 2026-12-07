@@ -83,3 +83,4 @@
 ## [2026-12-01 08:12] update | measure_window_heights unit tests: all 40 measurement mutants caught; window.rs survivors 58 -> 7
 ## [2026-12-01 09:15] update | Arc sweep tests; build mutation groups now enable svg (their inline-svg paths were untestable without it)
 ## [2026-12-01 09:41] update | Pinned reuse/change-tick bookkeeping in tests; ~30 more build/interaction/svg survivors caught; five still unexplained
+## [2026-12-07 08:29] update | Load-time guards: FTL constant wrappers (a placeable in a placeable, a select on a literal) around references or variant placeables are refused; SVG style attributes are capped at 2048 bytes before any is read and charged length²/256 work per instance. Fuzz findings of nightly runs 47018542316..47646319493 replay clean.

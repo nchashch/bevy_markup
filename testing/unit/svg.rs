@@ -759,18 +759,21 @@ fn markup_from_entities_counts_toward_the_depth() {
 
 #[test]
 fn reference_fan_out_is_bounded() {
-    // A group naming 2000 gradients, inherited by 1000 shapes: 2·10⁶
-    // inherited entries.
-    let names: String = (0..2000).map(|i| format!("fill: url(#g{i});")).collect();
+    // 20 nested groups naming 100 gradients each (a `style` within
+    // `MAX_STYLE_BYTES`), inherited by 1000 shapes: 2·10⁶ inherited
+    // entries.
     let defs: String = (0..2000)
         .map(|i| format!("<linearGradient id='g{i}'/>"))
         .collect();
-    let rects = "<rect/>".repeat(1000);
-    let source = svg(
-        8,
-        8,
-        &format!("<defs>{defs}</defs><g style='{names}'>{rects}</g>"),
-    );
+    let mut content = "<rect/>".repeat(1000);
+    for group in 0..20 {
+        let names: String = (group * 100..(group + 1) * 100)
+            .map(|i| format!("fill: url(#g{i});"))
+            .collect();
+        assert!(names.len() <= crate::svg_bounds::MAX_STYLE_BYTES);
+        content = format!("<g style='{names}'>{content}</g>");
+    }
+    let source = svg(8, 8, &format!("<defs>{defs}</defs>{content}"));
     assert!(matches!(
         draw(&source),
         Err(SvgError::TooManyReferences { .. })
@@ -1735,4 +1738,31 @@ fn the_walks_count_every_nesting_level() {
         threshold(&|d| cost(&clipped_twice, d)),
         Some(MAX_COST_DEPTH - 4)
     );
+}
+
+/// The loader refuses a `style` attribute longer than `MAX_STYLE_BYTES`
+/// before reading its declarations (the subset check is the first to read
+/// them: the refusal wins over the `filter` it holds), and draws one at
+/// the limit.
+#[test]
+fn long_style_attributes_are_refused_unread() {
+    let max = crate::svg_bounds::MAX_STYLE_BYTES;
+    let style =
+        |len: usize, tail: &str| format!("fill:red;{}{tail}", " ".repeat(len - 9 - tail.len()));
+    let shape = |style: String| {
+        svg(
+            8,
+            8,
+            &format!("<rect width='8' height='8' style='{style}'/>"),
+        )
+    };
+    assert!(draw(&shape(style(max, ""))).is_ok());
+    assert!(matches!(
+        draw(&shape(style(max, "filter:blur(1)"))),
+        Err(SvgError::Unsupported(_))
+    ));
+    match draw(&shape(style(max + 1, "filter:blur(1)"))) {
+        Err(SvgError::StyleTooLong { len, max: limit }) => assert_eq!((len, limit), (max + 1, max)),
+        other => panic!("{:?}", other.map(|raster| raster.cost)),
+    }
 }

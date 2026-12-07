@@ -61,6 +61,16 @@ const SEGMENT_WORK: u64 = 4;
 /// of all its cubics, then hands them out with `Vec::remove(0)`, each
 /// moving the rest (UPSTREAM U22): ~0.18 ns per square, a fifth of this.
 const ARC_SQUARE_WORK: f64 = 1.0 / 64.0;
+/// The longest `style` attribute a document may hold (a longer one fails
+/// the load before any of it is read): an icon's is tens of bytes, an
+/// editor's a few hundred. [`bounds`] reads every declaration the way usvg
+/// does, before it knows the work, so this keeps the check itself cheap.
+pub(crate) const MAX_STYLE_BYTES: usize = 2048;
+/// Work per (byte of a `style` attribute)², per instance: usvg reads an
+/// element's `style` again for every instance, and in the worst case
+/// measured (a value of unitless numbers) that costs ~11 ms per copy of
+/// 8 KB in release, ~1/350 unit per byte².
+const STYLE_SQUARE_WORK: f64 = 1.0 / 256.0;
 /// Work of one gradient stop instance (~2 ns in release when an inherited
 /// gradient's stops are copied per shape; one unit, generously).
 const STOP_WORK: u64 = 1;
@@ -226,6 +236,12 @@ impl<'a, 'input> Graph<'a, 'input> {
             for attribute in element.attributes() {
                 declarations.push((attribute.name(), attribute.value()));
                 if attribute.name() == "style" {
+                    if attribute.value().len() > MAX_STYLE_BYTES {
+                        return Err(SvgError::StyleTooLong {
+                            len: attribute.value().len(),
+                            max: MAX_STYLE_BYTES,
+                        });
+                    }
                     for declaration in simplecss::DeclarationTokenizer::from(attribute.value()) {
                         declarations.push((declaration.name, declaration.value));
                     }
@@ -406,8 +422,8 @@ impl<'a, 'input> Graph<'a, 'input> {
         Ok(())
     }
 
-    /// The work of one instance of element `i`: its conversion and, for a
-    /// shape, its path segments.
+    /// The work of one instance of element `i`: its conversion, its
+    /// `style` attributes and, for a shape, its path segments.
     fn shape_work(&self, i: usize, font: f64, view: f64) -> u64 {
         let element = &self.elements[i];
         let largest = |names: &[&str]| {
@@ -436,12 +452,21 @@ impl<'a, 'input> Graph<'a, 'input> {
         // `as` saturates (and maps NaN to 0, which the arcs never produce:
         // `quarter_arc` and `arc_curves` turn NaN into infinity).
         let segments = segments.ceil() as u64;
+        let style = element
+            .attributes()
+            .filter(|attribute| attribute.name() == "style")
+            .map(|attribute| {
+                let len = attribute.value().len() as f64;
+                (len * len * STYLE_SQUARE_WORK).ceil() as u64
+            })
+            .fold(0u64, u64::saturating_add);
         if self.kinds[i] == Kind::Stop {
-            return STOP_WORK;
+            return STOP_WORK.saturating_add(style);
         }
         ELEMENT_WORK
             .saturating_add(segments.saturating_mul(SEGMENT_WORK))
             .saturating_add((squares * ARC_SQUARE_WORK).ceil() as u64)
+            .saturating_add(style)
     }
 
     /// The longest weighted path and the total work, over a topological

@@ -110,8 +110,10 @@ src/
   ftl_check.rs     (ADR 0045) the load-time FTL safety check: a port of fluent-syntax 0.11.1's (unchanged in 0.12.0)
                    `parse_runtime` counting nesting (`MAX_FTL_NESTING` 64, UPSTREAM U2),
                    call width (`MAX_FTL_ARGUMENTS` 64, UPSTREAM U47), number literals'
-                   fraction digits (`MAX_FTL_FRACTION_DIGITS` 19, `Stop::LongFraction`), and
-                   refusing, in its string-literal path, an escape cut off by a non-ASCII byte
+                   fraction digits (`MAX_FTL_FRACTION_DIGITS` 19, `Stop::LongFraction`), a
+                   placeable in a placeable or a select on a literal around references or
+                   variant placeables (`Stop::ConstantWrapper`: constant forms, counted by
+                   `Parser::reaches`), and refusing, in its string-literal path, an escape cut off by a non-ASCII byte
                    (`Stop::BadEscape`, UPSTREAM U1; text isn't scanned, bug_0236)
 testing/
   unit/            All `#[cfg(test)]` unit test modules (`#[path]`-included from `src/`, so `src/`
@@ -190,7 +192,9 @@ testing/
                    simplifier, each arc's cubics by kurbo's arithmetic (bug_0190, U22), and a
                    `drift` bound on how far the simplifier's point is from the exact one after
                    a huge-radius arc (reset by absolute coordinates; bug_0254); a run of more
-                   than `MAX_CLOSE_RUN` 64 closes refuses the path; shape
+                   than `MAX_CLOSE_RUN` 64 closes refuses the path; each `style` attribute
+                   costs its length² / 256 per instance (measured: usvg reads it per copy)
+                   and one over `MAX_STYLE_BYTES` refuses the document; shape
                    radii resolve like usvg's `convert_length` (`em` against the inherited
                    font-size, `%` against the inherited viewport). One unit ≈ 60 ns of release
                    conversion (ADR 0040 §3)
@@ -199,7 +203,8 @@ testing/
                    `check_subset`: an SVG-namespace element outside `ALLOWED_ELEMENTS` (shapes,
                    paths, `g`/`defs`/`symbol`/`use`/`a`, gradients and stops, `clipPath`,
                    `title`/`desc`/`metadata`) or a `filter` property other than `none` (attribute
-                   or `style`) → `Unsupported` → `svg_bounds::bounds`: depth ≤ 256, work ≤
+                   or `style`) → `Unsupported`; a `style` attribute over `MAX_STYLE_BYTES`
+                   2048 → `StyleTooLong`, before any declaration is read → `svg_bounds::bounds`: depth ≤ 256, work ≤
                    `MAX_SVG_WORK` 2²³ (`Limits::work`; the fuzz harness uses 1/16) →
                    `usvg::Tree::from_xmltree` on the same document → `check_tree`: a filter,
                    mask, pattern, text or image node that got past refuses too, and a stroked

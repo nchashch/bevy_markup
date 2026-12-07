@@ -8,6 +8,18 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** an FTL resource fails to load when a placeable directly
+  inside another (`{ { … } }`) or a select on a string or number literal
+  (`{ 1 -> … }`) wraps a message or term reference or a placeable in a
+  variant. Both always show the same text: write the content without the
+  wrapper.
+- **Breaking:** an SVG with a `style` attribute longer than 2048 bytes
+  fails to load (`svg_bounds::MAX_STYLE_BYTES`), and each `style`
+  attribute counts toward the conversion work limit by its length, per
+  copy (`<use>`). Move long declarations into presentation attributes.
+
 ## [0.9.0] - 2026-12-01
 
 **Upgrading from 0.8** (details in the entries below):
