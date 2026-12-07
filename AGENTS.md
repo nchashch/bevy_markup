@@ -566,7 +566,7 @@ scripts/
                      maintainer's key, replay the crashing inputs with CI's limits (`-timeout=10
                      -rss_limit_mb=3072`), group them by signature (an input that finishes but
                      takes over `TRIAGE_SLOW_MS`, 1 s, is "slow" — not for `svg`, whose target
-                     times each stage itself and whose replays include its ~1.5 s calibration;
+                     times each stage itself and whose slow replays include its ~1.5 s calibration;
                      its timing panics group by stage, "the parse ran past its prediction"),
                      list each input's time and
                      peak memory in `results.tsv`, archive new signatures in
@@ -583,7 +583,10 @@ fuzz/
                      ASan slows declaration reading far more than conversion) and the cost
                      estimate predict at rates the process measures once on reference
                      documents (`SvgRates`, ~1.5 s: the instrumentation and load slow those
-                     alike) and fails one past 10× its prediction + 25 ms, fastest of three
+                     alike; measured only once a stage takes over 25 ms, below which none can
+                     fail — AFL runs every input in a fresh process, and calibrating each one
+                     timed out its dry run, Nightly 47830672027) and fails one past 10× its
+                     prediction + 25 ms, fastest of three
                      passes (a refusal is credited each `style` read once); every panic aborts, tiny-skia's included —
                      resvg's turbulence overflow, U20, was excused until ADR 0051 refused
                      filters)

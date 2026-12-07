@@ -122,8 +122,9 @@ for dir in "$inbox"/*/; do
         # A slow input that finishes is a finding too: on the runner, under
         # ASan and four workers, it crossed the limit (Nightly 45740232198:
         # 78 such inputs, 3–94 s locally, all real).
-        # Not for svg: its replay time includes the target's calibration
-        # (~1.5 s under ASan, once per process), and the target itself
+        # Not for svg: a slow input's replay time includes the target's
+        # calibration (~1.5 s under ASan, once per process, for an input
+        # with a stage over 25 ms), and the target itself
         # fails an input that runs past its prediction.
         if [ "$target" != svg ] && [ "$sig" = "does not reproduce" ] && [ "${ms:-0}" -ge "$slow_ms" ]; then
             sig="$target: slow (over ${slow_ms} ms, no crash)"

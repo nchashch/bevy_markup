@@ -854,10 +854,20 @@ fn svg_rates() -> SvgRates {
 
 static SVG_RATES: std::sync::OnceLock<SvgRates> = std::sync::OnceLock::new();
 
+/// Whether some stage of `sample` took longer than `SVG_FLOOR`: every
+/// allowance is at least that, so a sample within it never overruns,
+/// whatever the rates.
+fn svg_may_overrun(sample: &SvgSample) -> bool {
+    sample.parse > SVG_FLOOR || sample.draw > SVG_FLOOR
+}
+
 /// The `svg` fuzz target, shared by every driver: [`svg`] on inputs up to
 /// 64 KiB, each stage timed against what the bounds' work and the cost
 /// estimate predict for this input at this process's measured rates
-/// ([`SvgRates`], calibrated once). A stage past `SVG_SLACK` × its
+/// ([`SvgRates`], calibrated once, the first time a stage takes longer
+/// than `SVG_FLOOR`: below it no stage can overrun, so most inputs never
+/// wait for the ~1 s calibration — AFL, test-fuzz's driver, runs each
+/// input in a fresh process). A stage past `SVG_SLACK` × its
 /// prediction (fastest of `SVG_PASSES`) means a model missed a cost (or a
 /// step is superlinear) and panics here instead of passing as a refusal.
 /// Instrumentation and load slow the references alike, so a slow build
@@ -867,9 +877,12 @@ pub fn svg_target(data: &[u8]) {
     if data.len() > 64 * 1024 {
         return;
     }
-    let rates = *SVG_RATES.get_or_init(svg_rates);
     let mut sample = SvgSample::default();
     let outcome = svg_pass(data, &mut sample);
+    if !svg_may_overrun(&sample) {
+        return;
+    }
+    let rates = *SVG_RATES.get_or_init(svg_rates);
     for _ in 1..SVG_PASSES {
         if svg_overrun(&rates, &sample).is_none() {
             return;
@@ -965,7 +978,7 @@ pub fn svg_prepare_inline(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod svg_tests {
-    use super::{SVG_FLOOR, SVG_SLACK, SvgRates, SvgSample, svg_overrun};
+    use super::{SVG_FLOOR, SVG_SLACK, SvgRates, SvgSample, svg_may_overrun, svg_overrun};
     use std::time::Duration;
 
     fn svg(body: &str) -> String {
@@ -1003,6 +1016,44 @@ mod svg_tests {
         assert!(over.starts_with("the parse took"), "{over}");
         let over = svg_overrun(&rates, &sample(0, ns(draw) + 1)).expect("draw over");
         assert!(over.starts_with("the draw took"), "{over}");
+    }
+
+    /// A sample whose stages all finish within `SVG_FLOOR` never overruns,
+    /// at any rates (so the target skips calibrating for it); one past it
+    /// may.
+    #[test]
+    fn samples_within_the_floor_never_overrun() {
+        let slowest = SvgRates {
+            base_parse: 0.0,
+            base_draw: 0.0,
+            byte: 0.0,
+            work: 0.0,
+            style: 0.0,
+            cost: 0.0,
+        };
+        let within = SvgSample {
+            bytes: 1 << 16,
+            work: 1 << 20,
+            style: 1 << 20,
+            cost: 1 << 20,
+            parse: SVG_FLOOR,
+            draw: SVG_FLOOR,
+        };
+        assert!(!svg_may_overrun(&within));
+        assert_eq!(svg_overrun(&slowest, &within), None);
+        for past in [
+            SvgSample {
+                parse: SVG_FLOOR + Duration::from_nanos(1),
+                ..within
+            },
+            SvgSample {
+                draw: SVG_FLOOR + Duration::from_nanos(1),
+                ..within
+            },
+        ] {
+            assert!(svg_may_overrun(&past));
+            assert!(svg_overrun(&slowest, &past).is_some());
+        }
     }
 
     /// The references measure every rate: none falls back to the minimum,
