@@ -71,5 +71,6 @@ as `[INFERENCE]`.
 | [0051](./0051-svg-icon-subset.md) | SVG is drawn in an icon subset; filters, masks, patterns, markers, text and style sheets are refused | Accepted |
 | [0052](./0052-patched-minijinja-until-upstream-releases.md) | MiniJinja is patched in this repository until upstream releases the fixes; bevy_markup keeps its own checks | Accepted |
 | [0053](./0053-own-bounded-template-engine-with-fluent.md) | Own a small, bounded template engine with first-class Fluent instead of MiniJinja | Proposed |
+| [0054](./0054-own-fluent-parser-and-formatter.md) | Parse and format Fluent in bevy_markup; fluent-rs is removed | Proposed |
 
 Add new records to this index in the same commit that adds the file.
