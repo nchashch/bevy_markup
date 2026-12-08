@@ -224,7 +224,7 @@ testing/
   svg.rs           (`svg` feature, ADR 0038; the icon subset, ADR 0051) `.svg` → `Image` loader:
                    `parse`/`parse_within` (`parse_xml`: roxmltree once, as usvg configures it,
                    after `entity_expansion_bound` — every `&` × 256 × the longest DTD entity
-                   value — is within `MAX_SVG_ENTITY_EXPANSION` 4 MiB, else `EntityExpansion`;
+                   value, a linear scan, bug_0273 — is within `MAX_SVG_ENTITY_EXPANSION` 4 MiB, else `EntityExpansion`;
                    at most 2²⁰ nodes →
                    `check_subset`: an SVG-namespace element outside `ALLOWED_ELEMENTS` (shapes,
                    paths, `g`/`defs`/`symbol`/`use`/`a`, gradients and stops, `clipPath`,

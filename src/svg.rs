@@ -542,30 +542,53 @@ const MAX_XML_NODES: u32 = 1 << 20;
 
 /// An upper bound on what `text`'s internal DTD entities can expand to:
 /// every `&` taken as a reference, each expanding to at most 256 entity
-/// values, each as long as the longest value declared. 0 without an
-/// entity declaration.
+/// values, each as long as the longest value declared. 0 without a
+/// reference or an entity declaration.
+///
+/// Linear in the text: each declaration's value is the first quoted
+/// string after it, and the searches for quotes only move forward (a
+/// search per declaration from where it starts made a text of unquoted
+/// declarations quadratic, bug_0273).
 pub(crate) fn entity_expansion_bound(text: &str) -> u64 {
     const DECLARATION: &str = "<!ENTITY";
-    if !text.contains(DECLARATION) {
+    let references = text.bytes().filter(|&b| b == b'&').count() as u64;
+    if references == 0 || !text.contains(DECLARATION) {
         return 0;
     }
+    let bytes = text.as_bytes();
+    // The first position at or after `from` holding a byte `is` accepts
+    // (the length if none). `found` keeps the last answer: `from` never
+    // decreases between calls, so no byte is searched twice.
+    let seek = |found: &mut Option<usize>, from: usize, is: &dyn Fn(u8) -> bool| -> usize {
+        if let Some(at) = *found
+            && at >= from
+        {
+            return at;
+        }
+        let at = bytes[from..]
+            .iter()
+            .position(|&b| is(b))
+            .map_or(bytes.len(), |i| from + i);
+        *found = Some(at);
+        at
+    };
+    let (mut any_quote, mut double, mut single) = (None, None, None);
     let mut longest = 0;
-    let mut rest = text;
-    while let Some(at) = rest.find(DECLARATION) {
-        rest = &rest[at + DECLARATION.len()..];
+    let mut start = 0;
+    while let Some(at) = text[start..].find(DECLARATION) {
+        start += at + DECLARATION.len();
         // The value is the first quoted string; unclosed, it runs to the
         // end (an over-estimate either way).
-        let length = match rest.find(['"', '\'']) {
-            Some(open) => {
-                let quote = rest.as_bytes()[open] as char;
-                let value = &rest[open + 1..];
-                value.find(quote).unwrap_or(value.len())
-            }
-            None => rest.len(),
+        let open = seek(&mut any_quote, start, &|b| b == b'"' || b == b'\'');
+        let length = if open == bytes.len() {
+            bytes.len() - start
+        } else if bytes[open] == b'"' {
+            seek(&mut double, open + 1, &|b| b == b'"') - (open + 1)
+        } else {
+            seek(&mut single, open + 1, &|b| b == b'\'') - (open + 1)
         };
         longest = longest.max(length);
     }
-    let references = text.bytes().filter(|&b| b == b'&').count() as u64;
     references
         .saturating_mul(256)
         .saturating_mul(longest as u64)

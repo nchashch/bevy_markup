@@ -308,6 +308,7 @@ immediately paid for themselves; bug_0006–0007: the Fluent oracle; bug_0008–
 | [bug_0265](bug_0265.md) | String-input filters and ordering comparisons walk shared nested tuples without fuel | `src/template.rs`; minijinja (U66) | high (DoS) | open | cargo-fuzz `html`, Nightly 46129290740, 2026-11-28 |
 | [bug_0269](bug_0269.md) | The SVG reference scan is quadratic on unterminated `url(` fragments | `src/svg_bounds.rs` | high (DoS) | fixed | cargo-fuzz/honggfuzz `svg`, Nightly 47808346214, 2026-12-07 |
 | [bug_0272](bug_0272.md) | The SVG render-cost estimate undercharges hairline strokes | `src/svg.rs` | medium | fixed | cargo-fuzz `svg`, Nightly 47830672027, 2026-12-07 |
+| [bug_0273](bug_0273.md) | The SVG entity-expansion bound is quadratic in unquoted declarations | `src/svg.rs` | high (DoS) | fixed | honggfuzz `svg`, Nightly 48025455039, 2026-12-08 |
 
 ## Discovery session metadata: bug_0265 (2026-11-28)
 

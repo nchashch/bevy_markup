@@ -1850,3 +1850,71 @@ fn entity_expansion_is_bounded_before_parsing() {
     // An unclosed value counts to the end of the text.
     assert!(entity_expansion_bound("<!ENTITY e \"abc & &") >= 2 * 256 * 5);
 }
+
+/// The entity bound's scan is linear: a text of declarations whose values
+/// never open (no quote after them) scanned to its end once per
+/// declaration (bug_0273: 8 KB of `<!ENTITY e [` took ~35 ms in the fuzz
+/// build). N vs 4N declarations, best of three, at most 8× (16× before).
+#[test]
+fn entity_expansion_bound_stays_linear() {
+    use std::time::{Duration, Instant};
+    let text = |count: usize| format!("<!DOCTYPE svg [{}&", "<!ENTITY e184PE7g [".repeat(count));
+    let best = |text: &str| -> Duration {
+        (0..3)
+            .map(|_| {
+                let start = Instant::now();
+                std::hint::black_box(entity_expansion_bound(std::hint::black_box(text)));
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (small, large) = (text(5_000), text(20_000));
+    let (small_time, large_time) = (best(&small), best(&large));
+    assert!(
+        large_time < small_time * 8 + Duration::from_millis(2),
+        "{small_time:?} for {} bytes, {large_time:?} for {}",
+        small.len(),
+        large.len()
+    );
+}
+
+/// The linear scan computes the bound the per-declaration scan did: every
+/// text of up to six pieces from declarations, both quotes, references and
+/// plain text.
+#[test]
+fn entity_expansion_bound_matches_the_model() {
+    fn model(text: &str) -> u64 {
+        const DECLARATION: &str = "<!ENTITY";
+        let mut longest = 0;
+        let mut rest = text;
+        while let Some(at) = rest.find(DECLARATION) {
+            rest = &rest[at + DECLARATION.len()..];
+            let length = match rest.find(['"', '\'']) {
+                Some(open) => {
+                    let quote = rest.as_bytes()[open] as char;
+                    let value = &rest[open + 1..];
+                    value.find(quote).unwrap_or(value.len())
+                }
+                None => rest.len(),
+            };
+            longest = longest.max(length);
+        }
+        let references = text.bytes().filter(|&b| b == b'&').count() as u64;
+        references * 256 * longest as u64
+    }
+    const PIECES: [&str; 6] = ["<!ENTITY", "\"", "'", "&", "ab", "<!ENTITY x '"];
+    let mut checked = 0;
+    for length in 0..=6u32 {
+        for mut index in 0..PIECES.len().pow(length) {
+            let mut text = String::new();
+            for _ in 0..length {
+                text.push_str(PIECES[index % PIECES.len()]);
+                index /= PIECES.len();
+            }
+            assert_eq!(entity_expansion_bound(&text), model(&text), "{text:?}");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, (0..=6).map(|n| 6usize.pow(n)).sum::<usize>());
+}
