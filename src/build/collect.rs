@@ -486,11 +486,11 @@ pub(super) fn collect_items(
     // and their place in selectors hold (an unwrap that skipped them lost
     // `body { … }` and `body > p` for every document — bug_0172). For the
     // window they pass the root cursor through to their children.
-    let roots: Vec<tl::NodeHandle> = dom.children().to_vec();
+    let roots = dom.children();
     // ADR 0028: the top-level elements' positions (1-based, of all and
-    // same-tag).
-    let positions = sibling_positions(&roots, &ctx);
-    let siblings_list = sibling_list(&roots, &positions, &ctx);
+    // same-tag), computed only when the sheet's selectors read them.
+    let positions = sibling_positions(roots, &ctx);
+    let siblings_list = sibling_list(roots, &positions, &ctx);
     // ADR 0031: the document's cursor frame starts at the root's content
     // top (its own box is the root rule's, outside the walk).
     let root_frame = ctx.window.as_ref().map(|win| {
@@ -504,9 +504,9 @@ pub(super) fn collect_items(
     // The roots advance the document cursor like any container's
     // children (an unknown height leaves the rest invalid).
     let mut cursor = 0.0;
-    let root_estimate = ctx.window.as_ref().and_then(|win| win.estimate(&roots));
+    let root_estimate = ctx.window.as_ref().and_then(|win| win.estimate(roots));
     let empty_chain = Rc::new(Vec::new());
-    for handle in &roots {
+    for handle in roots {
         // Raw roots (a whitespace-only page's text, say) collect too —
         // with no position (they aren't elements to match).
         let position = positions.get(handle).copied().unwrap_or_default();
@@ -529,7 +529,7 @@ pub(super) fn collect_items(
             grid,
             0,
             position,
-            Some(Rc::clone(&siblings_list)),
+            siblings_list.as_ref().map(Rc::clone),
             root_frame.map(|frame| (frame, cursor)),
         );
         match advance {
@@ -597,33 +597,44 @@ pub(super) fn sibling_states(
     handles: &[tl::NodeHandle],
     ctx: &Ctx,
 ) -> HashMap<tl::NodeHandle, ElementState> {
+    if !ctx.styler.styles.reads().sibling_dependent() {
+        return HashMap::default();
+    }
     let positions = sibling_positions(handles, ctx);
+    if positions.is_empty() {
+        return HashMap::default();
+    }
     let list = sibling_list(handles, &positions, ctx);
-    positions
-        .iter()
-        .map(|(handle, position)| {
-            let state = ElementState {
-                previous_siblings: Some(list.preceding(position.tag_index.saturating_sub(1))),
-                ..ElementState::at(*position)
-            };
-            (*handle, state)
-        })
-        .collect()
+    let mut out = HashMap::with_capacity(positions.len());
+    for (handle, position) in &positions {
+        let state = ElementState {
+            previous_siblings: list
+                .as_ref()
+                .map(|list| list.preceding(position.tag_index.saturating_sub(1))),
+            ..ElementState::at(*position)
+        };
+        out.insert(*handle, state);
+    }
+    out
 }
 
 /// One parent's element children as a shared sibling list (ADR 0028:
 /// the sibling combinators' input; each child views its prefix).
+/// Skipped when the stylesheet has no `+`/`~` combinators.
 fn sibling_list(
     handles: &[tl::NodeHandle],
     positions: &HashMap<tl::NodeHandle, Position>,
     ctx: &Ctx,
-) -> Rc<SiblingList> {
-    SiblingList::new(
+) -> Option<Rc<SiblingList>> {
+    if !ctx.styler.styles.reads().siblings() || positions.is_empty() {
+        return None;
+    }
+    Some(SiblingList::new(
         handles
             .iter()
             .filter_map(|handle| ancestor_of(*handle, ctx, positions))
             .collect(),
-    )
+    ))
 }
 
 /// ADR 0028: each element child's structural position — its 1-based
@@ -632,7 +643,11 @@ fn sibling_list(
 /// holds the focus (`:focus-within`) and whether it is `:empty`. Only
 /// element handles appear. Linear: the names are read once and the
 /// total counted once (review_0005 I03: it was recounted per child).
+/// Skipped when the stylesheet has no sibling or structural selectors.
 fn sibling_positions(handles: &[tl::NodeHandle], ctx: &Ctx) -> HashMap<tl::NodeHandle, Position> {
+    if !ctx.styler.styles.reads().sibling_dependent() {
+        return HashMap::default();
+    }
     let tags: Vec<(tl::NodeHandle, &tl::HTMLTag)> = handles
         .iter()
         .filter_map(|handle| match handle.get(ctx.parser) {
@@ -640,6 +655,9 @@ fn sibling_positions(handles: &[tl::NodeHandle], ctx: &Ctx) -> HashMap<tl::NodeH
             _ => None,
         })
         .collect();
+    if tags.is_empty() {
+        return HashMap::default();
+    }
     let names: Vec<String> = tags
         .iter()
         .map(|(_, tag)| tag.name().as_utf8_str().to_ascii_lowercase())
@@ -649,7 +667,7 @@ fn sibling_positions(handles: &[tl::NodeHandle], ctx: &Ctx) -> HashMap<tl::NodeH
         *totals.entry(name.as_str()).or_default() += 1;
     }
     let mut seen: HashMap<&str, usize> = HashMap::default();
-    let mut out = HashMap::default();
+    let mut out = HashMap::with_capacity(tags.len());
     for (index, ((handle, tag), name)) in tags.iter().zip(&names).enumerate() {
         let type_index = {
             let seen = seen.entry(name.as_str()).or_default();
@@ -945,17 +963,16 @@ fn collect_node(
             previous_siblings,
             ..ElementState::at(position)
         };
+        // Resolve declared CSS properties once and derive both text style and
+        // box style from them (avoids querying the cascade twice per element).
+        let declared =
+            ctx.styler
+                .declared(&element, state, inline.as_ref(), &chain, &element_state);
         let style = if element.tag == "html" {
             inherited.clone()
         } else {
-            ctx.styler.style_of(
-                &element,
-                &inherited,
-                state,
-                inline.as_ref(),
-                &chain,
-                &element_state,
-            )
+            ctx.styler
+                .style_from_declared(&element, &inherited, &declared)
         };
         // ADR 0029: the children's inherited base is this element's fresh
         // computed style; it changed when it differs from the cached
@@ -976,9 +993,7 @@ fn collect_node(
                 .skeleton
                 .is_some_and(|skeleton| !skeleton.full_style && skeleton.flipped.contains(&handle));
         let own_reactive = ctx.styler.pseudo_reactive(&element, &chain, &element_state);
-        let mut boxed = ctx
-            .styler
-            .box_of(&element, state, inline.as_ref(), &chain, &element_state);
+        let mut boxed = ctx.styler.box_from_declared(&declared);
         // ADR 0028: the tables' UA-sheet defaults — a `tr` lays its cells
         // out in a row (a declaration wins: `flex-direction` already
         // applies); a `th`'s text is bold.
@@ -1150,10 +1165,9 @@ fn collect_node(
                     continue;
                 }
                 let translated = walk_translation(ctx, handle, tag, |fragment, nodes| {
-                    let nodes: Vec<tl::NodeHandle> = nodes.to_vec();
-                    let positions = sibling_positions(&nodes, fragment);
-                    let fragment_siblings = sibling_list(&nodes, &positions, fragment);
-                    for node in nodes {
+                    let positions = sibling_positions(nodes, fragment);
+                    let fragment_siblings = sibling_list(nodes, &positions, fragment);
+                    for &node in nodes {
                         let position = positions.get(&node).copied().unwrap_or_default();
                         collect_node(
                             fragment,
@@ -1164,41 +1178,35 @@ fn collect_node(
                             grid_of_own.as_ref(),
                             depth + 1,
                             position,
-                            Some(Rc::clone(&fragment_siblings)),
+                            fragment_siblings.as_ref().map(Rc::clone),
                             None,
                         );
                     }
                 });
                 if !translated {
-                    let children: Vec<tl::NodeHandle> = tag.children().top().to_vec();
-                    let positions = sibling_positions(&children, ctx);
-                    let child_siblings = sibling_list(&children, &positions, ctx);
-                    let mut li_count = 0usize;
-                    let indexed: Vec<_> = children
+                    let children = tag.children();
+                    let children = children.top().as_slice();
+                    let positions = sibling_positions(children, ctx);
+                    let child_siblings = sibling_list(children, &positions, ctx);
+                    let mut li_count = children
                         .iter()
-                        .copied()
-                        .map(|child| {
-                            let child_li = matches!(
+                        .filter(|child| {
+                            matches!(
                                 child.get(ctx.parser),
                                 Some(tl::Node::Tag(tag)) if tag.name().as_utf8_str() == *"li"
-                            );
-                            let index = child_li.then(|| {
-                                li_count += 1;
-                                li_count
-                            });
-                            (child, index)
+                            )
                         })
-                        .collect();
+                        .count();
                     let ys: Vec<f32> = child_window
                         .as_ref()
                         .zip(ctx.window.as_ref())
                         .map(|((frame_idx, own_y), win)| {
                             let frames = win.frames.borrow();
                             let frame = frames.get(*frame_idx).expect("own frame");
-                            let mut ys = Vec::with_capacity(indexed.len());
+                            let mut ys = Vec::with_capacity(children.len());
                             let mut cursor = if container { frame.y.get() } else { *own_y };
-                            let estimate = win.estimate(&children);
-                            for &child in &children {
+                            let estimate = win.estimate(children);
+                            for &child in children {
                                 ys.push(cursor);
                                 match column_height(ctx, win, child, frame.gap, depth + 1)
                                     .or_else(|| win.estimate_for(child, estimate, frame.gap))
@@ -1210,13 +1218,20 @@ fn collect_node(
                             ys
                         })
                         .unwrap_or_default();
-                    for ((child, index), y) in indexed
-                        .into_iter()
-                        .zip(ys.into_iter().chain(std::iter::repeat(f32::NAN)))
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                    {
+                    for (idx, &child) in children.iter().enumerate().rev() {
+                        let index = if li_count > 0
+                            && matches!(
+                                child.get(ctx.parser),
+                                Some(tl::Node::Tag(tag)) if tag.name().as_utf8_str() == *"li"
+                            )
+                        {
+                            let current = li_count;
+                            li_count -= 1;
+                            Some(current)
+                        } else {
+                            None
+                        };
+                        let y = ys.get(idx).copied().unwrap_or(f32::NAN);
                         stack.push(Task::Node {
                             handle: child,
                             inherited: style.clone(),
@@ -1228,7 +1243,7 @@ fn collect_node(
                             li_index: index,
                             list_kind: child_list_kind,
                             position: positions.get(&child).copied().unwrap_or_default(),
-                            siblings: Some(Rc::clone(&child_siblings)),
+                            siblings: child_siblings.as_ref().map(Rc::clone),
                             window: child_window.as_ref().map(|(frame, _)| (*frame, y)),
                         });
                     }

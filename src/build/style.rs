@@ -1,14 +1,16 @@
 //! Computed text/box style, font resolution, root styling, and CSS variable hashing.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use bevy::asset::AssetPath;
 use bevy::prelude::*;
 
 use crate::cascade::{
-    self, Ancestor, CalcExpr, CalcProp, CssPosition, ElementState, HtmlStyles, InlineStyle,
-    LayoutDecl, LetterSpacingSpec, LineHeightSpec, ListStyleSpec, OutlineDecl, Pseudo, SliceValue,
-    TextAlignSpec, TextTransformSpec, TransitionDecl, WhiteSpaceSpec, node_field, node_field_mut,
+    self, Ancestor, CalcExpr, CalcProp, CssPosition, ElementState, ElementStyle, HtmlStyles,
+    InlineStyle, LayoutDecl, LetterSpacingSpec, LineHeightSpec, ListStyleSpec, OutlineDecl, Pseudo,
+    SliceValue, TextAlignSpec, TextTransformSpec, TransitionDecl, WhiteSpaceSpec, node_field,
+    node_field_mut,
 };
 use crate::custom_elements;
 use crate::fonts::{FontFamilies, FontSizeBudget};
@@ -276,22 +278,29 @@ impl Styler<'_> {
             .pseudo_reactive(element, ancestors, element_state)
     }
 
-    /// `element`'s computed style: its declared values (with its `style`
-    /// attribute, `inline`) over `inherited`. `pseudo` is the element's
-    /// interaction state (`:hover`/`:active`).
-    #[cfg_attr(feature = "hotpath", hotpath::measure(impl_type = "Styler"))]
-    pub(crate) fn style_of(
+    /// Resolves `element`'s declared CSS properties once so callers can derive
+    /// text style, box style, run extras, and image sizes without querying the
+    /// cascade multiple times for the same element.
+    pub(crate) fn declared(
         &self,
         element: &HtmlElement,
-        inherited: &Style,
         pseudo: Pseudo,
         inline: Option<&InlineStyle>,
         ancestors: &[Ancestor],
         element_state: &ElementState,
+    ) -> Rc<ElementStyle> {
+        self.styles
+            .get_with_rc(element, pseudo, inline, ancestors, element_state)
+    }
+
+    /// `element`'s computed style from an already-resolved `declared` style.
+    #[cfg_attr(feature = "hotpath", hotpath::measure(impl_type = "Styler"))]
+    pub(crate) fn style_from_declared(
+        &self,
+        element: &HtmlElement,
+        inherited: &Style,
+        declared: &ElementStyle,
     ) -> Style {
-        let declared = self
-            .styles
-            .get_with(element, pseudo, inline, ancestors, element_state);
         let bold = declared
             .bold
             .unwrap_or(inherited.bold || element.tag == "th");
@@ -346,21 +355,25 @@ impl Styler<'_> {
         }
     }
 
-    /// The inline element's run-level properties (`background-color`,
-    /// `text-decoration`); `None` when it declares neither. Not inherited:
-    /// `push_runs` keeps the subtree's running values unless an element
-    /// declares its own.
-    pub(super) fn run_extras(
+    /// `element`'s computed style: its declared values (with its `style`
+    /// attribute, `inline`) over `inherited`. `pseudo` is the element's
+    /// interaction state (`:hover`/`:active`).
+    pub(crate) fn style_of(
         &self,
         element: &HtmlElement,
-        state: Pseudo,
+        inherited: &Style,
+        pseudo: Pseudo,
         inline: Option<&InlineStyle>,
         ancestors: &[Ancestor],
         element_state: &ElementState,
-    ) -> Option<RunExtras> {
-        let declared = self
-            .styles
-            .get_with(element, state, inline, ancestors, element_state);
+    ) -> Style {
+        let declared = self.declared(element, pseudo, inline, ancestors, element_state);
+        self.style_from_declared(element, inherited, &declared)
+    }
+
+    /// The inline element's run-level properties (`background-color`,
+    /// `text-decoration`) from an already-resolved `declared` style.
+    pub(super) fn run_extras_from_declared(&self, declared: &ElementStyle) -> Option<RunExtras> {
         if declared.background.is_none() && declared.text_decoration.is_none() {
             return None;
         }
@@ -371,19 +384,12 @@ impl Styler<'_> {
         })
     }
 
-    /// An `<img>`'s handle and CSS `width`/`height`: `src` resolves
-    /// relative to the template (like `{% include %}`), `/` from the asset
-    /// root. URLs and data URIs are unsupported. Sizes come from the
-    /// cascade (px, `%`; other units skipped); without a declaration the
-    /// image keeps its intrinsic size.
-    pub(super) fn image_of(
+    /// An `<img>`'s handle and CSS `width`/`height` from an already-resolved
+    /// `declared` style.
+    pub(super) fn image_of_declared(
         &self,
         tag: &tl::HTMLTag,
-        element: &HtmlElement,
-        state: Pseudo,
-        inline: Option<&InlineStyle>,
-        ancestors: &[Ancestor],
-        element_state: &ElementState,
+        declared: &ElementStyle,
     ) -> Option<ImageRun> {
         let src = tag
             .attributes()
@@ -407,7 +413,7 @@ impl Styler<'_> {
                 debug!("html img: {src} skipped ({error})");
             })
             .ok()?;
-        let (width, height) = self.image_size(element, state, inline, ancestors, element_state);
+        let (width, height) = self.image_size_from_declared(declared);
         Some(ImageRun {
             image: self.server?.load(resolved),
             width,
@@ -418,17 +424,10 @@ impl Styler<'_> {
 
     /// An `<img>`'s or inline `<svg>`'s CSS `width`/`height` (px, `%`;
     /// other units skipped).
-    fn image_size(
+    fn image_size_from_declared(
         &self,
-        element: &HtmlElement,
-        state: Pseudo,
-        inline: Option<&InlineStyle>,
-        ancestors: &[Ancestor],
-        element_state: &ElementState,
+        declared: &ElementStyle,
     ) -> (Option<ImageSize>, Option<ImageSize>) {
-        let declared = self
-            .styles
-            .get_with(element, state, inline, ancestors, element_state);
         let size = |val: Option<Val>, name: &str| {
             val.and_then(|val| match val {
                 Val::Px(px) => Some(ImageSize::Px(px)),
@@ -445,27 +444,20 @@ impl Styler<'_> {
         )
     }
 
-    /// An inline `<svg>` (ADR 0038 §4): the element's source text, as the
-    /// template rendered it, drawn into an image whose `currentColor` is
-    /// the element's computed `color`. Sized like an `<img>`: CSS
-    /// `width`/`height`, else the document's intrinsic size. `None` when
-    /// it doesn't parse or is refused (the element then shows nothing).
+    /// An inline `<svg>` (ADR 0038 §4) from an already-resolved `declared`
+    /// style.
     #[cfg(feature = "svg")]
-    pub(super) fn inline_svg_of(
+    pub(super) fn inline_svg_of_declared(
         &self,
         tag: &tl::HTMLTag,
-        element: &HtmlElement,
         color: Color,
-        state: Pseudo,
-        inline: Option<&InlineStyle>,
-        ancestors: &[Ancestor],
-        element_state: &ElementState,
+        declared: &ElementStyle,
     ) -> Option<ImageRun> {
         let inline_svgs = self.inline_svgs?;
         let raw = tag.raw().as_utf8_str();
         let text = crate::svg::prepare_inline(&raw, Some(color.to_srgba().to_u8_array()))?;
         let (image, intrinsic) = inline_svgs.image(text, self.images)?;
-        let (width, height) = self.image_size(element, state, inline, ancestors, element_state);
+        let (width, height) = self.image_size_from_declared(declared);
         Some(ImageRun {
             image,
             width,
@@ -508,19 +500,8 @@ impl Styler<'_> {
         text_font
     }
 
-    /// `element`'s box properties. A `border-image` whose `%` slices need the
-    /// image size is skipped until the image has loaded (its load rebuilds).
-    pub(crate) fn box_of(
-        &self,
-        element: &HtmlElement,
-        pseudo: Pseudo,
-        inline: Option<&InlineStyle>,
-        ancestors: &[Ancestor],
-        element_state: &ElementState,
-    ) -> BoxStyle {
-        let declared = self
-            .styles
-            .get_with(element, pseudo, inline, ancestors, element_state);
+    /// `element`'s box properties from an already-resolved `declared` style.
+    pub(crate) fn box_from_declared(&self, declared: &ElementStyle) -> BoxStyle {
         let image = declared.border_image.as_ref().and_then(|decl| {
             let url = decl.source.as_ref()?.as_ref()?;
             let handle = self.sheet?.image(url)?;
@@ -597,10 +578,26 @@ impl Styler<'_> {
             image_alpha: None,
         }
     }
+
+    /// `element`'s box properties. A `border-image` whose `%` slices need the
+    /// image size is skipped until the image has loaded (its load rebuilds).
+    #[cfg(feature = "fuzzing")]
+    pub(crate) fn box_of(
+        &self,
+        element: &HtmlElement,
+        pseudo: Pseudo,
+        inline: Option<&InlineStyle>,
+        ancestors: &[Ancestor],
+        element_state: &ElementState,
+    ) -> BoxStyle {
+        let declared = self.declared(element, pseudo, inline, ancestors, element_state);
+        self.box_from_declared(&declared)
+    }
 }
 
 /// The root rule's values (`root`: the document's `<html>` element, or a
 /// bare `html` for fragments without one), over the defaults.
+#[cfg(feature = "fuzzing")]
 pub(crate) fn root_style(
     styles: &HtmlStyles,
     fonts: &FontFamilies,
@@ -692,8 +689,8 @@ pub(super) fn context_vars_hash(
     context: Option<&TemplateContext>,
     inline_names: &[String],
 ) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    use std::hash::{BuildHasher, Hash, Hasher};
+    let mut hasher = bevy::platform::hash::FixedHasher.build_hasher();
     let sheet_names = sheet.map_or(&[][..], |sheet| &sheet.var_names[..]);
     for name in sheet_names.iter().chain(inline_names) {
         name.hash(&mut hasher);

@@ -231,7 +231,9 @@ use bevy::prelude::*;
 /// dependencies).
 #[derive(Asset, TypePath)]
 pub struct Stylesheet {
-    pub(crate) sheet: crate::css::sheet::Sheet,
+    /// Precompiled cascade rule table and subject-selector buckets, built once
+    /// at load so every build/restyle borrows it in O(1).
+    pub(crate) compiled: crate::cascade::CompiledSheet,
     /// The `var()` names the sheet (transitively, through its own `--`
     /// declarations) reads from the context — computed once at load.
     pub(crate) var_names: Vec<String>,
@@ -245,9 +247,9 @@ pub struct Stylesheet {
 }
 
 impl Stylesheet {
-    /// The parsed rules.
-    pub(crate) fn sheet(&self) -> &crate::css::sheet::Sheet {
-        &self.sheet
+    /// The precompiled cascade rule table.
+    pub(crate) fn compiled(&self) -> &crate::cascade::CompiledSheet {
+        &self.compiled
     }
 
     /// Whether `source` parses as the `.css` loader parses it (the nesting
@@ -351,7 +353,7 @@ impl AssetLoader for StylesheetLoader {
         }
         Ok(Stylesheet {
             var_names: crate::cascade::var_names(&sheet),
-            sheet,
+            compiled: crate::cascade::CompiledSheet::from_sheet(&sheet),
             images,
         })
     }

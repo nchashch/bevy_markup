@@ -37,6 +37,9 @@ pub(super) struct Selector {
     /// `:is()`/`:where()`/`:not()` arguments holding a combinator: each
     /// costs depth² per element tested ([`MAX_COMBINATOR_ARGUMENTS`]).
     combinator_arguments: u32,
+    /// Whether this selector contains a descendant or child combinator
+    /// (anywhere, including inside `:is()`/`:where()`/`:not()`).
+    reads_ancestors: bool,
 }
 
 /// The `:is()`/`:where()`/`:not()` arguments holding a combinator a
@@ -50,6 +53,15 @@ pub(crate) const MAX_COMBINATOR_ARGUMENTS: u32 = 64;
 /// Selector ids for [`Selector::id`].
 static NEXT_SELECTOR_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Most-selective subject-compound key for rule bucketing: every rule
+/// belongs to exactly one bucket and can only match elements carrying that key.
+pub(super) enum SubjectKey<'a> {
+    Id(&'a str),
+    Class(&'a str),
+    Tag(&'a str),
+    Universal,
+}
+
 impl Selector {
     /// `None` for a selector outside the supported grammar: its rule is
     /// skipped (logged by the caller).
@@ -57,6 +69,7 @@ impl Selector {
         let mut reads = SelectorReads::default();
         let mut pseudo = false;
         let mut combinator_arguments = 0;
+        let mut reads_ancestors = false;
         let mut x_reads_context = false;
         // Which compound (0: the subject) the parts belong to.
         let mut compound = 0;
@@ -64,7 +77,7 @@ impl Selector {
             if let Simple::Combinator(combinator) = part {
                 compound += 1;
                 match combinator {
-                    Combinator::Descendant | Combinator::Child => {}
+                    Combinator::Descendant | Combinator::Child => reads_ancestors = true,
                     // ADR 0028's limit: a sibling combinator only next to
                     // the subject.
                     Combinator::NextSibling if compound == 1 => reads.adjacent_siblings = true,
@@ -87,6 +100,9 @@ impl Selector {
             x_reads_context |= !subject && part.context_structural;
             pseudo |= part.pseudo;
             combinator_arguments += part.combinator_arguments;
+            if part.combinator_arguments > 0 {
+                reads_ancestors = true;
+            }
         }
         let mut combinators = parsed.combinators();
         let later_sibling = combinators.next() == Some(Combinator::LaterSibling)
@@ -100,7 +116,34 @@ impl Selector {
             later_sibling,
             id: NEXT_SELECTOR_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             combinator_arguments,
+            reads_ancestors,
         })
+    }
+
+    pub(super) fn reads_ancestors(&self) -> bool {
+        self.reads_ancestors
+    }
+
+    /// Subject-compound bucket key (`#id` > `.class` > `tag` > universal).
+    pub(super) fn subject_key(&self) -> SubjectKey<'_> {
+        let mut class = None;
+        let mut tag = None;
+        for part in &self.parsed.parts {
+            match part {
+                Simple::Combinator(_) => break,
+                Simple::Id(id) => return SubjectKey::Id(id.as_str()),
+                Simple::Class(c) if class.is_none() => class = Some(c.as_str()),
+                Simple::Type(t) if tag.is_none() => tag = Some(t.as_str()),
+                _ => {}
+            }
+        }
+        if let Some(c) = class {
+            SubjectKey::Class(c)
+        } else if let Some(t) = tag {
+            SubjectKey::Tag(t)
+        } else {
+            SubjectKey::Universal
+        }
     }
 
     /// See [`MAX_COMBINATOR_ARGUMENTS`].

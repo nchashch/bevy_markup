@@ -201,11 +201,11 @@ pub fn cascade(css: &str) -> Result<String, String> {
     }
     let stylesheet = Stylesheet {
         var_names: var_names(&sheet),
+        compiled: crate::cascade::CompiledSheet::from_sheet(&sheet),
         images,
-        sheet,
     };
 
-    let styles = HtmlStyles::from_sheet(&stylesheet.sheet);
+    let styles = HtmlStyles::from_compiled(stylesheet.compiled());
     let fonts = FontFamilies::default();
     let font_budget = std::cell::RefCell::new(crate::fonts::FontSizeBudget::default());
     let root = root_style(

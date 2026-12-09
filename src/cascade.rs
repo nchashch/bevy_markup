@@ -8,8 +8,9 @@ mod selector;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
+use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
 
 use crate::css::grid::{
     GridAutoFlow as CssGridAutoFlow, GridLine, GridTemplateAreas, RepeatCount, TrackBreadth,
@@ -18,10 +19,16 @@ use crate::css::grid::{
 use crate::css::property::{Decl, Easing, Length};
 use crate::css::sheet::{Declaration, Declarations, Raw, Sheet};
 use crate::css::value::{ValUnit, split_val};
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{Equivalent, HashMap};
+use bevy::platform::hash::FixedHasher;
 use bevy::prelude::*;
 use bevy::ui::{GridTrackRepetition, MaxTrackSizingFunction, MinTrackSizingFunction};
-use selector::Selector;
+use selector::{Selector, SubjectKey};
+
+#[inline]
+fn fast_hasher() -> <FixedHasher as BuildHasher>::Hasher {
+    FixedHasher.build_hasher()
+}
 
 use crate::fonts::FamilyRef;
 use crate::html::HtmlElement;
@@ -1188,7 +1195,7 @@ impl PartialEq for SiblingLink {
 impl Ancestor {
     /// Everything a compound can read, hashed (the style cache's key).
     fn identity_hash(&self) -> u64 {
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = fast_hasher();
         self.tag.hash(&mut hasher);
         self.id.hash(&mut hasher);
         self.classes.hash(&mut hasher);
@@ -1239,11 +1246,11 @@ pub(crate) fn inline_style(tag: &tl::HTMLTag) -> Option<InlineStyle> {
 }
 
 /// One selector of a style rule with one importance level's declarations.
-struct Rule<'a> {
+struct CompiledRule {
     selector: Selector,
     /// Sort key: importance, then specificity, then source order.
     rank: (bool, (u32, u32, u32), usize),
-    declarations: &'a [Declaration],
+    declarations: Arc<[Declaration]>,
 }
 
 /// What a sheet's selectors read beyond tag/id/classes/pseudo-state.
@@ -1287,19 +1294,17 @@ impl SelectorReads {
     }
 }
 
-/// A stylesheet's rules, matched per element (cached by everything the
-/// selectors read — [`SelectorReads`]).
+/// Precompiled stylesheet rule table and subject-selector buckets, built once
+/// at asset load time and borrowed by every [`HtmlStyles`] cascade pass.
 #[derive(Default)]
-pub(crate) struct HtmlStyles<'a> {
-    rules: Vec<Rule<'a>>,
+pub(crate) struct CompiledSheet {
+    rules: Vec<CompiledRule>,
+    /// Index of the first `!important` rule in `rules`.
+    important_start: usize,
     /// The sheet's custom properties (`--x: …`, any top-level rule; last
     /// declaration wins): what `var(--x)` falls back to after the UI's
     /// [`TemplateContext`](crate::html::TemplateContext).
     variables: HashMap<String, Raw>,
-    /// The context's values by name, per UI (per build). Looked up before
-    /// `variables`; values interpolate as written (strings raw, numbers
-    /// and bools as their CSS spelling). `None` = no context.
-    context: Option<&'a dyn Fn(&str) -> Option<String>>,
     /// Indices into `rules` of the rules whose selector tests a
     /// pseudo-class (ADR 0029's reactivity record: only these can change
     /// a style when an interaction state flips).
@@ -1308,24 +1313,22 @@ pub(crate) struct HtmlStyles<'a> {
     /// (known at load): the cache key folds in exactly that, so a sheet
     /// without such selectors keeps its cache hits (review_0005 I06).
     reads: SelectorReads,
-    /// The per-element results, keyed by everything the selectors read.
-    cache: RefCell<HashMap<(String, Option<String>, Vec<String>, Pseudo, u64, u64), ElementStyle>>,
-    /// Each `var()` declaration's result by property and raw value: it
-    /// depends only on them, `variables` and `context`, so it is resolved
-    /// once per cascade rather than per element (`None`: dropped).
-    resolved: RefCell<HashMap<(String, String), Option<Decl>>>,
+    /// Whether any rule uses a descendant or child combinator (if false, the
+    /// ancestor chain does not affect matching and need not be hashed).
+    reads_ancestors: bool,
+    /// Rule indices bucketed by the subject compound's most-selective key
+    /// (`#id` > `.class` > `tag` > universal). Every rule appears in exactly
+    /// one bucket, in ascending `rank` order.
+    by_id: HashMap<String, Vec<usize>>,
+    by_class: HashMap<String, Vec<usize>>,
+    by_tag: HashMap<String, Vec<usize>>,
+    universal: Vec<usize>,
 }
 
-impl<'a> HtmlStyles<'a> {
-    /// Looks `var(--name)` up in `context` (the UI's `TemplateContext`,
-    /// stringified) before the sheet's own custom properties.
-    pub fn with_context(mut self, context: &'a dyn Fn(&str) -> Option<String>) -> Self {
-        self.context = Some(context);
-        self.resolved.get_mut().clear();
-        self
-    }
+static EMPTY_COMPILED_SHEET: LazyLock<CompiledSheet> = LazyLock::new(CompiledSheet::default);
 
-    pub fn from_sheet(sheet: &'a Sheet) -> Self {
+impl CompiledSheet {
+    pub(crate) fn from_sheet(sheet: &Sheet) -> Self {
         let mut rules = Vec::new();
         let mut variables: HashMap<String, Raw> = HashMap::default();
         let mut combinator_arguments = 0;
@@ -1341,6 +1344,10 @@ impl<'a> HtmlStyles<'a> {
                     variables.insert(name.clone(), value.clone());
                 }
             }
+            let normal: Option<Arc<[Declaration]>> = (!rule.declarations.normal.is_empty())
+                .then(|| Arc::from(rule.declarations.normal.as_slice()));
+            let important: Option<Arc<[Declaration]>> = (!rule.declarations.important.is_empty())
+                .then(|| Arc::from(rule.declarations.important.as_slice()));
             for selector in rule.selectors.0.iter() {
                 let Some(selector) = Selector::from_parsed(selector) else {
                     debug!("html css: skipping unsupported selector `{selector}`",);
@@ -1364,41 +1371,221 @@ impl<'a> HtmlStyles<'a> {
                     }
                 }
                 let specificity = selector.specificity();
-                for (important, declarations) in [
-                    (false, &rule.declarations.normal),
-                    (true, &rule.declarations.important),
-                ] {
-                    if declarations.is_empty() {
-                        continue;
-                    }
-                    rules.push(Rule {
+                if let Some(declarations) = &normal {
+                    rules.push(CompiledRule {
                         selector: selector.clone(),
-                        rank: (important, specificity, order),
-                        declarations,
+                        rank: (false, specificity, order),
+                        declarations: Arc::clone(declarations),
+                    });
+                }
+                if let Some(declarations) = &important {
+                    rules.push(CompiledRule {
+                        selector,
+                        rank: (true, specificity, order),
+                        declarations: Arc::clone(declarations),
                     });
                 }
             }
         }
         // Apply in ascending rank: later application wins.
         rules.sort_by_key(|rule| rule.rank);
+        let important_start = rules.partition_point(|rule| !rule.rank.0);
         // After the sort, so the indices address the sorted order.
-        let pseudo_rules: Vec<usize> = rules
-            .iter()
-            .enumerate()
-            .filter(|(_, rule)| rule.selector.has_pseudo())
-            .map(|(index, _)| index)
-            .collect();
-        let reads = rules.iter().fold(SelectorReads::default(), |reads, rule| {
-            reads.with(&rule.selector)
-        });
+        let mut pseudo_rules = Vec::new();
+        let mut reads = SelectorReads::default();
+        let mut reads_ancestors = false;
+        let mut by_id: HashMap<String, Vec<usize>> = HashMap::default();
+        let mut by_class: HashMap<String, Vec<usize>> = HashMap::default();
+        let mut by_tag: HashMap<String, Vec<usize>> = HashMap::default();
+        let mut universal = Vec::new();
+        for (index, rule) in rules.iter().enumerate() {
+            if rule.selector.has_pseudo() {
+                pseudo_rules.push(index);
+            }
+            reads = reads.with(&rule.selector);
+            reads_ancestors |= rule.selector.reads_ancestors();
+            match rule.selector.subject_key() {
+                SubjectKey::Id(id) => by_id.entry(id.to_owned()).or_default().push(index),
+                SubjectKey::Class(class) => {
+                    by_class.entry(class.to_owned()).or_default().push(index)
+                }
+                SubjectKey::Tag(tag) => by_tag.entry(tag.to_owned()).or_default().push(index),
+                SubjectKey::Universal => universal.push(index),
+            }
+        }
         Self {
             rules,
+            important_start,
             variables,
-            context: None,
             pseudo_rules,
             reads,
+            reads_ancestors,
+            by_id,
+            by_class,
+            by_tag,
+            universal,
+        }
+    }
+
+    /// Appends every rule index whose subject bucket matches `element` into
+    /// `out` in ascending cascade order.
+    fn collect_candidates(&self, element: &HtmlElement, out: &mut Vec<usize>) {
+        out.clear();
+        let mut buckets = 0usize;
+        if let Some(id) = element.id.as_deref()
+            && let Some(list) = self.by_id.get(id)
+        {
+            out.extend_from_slice(list);
+            buckets += 1;
+        }
+        for (idx, class) in element.classes.iter().enumerate() {
+            if element.classes[..idx].iter().any(|prev| prev == class) {
+                continue;
+            }
+            if let Some(list) = self.by_class.get(class.as_str()) {
+                out.extend_from_slice(list);
+                buckets += 1;
+            }
+        }
+        if let Some(list) = self.by_tag.get(element.tag.as_str()) {
+            out.extend_from_slice(list);
+            buckets += 1;
+        }
+        if !self.universal.is_empty() {
+            out.extend_from_slice(&self.universal);
+            buckets += 1;
+        }
+        if buckets > 1 {
+            out.sort_unstable();
+        }
+    }
+}
+
+enum SheetRef<'a> {
+    Borrowed(&'a CompiledSheet),
+    #[cfg(test)]
+    Owned(CompiledSheet),
+}
+
+impl std::ops::Deref for SheetRef<'_> {
+    type Target = CompiledSheet;
+    fn deref(&self) -> &CompiledSheet {
+        match self {
+            Self::Borrowed(sheet) => sheet,
+            #[cfg(test)]
+            Self::Owned(sheet) => sheet,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct StyleCacheKey {
+    tag: String,
+    id: Option<String>,
+    classes: Vec<String>,
+    pseudo: Pseudo,
+    ancestors_hash: u64,
+    state_hash: u64,
+}
+
+struct StyleCacheLookup<'a> {
+    tag: &'a str,
+    id: Option<&'a str>,
+    classes: &'a [String],
+    pseudo: Pseudo,
+    ancestors_hash: u64,
+    state_hash: u64,
+}
+
+impl Hash for StyleCacheLookup<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.tag.hash(state);
+        self.id.hash(state);
+        self.classes.hash(state);
+        self.pseudo.hash(state);
+        self.ancestors_hash.hash(state);
+        self.state_hash.hash(state);
+    }
+}
+
+impl Equivalent<StyleCacheKey> for StyleCacheLookup<'_> {
+    fn equivalent(&self, key: &StyleCacheKey) -> bool {
+        self.ancestors_hash == key.ancestors_hash
+            && self.state_hash == key.state_hash
+            && self.pseudo == key.pseudo
+            && self.tag == key.tag
+            && self.id == key.id.as_deref()
+            && self.classes == key.classes.as_slice()
+    }
+}
+
+struct VarKeyLookup<'a>(&'a str, &'a str);
+
+impl Hash for VarKeyLookup<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+        self.1.hash(state);
+    }
+}
+
+impl Equivalent<(String, String)> for VarKeyLookup<'_> {
+    fn equivalent(&self, key: &(String, String)) -> bool {
+        self.0 == key.0 && self.1 == key.1
+    }
+}
+
+/// A stylesheet's rules, matched per element (cached by everything the
+/// selectors read — [`SelectorReads`]).
+pub(crate) struct HtmlStyles<'a> {
+    sheet: SheetRef<'a>,
+    /// The context's values by name, per UI (per build). Looked up before
+    /// `variables`; values interpolate as written (strings raw, numbers
+    /// and bools as their CSS spelling). `None` = no context.
+    context: Option<&'a dyn Fn(&str) -> Option<String>>,
+    /// The per-element results, keyed by everything the selectors read.
+    cache: RefCell<HashMap<StyleCacheKey, Rc<ElementStyle>>>,
+    /// Each `var()` declaration's result by property and raw value: it
+    /// depends only on them, `variables` and `context`, so it is resolved
+    /// once per cascade rather than per element (`None`: dropped).
+    resolved: RefCell<HashMap<(String, String), Option<Decl>>>,
+    /// Reusable scratch buffer for candidate rule indices per lookup.
+    candidates: RefCell<Vec<usize>>,
+}
+
+impl Default for HtmlStyles<'_> {
+    fn default() -> Self {
+        Self::from_compiled(&EMPTY_COMPILED_SHEET)
+    }
+}
+
+impl<'a> HtmlStyles<'a> {
+    /// Looks `var(--name)` up in `context` (the UI's `TemplateContext`,
+    /// stringified) before the sheet's own custom properties.
+    pub fn with_context(mut self, context: &'a dyn Fn(&str) -> Option<String>) -> Self {
+        self.context = Some(context);
+        self.resolved.get_mut().clear();
+        self
+    }
+
+    /// Borrows a precompiled [`CompiledSheet`] (loaded once in `StylesheetLoader`).
+    pub(crate) fn from_compiled(sheet: &'a CompiledSheet) -> Self {
+        Self {
+            sheet: SheetRef::Borrowed(sheet),
+            context: None,
             cache: RefCell::default(),
             resolved: RefCell::default(),
+            candidates: RefCell::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_sheet(sheet: &Sheet) -> Self {
+        Self {
+            sheet: SheetRef::Owned(CompiledSheet::from_sheet(sheet)),
+            context: None,
+            cache: RefCell::default(),
+            resolved: RefCell::default(),
+            candidates: RefCell::default(),
         }
     }
 
@@ -1406,14 +1593,97 @@ impl<'a> HtmlStyles<'a> {
     /// it too: a position-dependent match can't reuse across a sibling
     /// change — review_0005 I05).
     pub(crate) fn reads(&self) -> SelectorReads {
-        self.reads
+        self.sheet.reads
+    }
+
+    /// The declared style for `element` in the given interaction state,
+    /// shared via [`Rc`] so cache hits avoid cloning `ElementStyle`.
+    pub(crate) fn get_rc(
+        &self,
+        element: &HtmlElement,
+        pseudo: Pseudo,
+        ancestors: &[Ancestor],
+        state: &ElementState,
+    ) -> Rc<ElementStyle> {
+        let reads = self.sheet.reads;
+        let ancestors_hash = if !self.sheet.reads_ancestors || ancestors.is_empty() {
+            0u64
+        } else {
+            let mut hasher = fast_hasher();
+            ancestors.len().hash(&mut hasher);
+            for ancestor in ancestors {
+                ancestor.tag.hash(&mut hasher);
+                ancestor.id.hash(&mut hasher);
+                ancestor.classes.hash(&mut hasher);
+                ancestor.pseudo.hash(&mut hasher);
+                if reads.dataset {
+                    ancestor.dataset.as_deref().hash(&mut hasher);
+                }
+                if reads.context_position {
+                    ancestor.position.hash(&mut hasher);
+                }
+            }
+            hasher.finish()
+        };
+        let state_hash = if !reads.subject_position && !reads.dataset && !reads.siblings() {
+            0u64
+        } else {
+            let mut hasher = fast_hasher();
+            if reads.subject_position {
+                state.position().hash(&mut hasher);
+            }
+            if reads.dataset {
+                element.dataset.hash(&mut hasher);
+            }
+            if reads.siblings() {
+                state
+                    .previous_siblings
+                    .as_ref()
+                    .map(Siblings::hash)
+                    .hash(&mut hasher);
+            }
+            hasher.finish()
+        };
+        let lookup = StyleCacheLookup {
+            tag: &element.tag,
+            id: element.id.as_deref(),
+            classes: &element.classes,
+            pseudo,
+            ancestors_hash,
+            state_hash,
+        };
+        if let Some(style) = self.cache.borrow().get(&lookup) {
+            return Rc::clone(style);
+        }
+        let mut style = ElementStyle::default();
+        {
+            let mut candidates = self.candidates.borrow_mut();
+            self.sheet.collect_candidates(element, &mut candidates);
+            for &index in candidates.iter() {
+                let rule = &self.sheet.rules[index];
+                if rule.selector.matches(element, pseudo, ancestors, state) {
+                    for declaration in rule.declarations.iter() {
+                        self.apply_resolved(&mut style, declaration);
+                    }
+                }
+            }
+        }
+        let style = Rc::new(style);
+        let key = StyleCacheKey {
+            tag: element.tag.clone(),
+            id: element.id.clone(),
+            classes: element.classes.clone(),
+            pseudo,
+            ancestors_hash,
+            state_hash,
+        };
+        self.cache.borrow_mut().insert(key, Rc::clone(&style));
+        style
     }
 
     /// The declared style for `element` in the given interaction state:
     /// every matching rule's declarations, applied in cascade order.
-    /// `ancestors` (nearest first) backs descendant and child combinators;
-    /// rules without them ignore it. The cache folds the ancestor chain
-    /// into its key, since matching depends on it.
+    #[cfg(test)]
     pub fn get(
         &self,
         element: &HtmlElement,
@@ -1421,64 +1691,7 @@ impl<'a> HtmlStyles<'a> {
         ancestors: &[Ancestor],
         state: &ElementState,
     ) -> ElementStyle {
-        let key = (
-            element.tag.clone(),
-            element.id.clone(),
-            element.classes.clone(),
-            pseudo,
-            ancestors.iter().fold(0u64, |mut hash, ancestor| {
-                let mut hasher = DefaultHasher::new();
-                ancestor.tag.hash(&mut hasher);
-                ancestor.id.hash(&mut hasher);
-                ancestor.classes.hash(&mut hasher);
-                ancestor.pseudo.hash(&mut hasher);
-                if self.reads.dataset {
-                    ancestor.dataset.as_deref().hash(&mut hasher);
-                }
-                if self.reads.context_position {
-                    ancestor.position.hash(&mut hasher);
-                }
-                hash = hash.wrapping_mul(31).wrapping_add(hasher.finish());
-                hash
-            }),
-            // ADR 0028: the structural pseudo-classes match on the
-            // element's position — two elements with the same attributes
-            // and chain but different positions match differently. And
-            // what the sheet's attribute selectors and sibling
-            // combinators read (review_0005 I06: the dataset and the
-            // preceding siblings were missing, so the first element of a
-            // shape decided for every later one).
-            {
-                let mut hasher = DefaultHasher::new();
-                state.position().hash(&mut hasher);
-                if self.reads.dataset {
-                    element.dataset.hash(&mut hasher);
-                }
-                if self.reads.siblings() {
-                    state
-                        .previous_siblings
-                        .as_ref()
-                        .map(Siblings::hash)
-                        .hash(&mut hasher);
-                }
-                hasher.finish()
-            },
-        );
-        if let Some(style) = self.cache.borrow().get(&key) {
-            return style.clone();
-        }
-        let mut style = ElementStyle::default();
-        for rule in self
-            .rules
-            .iter()
-            .filter(|rule| rule.selector.matches(element, pseudo, ancestors, state))
-        {
-            for declaration in rule.declarations {
-                self.apply_resolved(&mut style, declaration);
-            }
-        }
-        self.cache.borrow_mut().insert(key, style.clone());
-        style
+        (*self.get_rc(element, pseudo, ancestors, state)).clone()
     }
 
     /// Whether some pseudo-referencing selector could match `element` if
@@ -1494,53 +1707,56 @@ impl<'a> HtmlStyles<'a> {
         ancestors: &[Ancestor],
         state: &ElementState,
     ) -> bool {
-        self.pseudo_rules.iter().any(|&index| {
-            self.rules[index]
+        self.sheet.pseudo_rules.iter().any(|&index| {
+            self.sheet.rules[index]
                 .selector
                 .matches_ignoring_pseudo(element, ancestors, state)
         })
     }
 
-    /// [`get`](Self::get) with the element's `style` attribute: normal rules,
-    /// then its normal declarations, then `!important` rules, then its
+    /// [`get_rc`](Self::get_rc) with the element's `style` attribute: normal
+    /// rules, then its normal declarations, then `!important` rules, then its
     /// `!important` declarations (CSS's order). Not cached: the attribute
     /// belongs to one element.
     #[cfg_attr(feature = "hotpath", hotpath::measure(impl_type = "HtmlStyles"))]
-    pub fn get_with(
+    pub(crate) fn get_with_rc(
         &self,
         element: &HtmlElement,
         pseudo: Pseudo,
         inline: Option<&InlineStyle>,
         ancestors: &[Ancestor],
         state: &ElementState,
-    ) -> ElementStyle {
+    ) -> Rc<ElementStyle> {
         let Some(InlineStyle(block)) = inline else {
-            return self.get(element, pseudo, ancestors, state);
+            return self.get_rc(element, pseudo, ancestors, state);
         };
         let mut style = ElementStyle::default();
-        let matching: Vec<&Rule> = self
-            .rules
-            .iter()
-            .filter(|rule| rule.selector.matches(element, pseudo, ancestors, state))
-            .collect();
-        // `rules` is sorted by rank, whose first key is importance.
-        let (important, normal): (Vec<&Rule>, Vec<&Rule>) =
-            matching.into_iter().partition(|rule| rule.rank.0);
-        let rules = |rules: Vec<&Rule<'a>>| {
-            rules
-                .into_iter()
-                .flat_map(|rule| rule.declarations.iter())
-                .collect::<Vec<_>>()
-        };
-        for declaration in rules(normal)
-            .into_iter()
-            .chain(&block.normal)
-            .chain(rules(important))
-            .chain(&block.important)
-        {
+        let mut candidates = self.candidates.borrow_mut();
+        self.sheet.collect_candidates(element, &mut candidates);
+        let split = candidates.partition_point(|&index| index < self.sheet.important_start);
+        for &index in &candidates[..split] {
+            let rule = &self.sheet.rules[index];
+            if rule.selector.matches(element, pseudo, ancestors, state) {
+                for declaration in rule.declarations.iter() {
+                    self.apply_resolved(&mut style, declaration);
+                }
+            }
+        }
+        for declaration in &block.normal {
             self.apply_resolved(&mut style, declaration);
         }
-        style
+        for &index in &candidates[split..] {
+            let rule = &self.sheet.rules[index];
+            if rule.selector.matches(element, pseudo, ancestors, state) {
+                for declaration in rule.declarations.iter() {
+                    self.apply_resolved(&mut style, declaration);
+                }
+            }
+        }
+        for declaration in &block.important {
+            self.apply_resolved(&mut style, declaration);
+        }
+        Rc::new(style)
     }
 }
 
@@ -1673,18 +1889,20 @@ impl HtmlStyles<'_> {
             Declaration::Custom { .. } => return,
             Declaration::Var { name, value, .. } => (name, value),
         };
-        let key = (name.clone(), value.0.clone());
-        if let Some(decl) = self.resolved.borrow().get(&key) {
+        let lookup = VarKeyLookup(name, &value.0);
+        if let Some(decl) = self.resolved.borrow().get(&lookup) {
             if let Some(decl) = decl {
                 apply(style, decl);
             }
             return;
         }
-        let decl = resolve(name, value, &self.variables, self.context);
+        let decl = resolve(name, value, &self.sheet.variables, self.context);
         if let Some(decl) = &decl {
             apply(style, decl);
         }
-        self.resolved.borrow_mut().insert(key, decl);
+        self.resolved
+            .borrow_mut()
+            .insert((name.clone(), value.0.clone()), decl);
     }
 }
 

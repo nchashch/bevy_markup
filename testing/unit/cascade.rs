@@ -687,7 +687,7 @@ fn combinator_characters_inside_arguments_and_values() {
     ] {
         let sheet = owned_sheet(css);
         let styles = HtmlStyles::from_sheet(&sheet);
-        assert_eq!(styles.rules.len(), 1, "{css} parses");
+        assert_eq!(styles.sheet.rules.len(), 1, "{css} parses");
         let mut element = element("p", None, &[]);
         if let Some(value) = value {
             element.dataset.insert("x".to_owned(), value.to_owned());

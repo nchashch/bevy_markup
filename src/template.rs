@@ -133,12 +133,38 @@ impl HtmlTemplate {
 /// evaluation steps and output bytes.
 pub const MAX_RENDERED_BYTES: usize = 16 << 20;
 
-/// Parsed HTML. Owns its source text.
-pub struct HtmlDocument {
-    /// Boxed: a `VDomGuard` is ~200 bytes, and `RenderedHtml` holds this.
-    dom: Box<tl::VDomGuard>,
+struct HtmlDocumentInner {
+    dom: tl::VDomGuard,
     /// The HTML text `dom` was parsed from (`dom` borrows its own leaked copy).
     source: String,
+    /// Whether `source` mentions `data-l10n-id` (ASCII case-insensitive),
+    /// checked once at parse so pairing and localization can fast-path
+    /// unlocalized documents.
+    has_l10n: bool,
+}
+
+/// Parsed HTML. Owns its source text (shared via [`Arc`], so cloning into
+/// internal caches like the skeleton reuses the parsed DOM in O(1)).
+#[derive(Clone)]
+pub struct HtmlDocument(Arc<HtmlDocumentInner>);
+
+/// Fast case-insensitive check for `"data-l10n-id"`: searches for the
+/// case-invariant `"10"` substring using std's vectorized `str::find`, then
+/// checks the surrounding 12-byte slice.
+fn contains_l10n_id(html: &str) -> bool {
+    let bytes = html.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = html[pos..].find("10") {
+        let at = pos + rel;
+        if at >= 6
+            && at + 6 <= bytes.len()
+            && bytes[at - 6..at + 6].eq_ignore_ascii_case(b"data-l10n-id")
+        {
+            return true;
+        }
+        pos = at + 2;
+    }
+    false
 }
 
 impl HtmlDocument {
@@ -147,24 +173,36 @@ impl HtmlDocument {
             std::borrow::Cow::Borrowed(_) => html,
             std::borrow::Cow::Owned(normalized) => normalized,
         };
+        let has_l10n = contains_l10n_id(&html);
         let source = html.clone();
         // SAFETY: `parse_owned` leaks `html` and frees it when the returned
         // `VDomGuard` drops; `VDomGuard::get_ref` ties borrows to the guard.
         let dom = unsafe { tl::parse_owned(html, tl::ParserOptions::default()) }?;
-        Ok(Self {
-            dom: Box::new(dom),
+        Ok(Self(Arc::new(HtmlDocumentInner {
+            dom,
             source,
-        })
+            has_l10n,
+        })))
+    }
+
+    /// Whether two handles point to the same parsed document allocation.
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Whether the source mentions `data-l10n-id` (ASCII case-insensitive).
+    pub(crate) fn has_l10n(&self) -> bool {
+        self.0.has_l10n
     }
 
     /// The HTML text this document was parsed from.
     pub fn source(&self) -> &str {
-        &self.source
+        &self.0.source
     }
 
     /// The parsed DOM.
     pub fn dom(&self) -> &tl::VDom<'_> {
-        self.dom.get_ref()
+        self.0.dom.get_ref()
     }
 
     /// Indented outline of the DOM: one line per element (with attributes),

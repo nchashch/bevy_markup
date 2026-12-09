@@ -34,10 +34,10 @@ use crate::template::HtmlTemplate;
 pub(crate) use layout_passes::{promote_auto_scroll, resolve_calc, size_images};
 pub use skeleton::Skeleton;
 #[cfg(feature = "fuzzing")]
-pub(crate) use style::BoxStyle;
+pub(crate) use style::{BoxStyle, root_style};
 #[cfg(feature = "svg")]
 pub(crate) use style::CssFrame;
-pub(crate) use style::{CssRoot, Styler, element_tag, root_style};
+pub(crate) use style::{CssRoot, Styler, element_tag};
 pub(crate) use transitions::advance_transitions;
 pub(crate) use window::measure_window_heights;
 pub use window::{WindowKey, WindowModel, WindowSpacer};
@@ -196,16 +196,16 @@ fn collect_dom_states(
                     ancestor = parents.get(node).ok().map(|parent| parent.0);
                 }
             }
-            let handle = reverse.get(&**handle).copied().unwrap_or(**handle);
-            match fragment {
-                Some(block) => {
-                    fragments
-                        .entry(block)
-                        .or_default()
-                        .insert(handle, to_pseudo(state));
-                }
-                None => {
-                    states.insert(handle, to_pseudo(state));
+            let pseudo = to_pseudo(state);
+            if pseudo != Pseudo::default() {
+                let handle = reverse.get(&**handle).copied().unwrap_or(**handle);
+                match fragment {
+                    Some(block) => {
+                        fragments.entry(block).or_default().insert(handle, pseudo);
+                    }
+                    None => {
+                        states.insert(handle, pseudo);
+                    }
                 }
             }
         }
@@ -415,22 +415,33 @@ pub(crate) fn build_html_ui(
                 .and_then(css_value)
         };
         let styles = match css {
-            Some(css) => HtmlStyles::from_sheet(css.sheet()).with_context(&lookup),
+            Some(css) => HtmlStyles::from_compiled(css.compiled()).with_context(&lookup),
             None => HtmlStyles::default().with_context(&lookup),
         };
         let (root_el, root_inline) = match (&*rendered, &outline) {
             (RenderedHtml::Ready(document), None) => root_element(document.dom()),
             _ => (element_tag("html"), None),
         };
-        let root = root_style(
-            &styles,
-            &fonts,
-            &images,
-            Some(&server),
+        let root_declared = styles.get_with_rc(
             &root_el,
+            Pseudo::default(),
             root_inline.as_ref(),
-            Some(&font_budget),
+            &[],
+            &ElementState::default(),
         );
+        let root = Styler {
+            styles: &styles,
+            fonts: &fonts,
+            root_size: super::build::style::DEFAULT_FONT_SIZE,
+            sheet: css,
+            images: &images,
+            server: Some(&server),
+            template: None,
+            #[cfg(feature = "svg")]
+            inline_svgs: None,
+            font_sizes: Some(&font_budget),
+        }
+        .style_from_declared(&root_el, &super::build::style::Style::default(), &root_declared);
         let template = match (&*rendered, ui) {
             (RenderedHtml::Ready(_), HtmlUi(template)) => templates
                 .get(template)
@@ -450,13 +461,7 @@ pub(crate) fn build_html_ui(
             font_sizes: Some(&font_budget),
         };
 
-        let mut root_box = styler.box_of(
-            &root_el,
-            Pseudo::default(),
-            root_inline.as_ref(),
-            &[],
-            &ElementState::default(),
-        );
+        let mut root_box = styler.box_from_declared(&root_declared);
         root_box.fade(root.opacity);
         let root_grid = root_box.layout.grid_names();
         let default_gap = match root_box.row_gap {
@@ -483,11 +488,18 @@ pub(crate) fn build_html_ui(
             && document_ready
             && (rendered.is_changed() || restyle || windowed.is_some())
             && (!style_pending || restyle);
-        let (previous_useful, previous_since_try, previous_strike, had_skeleton) = skeletons
-            .get(entity)
-            .map_or((true, 0, 0, false), |skeleton| {
-                (skeleton.useful, skeleton.since_try, skeleton.strike, true)
-            });
+        let (previous_useful, previous_since_try, previous_strike, prev_table_len, had_skeleton) =
+            skeletons
+                .get(entity)
+                .map_or((true, 0, 0, 0, false), |skeleton| {
+                    (
+                        skeleton.useful,
+                        skeleton.since_try,
+                        skeleton.strike,
+                        skeleton.table.len(),
+                        true,
+                    )
+                });
         let mut pairing = HashMap::default();
         let mut reverse = HashMap::default();
         let mut clean = HashSet::default();
@@ -518,9 +530,14 @@ pub(crate) fn build_html_ui(
                     || frame.vars_changed
                     || full_style_latch);
             let blocked = state_restyle.remove(&entity).unwrap_or_default();
+            let cap = skeleton.table.len().saturating_mul(2);
+            pairing.reserve(cap);
+            reverse.reserve(cap);
+            clean.reserve(cap);
             pair_trees_into(
                 old_document.dom(),
                 document.dom(),
+                old_document.has_l10n() || document.has_l10n(),
                 &mut pairing,
                 &mut reverse,
                 &mut clean,
@@ -700,8 +717,8 @@ pub(crate) fn build_html_ui(
             windowed.is_some(),
         );
         if outline.is_none() {
-            let current_source: Option<String> = match &*rendered {
-                RenderedHtml::Ready(document) => Some(document.source().to_owned()),
+            let current_document = match &*rendered {
+                RenderedHtml::Ready(document) => Some(document.clone()),
                 _ => None,
             };
             let any_build = matches!(decision, Decision::Build(_));
@@ -740,8 +757,9 @@ pub(crate) fn build_html_ui(
             queue_skeleton_update(
                 &mut commands,
                 entity,
-                current_source,
+                current_document,
                 specs,
+                prev_table_len,
                 useful,
                 since_try,
                 strike,

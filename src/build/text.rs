@@ -128,11 +128,10 @@ pub(super) fn push_content_runs(
     reactive: &mut bool,
 ) {
     let translated = walk_translation(ctx, handle, tag, |fragment, nodes| {
-        let nodes: Vec<tl::NodeHandle> = nodes.to_vec();
-        let positions = sibling_states(&nodes, fragment);
+        let positions = sibling_states(nodes, fragment);
         run_walk(
             fragment,
-            nodes.into_iter(),
+            nodes.iter().copied(),
             style,
             &extras,
             runs,
@@ -142,11 +141,12 @@ pub(super) fn push_content_runs(
         );
     });
     if !translated {
-        let children: Vec<tl::NodeHandle> = tag.children().top().to_vec();
-        let positions = sibling_states(&children, ctx);
+        let children = tag.children();
+        let children = children.top().as_slice();
+        let positions = sibling_states(children, ctx);
         run_walk(
             ctx,
-            children.into_iter(),
+            children.iter().copied(),
             style,
             &extras,
             runs,
@@ -329,38 +329,27 @@ fn run_walk<'a>(
                     continue;
                 }
                 // An unmatched `data-l10n-name` element is plain text.
-                let style = match &element {
-                    Some(element) => {
-                        let styled = ctx.styler.style_of(
-                            element,
-                            &style,
-                            state,
-                            inline.as_ref(),
-                            &chain,
-                            &element_state,
-                        );
+                let declared = element.as_ref().map(|element| {
+                    ctx.styler
+                        .declared(element, state, inline.as_ref(), &chain, &element_state)
+                });
+                let style = match (&element, &declared) {
+                    (Some(element), Some(declared)) => {
+                        let styled = ctx.styler.style_from_declared(element, &style, declared);
                         // ADR 0029: the run carries this element's style —
                         // the owning block re-cascades on a flip when the
                         // element could react to one.
                         *reactive |= ctx.styler.pseudo_reactive(element, &chain, &element_state);
                         styled
                     }
-                    None => style,
+                    _ => style,
                 };
                 // This element's `background`/`text-decoration` over the
                 // subtree's running values, faded with its opacity.
                 let inherited_link = extras.link.clone();
-                let mut extras = element
-                    .as_ref()
-                    .and_then(|element| {
-                        ctx.styler.run_extras(
-                            element,
-                            state,
-                            inline.as_ref(),
-                            &chain,
-                            &element_state,
-                        )
-                    })
+                let mut extras = declared
+                    .as_deref()
+                    .and_then(|declared| ctx.styler.run_extras_from_declared(declared))
                     .map(|extras| extras.faded(style.opacity))
                     .unwrap_or(extras);
                 // A link: its runs become picked span entities that emit the
@@ -398,11 +387,10 @@ fn run_walk<'a>(
                 // the leftmost subtree: the same depth-first document order
                 // the recursion visited.
                 let translated = walk_translation(ctx, handle, tag, |fragment, nodes| {
-                    let nodes: Vec<tl::NodeHandle> = nodes.to_vec();
-                    let nested = sibling_states(&nodes, fragment);
+                    let nested = sibling_states(nodes, fragment);
                     run_walk(
                         fragment,
-                        nodes.into_iter(),
+                        nodes.iter().copied(),
                         &style,
                         &extras,
                         runs,
@@ -412,9 +400,10 @@ fn run_walk<'a>(
                     );
                 });
                 if !translated {
-                    let children: Vec<tl::NodeHandle> = tag.children().top().to_vec();
-                    let child_positions = sibling_states(&children, ctx);
-                    for child in children.into_iter().rev() {
+                    let children = tag.children();
+                    let children = children.top().as_slice();
+                    let child_positions = sibling_states(children, ctx);
+                    for &child in children.iter().rev() {
                         let child_state = child_positions.get(&child).cloned().unwrap_or_default();
                         stack.push((
                             child,
@@ -451,28 +440,20 @@ fn push_image_run(
     let Some(element) = element else {
         return;
     };
+    let declared = ctx
+        .styler
+        .declared(element, state, inline, ancestors, element_state);
     let image = if tag.name().as_utf8_str() == "svg" {
         #[cfg(feature = "svg")]
         {
             // `currentColor` is the element's own computed color.
-            let own = ctx
-                .styler
-                .style_of(element, style, state, inline, ancestors, element_state);
-            ctx.styler.inline_svg_of(
-                tag,
-                element,
-                own.color,
-                state,
-                inline,
-                ancestors,
-                element_state,
-            )
+            let own = ctx.styler.style_from_declared(element, style, &declared);
+            ctx.styler.inline_svg_of_declared(tag, own.color, &declared)
         }
         #[cfg(not(feature = "svg"))]
         None
     } else {
-        ctx.styler
-            .image_of(tag, element, state, inline, ancestors, element_state)
+        ctx.styler.image_of_declared(tag, &declared)
     };
     let Some(image) = image else {
         return;

@@ -12,6 +12,27 @@ use crate::template::HtmlDocument;
 use super::collect::{Item, MAX_DOM_DEPTH};
 use super::spec::{NodeSpec, SpecNode};
 
+/// Compact index from DOM handle to its path in `Skeleton::specs`: all path
+/// indices live in one contiguous `pool` (2 allocations total instead of one
+/// `Vec<usize>` per DOM node).
+#[derive(Default)]
+pub(super) struct SpecTable {
+    entries: HashMap<tl::NodeHandle, (u32, u16)>,
+    pool: Vec<usize>,
+}
+
+impl SpecTable {
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn get(&self, handle: &tl::NodeHandle) -> Option<&[usize]> {
+        let &(start, len) = self.entries.get(handle)?;
+        let start = start as usize;
+        Some(&self.pool[start..start + len as usize])
+    }
+}
+
 /// ADR 0021: the previous build's item tree and the document it was built
 /// from. A content change pairs the fresh DOM with it (pair_trees); every
 /// subtree whose tag, attributes and text are unchanged reuses the cached
@@ -23,15 +44,16 @@ use super::spec::{NodeSpec, SpecNode};
 #[doc(hidden)]
 #[derive(Component, Default)]
 pub struct Skeleton {
-    /// The document the specs were built from.
+    /// The document the specs were built from (shared with `RenderedHtml` via
+    /// `Arc` — no re-parse on update).
     pub(super) document: Option<HtmlDocument>,
     /// The previous build's spec tree. Clean subtrees are handed to the
     /// diff through `Arc` clones (refcount bumps, no copies); the handles
     /// in it are kept current by the per-build remap below.
     pub(super) specs: Vec<SpecNode>,
     /// A node that produced a spec → its position in `specs` (a path of
-    /// container-child indices).
-    pub(super) table: HashMap<tl::NodeHandle, Vec<usize>>,
+    /// container-child indices, packed into a single `Vec`).
+    pub(super) table: SpecTable,
     /// The last reuse run saved at least half the specs; an all-dirty
     /// frame (a `rebuilding` workload) turns the walk off until a retry.
     pub(super) useful: bool,
@@ -85,7 +107,7 @@ pub(super) struct SkeletonPass<'a> {
     /// Old handles whose whole subtree content matches.
     pub(super) clean: &'a HashSet<tl::NodeHandle>,
     pub(super) specs: &'a [SpecNode],
-    pub(super) table: &'a HashMap<tl::NodeHandle, Vec<usize>>,
+    pub(super) table: &'a SpecTable,
     /// How many specs the build reused.
     pub(super) reused: Cell<usize>,
     /// ADR 0029: a style-side change that scopes to nothing (a sheet,
@@ -106,24 +128,25 @@ pub(super) struct SkeletonPass<'a> {
 
 /// Queues the skeleton cache update after a build (ADR 0021): inserts a
 /// fresh [`Skeleton`] when absent, or updates the existing one's specs,
-/// index table, adaptive gate state, and stored document (re-parsing only
-/// when the rendered HTML source changed).
+/// index table, adaptive gate state, and stored document (sharing the
+/// already-parsed `HtmlDocument` via `Arc` without re-parsing).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn queue_skeleton_update(
     commands: &mut Commands,
     entity: Entity,
-    current_source: Option<String>,
+    current_document: Option<HtmlDocument>,
     specs: Vec<SpecNode>,
+    prev_table_len: usize,
     useful: bool,
     since_try: u32,
     strike: u8,
     reuse: Option<(usize, usize)>,
 ) {
-    let table = spec_table(&specs);
+    let table = spec_table(&specs, prev_table_len);
     commands.queue(move |world: &mut World| {
-        let parse = |source: Option<String>| source.and_then(|s| HtmlDocument::parse(s).ok());
         let Some(mut skeleton) = world.get_mut::<Skeleton>(entity) else {
             world.entity_mut(entity).insert(Skeleton {
-                document: parse(current_source),
+                document: current_document,
                 specs,
                 table,
                 useful,
@@ -135,13 +158,13 @@ pub(super) fn queue_skeleton_update(
         };
         skeleton.specs = specs;
         skeleton.table = table;
-        let unchanged = match (&skeleton.document, &current_source) {
-            (Some(old), Some(new)) => old.source() == new.as_str(),
+        let unchanged = match (&skeleton.document, &current_document) {
+            (Some(old), Some(new)) => old.ptr_eq(new),
             (None, None) => true,
             _ => false,
         };
         if !unchanged {
-            skeleton.document = parse(current_source);
+            skeleton.document = current_document;
         }
         skeleton.useful = useful;
         skeleton.since_try = since_try;
@@ -156,45 +179,72 @@ pub(super) fn queue_skeleton_update(
 /// unchanged (tag, attributes, own text, recursively — translations are
 /// excluded: their content is re-parsed per build).
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn pair_trees_into(
     old: &tl::VDom,
     fresh: &tl::VDom,
+    has_l10n: bool,
     pairing: &mut HashMap<tl::NodeHandle, tl::NodeHandle>,
     reverse: &mut HashMap<tl::NodeHandle, tl::NodeHandle>,
     clean: &mut HashSet<tl::NodeHandle>,
     reads: SelectorReads,
 ) {
-    let mut shifted = Vec::new();
-    let pairs = align_siblings(
-        old.parser(),
-        old.children(),
-        fresh.parser(),
-        fresh.children(),
-        &mut shifted,
-    );
-    for (old_child, fresh_child) in pairs {
-        pair_node(
+    let mut scratch = PairScratch::default();
+    let old_children = old.children();
+    let fresh_children = fresh.children();
+    if old_children.len() == fresh_children.len() {
+        for (&old_child, &fresh_child) in old_children.iter().zip(fresh_children.iter()) {
+            pair_node(
+                old.parser(),
+                old_child,
+                fresh.parser(),
+                fresh_child,
+                has_l10n,
+                pairing,
+                reverse,
+                clean,
+                0,
+                reads,
+                &mut scratch,
+            );
+        }
+    } else {
+        let mut shifted = Vec::new();
+        let pairs = align_siblings(
             old.parser(),
-            old_child,
+            old_children,
             fresh.parser(),
-            fresh_child,
-            pairing,
-            reverse,
-            clean,
-            0,
-            reads,
+            fresh_children,
+            &mut shifted,
         );
+        for (old_child, fresh_child) in pairs {
+            pair_node(
+                old.parser(),
+                old_child,
+                fresh.parser(),
+                fresh_child,
+                has_l10n,
+                pairing,
+                reverse,
+                clean,
+                0,
+                reads,
+                &mut scratch,
+            );
+        }
+        for handle in shifted {
+            clean.remove(&handle);
+        }
     }
-    for handle in shifted {
-        clean.remove(&handle);
+    if reads.sibling_dependent() {
+        let change = sibling_change(
+            old.parser(),
+            old_children,
+            fresh.parser(),
+            fresh_children,
+        );
+        unclean_siblings(old.parser(), old_children, &change, clean, reads);
     }
-    let change = sibling_change(
-        old.parser(),
-        old.children(),
-        fresh.parser(),
-        fresh.children(),
-    );
-    unclean_siblings(old.parser(), old.children(), &change, clean, reads);
 }
 
 /// How a sibling list changed, as a selector sees it (review_0005 I05).
@@ -299,53 +349,118 @@ fn unclean_siblings(
     }
 }
 
+struct PairParent {
+    old: tl::NodeHandle,
+    fresh: tl::NodeHandle,
+    all: bool,
+    siblings: SiblingChange,
+}
+
+enum PairTask {
+    Pair {
+        old: tl::NodeHandle,
+        fresh: tl::NodeHandle,
+        depth: usize,
+        parent: Option<usize>,
+    },
+    Complete {
+        parent: usize,
+        grandparent: Option<usize>,
+    },
+}
+
+#[derive(Default)]
+struct PairScratch {
+    id_stack: Vec<(tl::NodeHandle, tl::NodeHandle, usize)>,
+    id_pairs: Vec<(tl::NodeHandle, tl::NodeHandle)>,
+    parents: Vec<PairParent>,
+    shifted: Vec<tl::NodeHandle>,
+    stack: Vec<PairTask>,
+}
+
+/// Fast lockstep pairing for a subtree whose outer HTML bytes are identical
+/// and the documents contain no `data-l10n-id`. Returns `true` if the whole
+/// subtree stayed within `MAX_DOM_DEPTH` and had isomorphic nodes (so all
+/// nodes were inserted into `pairing`/`reverse`/`clean`); returns `false`
+/// without corrupting the caller if depth limit or parser mismatch is hit.
+#[allow(clippy::too_many_arguments)]
+fn pair_identical_subtree(
+    old_parser: &tl::Parser,
+    old_root: tl::NodeHandle,
+    fresh_parser: &tl::Parser,
+    fresh_root: tl::NodeHandle,
+    root_depth: usize,
+    pairing: &mut HashMap<tl::NodeHandle, tl::NodeHandle>,
+    reverse: &mut HashMap<tl::NodeHandle, tl::NodeHandle>,
+    clean: &mut HashSet<tl::NodeHandle>,
+    scratch: &mut PairScratch,
+) -> bool {
+    scratch.id_stack.clear();
+    scratch.id_pairs.clear();
+    scratch.id_stack.push((old_root, fresh_root, root_depth));
+    while let Some((old, fresh, depth)) = scratch.id_stack.pop() {
+        match (old.get(old_parser), fresh.get(fresh_parser)) {
+            (Some(tl::Node::Tag(old_tag)), Some(tl::Node::Tag(fresh_tag))) => {
+                if depth + 1 >= MAX_DOM_DEPTH {
+                    return false;
+                }
+                let (oc, fc) = (old_tag.children(), fresh_tag.children());
+                let (oc, fc) = (oc.top().as_slice(), fc.top().as_slice());
+                if oc.len() != fc.len() {
+                    return false;
+                }
+                scratch.id_pairs.push((old, fresh));
+                for (&o, &f) in oc.iter().zip(fc.iter()) {
+                    scratch.id_stack.push((o, f, depth + 1));
+                }
+            }
+            (Some(tl::Node::Raw(_)), Some(tl::Node::Raw(_))) => {
+                scratch.id_pairs.push((old, fresh));
+            }
+            (Some(tl::Node::Comment(_)), Some(tl::Node::Comment(_))) => {}
+            _ => return false,
+        }
+    }
+    for &(old, fresh) in &scratch.id_pairs {
+        reverse.insert(old, fresh);
+        pairing.insert(fresh, old);
+        clean.insert(old);
+    }
+    true
+}
+
 /// Pairs the two nodes; returns whether their whole subtrees match.
 /// Iterative (an explicit task stack): a tag is clean when every child
 /// pair matched, so its completion runs after its children (post-order).
 /// Trees deeper than [`MAX_DOM_DEPTH`] never match (the fresh collect
 /// caps them, so a cached spec could not describe them anyway).
+#[allow(clippy::too_many_arguments)]
 fn pair_node(
     old_parser: &tl::Parser,
     old: tl::NodeHandle,
     fresh_parser: &tl::Parser,
     fresh: tl::NodeHandle,
+    has_l10n: bool,
     pairing: &mut HashMap<tl::NodeHandle, tl::NodeHandle>,
     reverse: &mut HashMap<tl::NodeHandle, tl::NodeHandle>,
     clean: &mut HashSet<tl::NodeHandle>,
     depth: usize,
     reads: SelectorReads,
+    scratch: &mut PairScratch,
 ) -> bool {
-    struct Parent {
-        old: tl::NodeHandle,
-        fresh: tl::NodeHandle,
-        all: bool,
-        siblings: SiblingChange,
-    }
-    enum Task {
-        Pair {
-            old: tl::NodeHandle,
-            fresh: tl::NodeHandle,
-            depth: usize,
-            parent: Option<usize>,
-        },
-        Complete {
-            parent: usize,
-            grandparent: Option<usize>,
-        },
-    }
     let mut all = true;
-    let mut parents: Vec<Parent> = Vec::new();
-    // `li`s an alignment moved: their marker numbers changed.
-    let mut shifted: Vec<tl::NodeHandle> = Vec::new();
-    let mut stack = vec![Task::Pair {
+    scratch.parents.clear();
+    scratch.shifted.clear();
+    scratch.stack.clear();
+    scratch.stack.push(PairTask::Pair {
         old,
         fresh,
         depth,
         parent: None,
-    }];
-    while let Some(task) = stack.pop() {
+    });
+    while let Some(task) = scratch.stack.pop() {
         match task {
-            Task::Pair {
+            PairTask::Pair {
                 old,
                 fresh,
                 depth,
@@ -372,7 +487,7 @@ fn pair_node(
                             // still holds, so it may cull by it.
                             reverse.insert(old, fresh);
                             pairing.insert(fresh, old);
-                            let same = old_text.as_utf8_str() == fresh_text.as_utf8_str();
+                            let same = old_text.as_bytes() == fresh_text.as_bytes();
                             if same {
                                 clean.insert(old);
                             }
@@ -381,22 +496,43 @@ fn pair_node(
                         (tl::Node::Comment(_), tl::Node::Comment(_)) => break 'pair true,
                         _ => break 'pair false,
                     };
+                    // Fast path: identical outer HTML bytes in unlocalized
+                    // documents cannot differ anywhere in their subtree.
+                    if !has_l10n
+                        && old_tag.raw().as_bytes() == fresh_tag.raw().as_bytes()
+                        && pair_identical_subtree(
+                            old_parser,
+                            old,
+                            fresh_parser,
+                            fresh,
+                            depth,
+                            pairing,
+                            reverse,
+                            clean,
+                            scratch,
+                        )
+                    {
+                        break 'pair true;
+                    }
                     // A translated element's item comes from its per-build
                     // fragment, never from this DOM subtree: exclude it
                     // (and its descendants, whose items are fragment-based
                     // too) before any attribute work — an all-translated
                     // document exits the walk at the top.
-                    let translated = |tag: &tl::HTMLTag| {
-                        tag.attributes().get("data-l10n-id").flatten().is_some()
-                    };
-                    if translated(old_tag)
-                        || translated(fresh_tag)
-                        || !tag_equal(old_tag, fresh_tag)
-                    {
+                    if has_l10n {
+                        let translated = |tag: &tl::HTMLTag| {
+                            tag.attributes().get("data-l10n-id").flatten().is_some()
+                        };
+                        if translated(old_tag) || translated(fresh_tag) {
+                            break 'pair false;
+                        }
+                    }
+                    if !tag_equal(old_tag, fresh_tag) {
                         break 'pair false;
                     }
                     let (old_children, fresh_children) = (old_tag.children(), fresh_tag.children());
-                    let (old_children, fresh_children) = (old_children.top(), fresh_children.top());
+                    let (old_children, fresh_children) =
+                        (old_children.top().as_slice(), fresh_children.top().as_slice());
                     if depth + 1 >= MAX_DOM_DEPTH {
                         break 'pair false;
                     }
@@ -404,56 +540,68 @@ fn pair_node(
                     // aligned children (bug_0168): unpaired, the whole
                     // subtree lost its reuse and its window heights.
                     let same_count = old_children.len() == fresh_children.len();
-                    let pairs = align_siblings(
-                        old_parser,
-                        old_children.as_slice(),
-                        fresh_parser,
-                        fresh_children.as_slice(),
-                        &mut shifted,
-                    );
-                    let index = parents.len();
-                    parents.push(Parent {
+                    let index = scratch.parents.len();
+                    scratch.parents.push(PairParent {
                         old,
                         fresh,
                         all: same_count,
-                        siblings: sibling_change(
-                            old_parser,
-                            old_children.as_slice(),
-                            fresh_parser,
-                            fresh_children.as_slice(),
-                        ),
+                        siblings: if reads.sibling_dependent() {
+                            sibling_change(old_parser, old_children, fresh_parser, fresh_children)
+                        } else {
+                            SiblingChange::Same
+                        },
                     });
                     // The tag completes after its children: the completion
                     // task sits below theirs on the stack.
-                    stack.push(Task::Complete {
+                    scratch.stack.push(PairTask::Complete {
                         parent: index,
                         grandparent: parent,
                     });
-                    for (old_child, fresh_child) in pairs {
-                        stack.push(Task::Pair {
-                            old: old_child,
-                            fresh: fresh_child,
-                            depth: depth + 1,
-                            parent: Some(index),
-                        });
+                    if same_count {
+                        for (&old_child, &fresh_child) in
+                            old_children.iter().zip(fresh_children.iter())
+                        {
+                            scratch.stack.push(PairTask::Pair {
+                                old: old_child,
+                                fresh: fresh_child,
+                                depth: depth + 1,
+                                parent: Some(index),
+                            });
+                        }
+                    } else {
+                        let pairs = align_siblings(
+                            old_parser,
+                            old_children,
+                            fresh_parser,
+                            fresh_children,
+                            &mut scratch.shifted,
+                        );
+                        for (old_child, fresh_child) in pairs {
+                            scratch.stack.push(PairTask::Pair {
+                                old: old_child,
+                                fresh: fresh_child,
+                                depth: depth + 1,
+                                parent: Some(index),
+                            });
+                        }
                     }
                     true
                 };
                 match parent {
-                    Some(parent) => parents[parent].all &= ok,
+                    Some(parent) => scratch.parents[parent].all &= ok,
                     None => all &= ok,
                 }
             }
-            Task::Complete {
+            PairTask::Complete {
                 parent,
                 grandparent,
             } => {
                 let (old, fresh, children_all) = (
-                    parents[parent].old,
-                    parents[parent].fresh,
-                    parents[parent].all,
+                    scratch.parents[parent].old,
+                    scratch.parents[parent].fresh,
+                    scratch.parents[parent].all,
                 );
-                let siblings = std::mem::take(&mut parents[parent].siblings);
+                let siblings = std::mem::take(&mut scratch.parents[parent].siblings);
                 if let Some(tl::Node::Tag(tag)) = old.get(old_parser) {
                     unclean_siblings(
                         old_parser,
@@ -476,13 +624,13 @@ fn pair_node(
                     clean.insert(old);
                 }
                 match grandparent {
-                    Some(grandparent) => parents[grandparent].all &= children_all,
+                    Some(grandparent) => scratch.parents[grandparent].all &= children_all,
                     None => all &= children_all,
                 }
             }
         }
     }
-    for handle in shifted {
+    for handle in scratch.shifted.drain(..) {
         clean.remove(&handle);
     }
     all
@@ -577,6 +725,9 @@ fn same_source(
 /// Same tag name (case-insensitive) and the same attributes by name and
 /// raw value (attribute order is not semantic in HTML).
 fn tag_equal(old: &tl::HTMLTag, fresh: &tl::HTMLTag) -> bool {
+    if old.raw().as_bytes() == fresh.raw().as_bytes() {
+        return true;
+    }
     if !old
         .name()
         .as_utf8_str()
@@ -614,25 +765,38 @@ pub(super) fn spec_count(specs: &[SpecNode]) -> usize {
     count
 }
 
-/// A node that produced a spec → its position in `specs`.
-pub(super) fn spec_table(specs: &[SpecNode]) -> HashMap<tl::NodeHandle, Vec<usize>> {
-    let mut table = HashMap::default();
-    let mut stack: Vec<(Vec<usize>, &[SpecNode])> = vec![(Vec::new(), specs)];
-    while let Some((prefix, level)) = stack.pop() {
-        for (index, node) in level.iter().enumerate() {
-            let spec = node.spec();
-            let mut path = Vec::with_capacity(prefix.len() + 1);
-            path.extend_from_slice(&prefix);
-            path.push(index);
-            if !spec.children.is_empty() {
-                stack.push((path.clone(), &spec.children));
-            }
-            if let Some(handle) = spec.handle {
-                table.insert(handle, path);
-            }
+/// A node that produced a spec → its position in `specs`, packed into one
+/// flat [`SpecTable`] without per-node `Vec<usize>` allocations.
+pub(super) fn spec_table(specs: &[SpecNode], capacity_hint: usize) -> SpecTable {
+    let mut entries = HashMap::with_capacity(capacity_hint);
+    let mut pool = Vec::with_capacity(capacity_hint.saturating_mul(2));
+    let mut prefix: Vec<usize> = Vec::with_capacity(16);
+    // Iterative DFS with an explicit (slice, next_index) stack reusing one
+    // `prefix` buffer across the entire tree.
+    let mut stack: Vec<(&[SpecNode], usize)> = vec![(specs, 0)];
+    while let Some((level, next)) = stack.last_mut() {
+        let index = *next;
+        if index >= level.len() {
+            stack.pop();
+            prefix.pop();
+            continue;
+        }
+        *next += 1;
+        let spec = level[index].spec();
+        prefix.push(index);
+        if let Some(handle) = spec.handle
+            && let (Ok(start), Ok(len)) = (u32::try_from(pool.len()), u16::try_from(prefix.len()))
+        {
+            pool.extend_from_slice(&prefix);
+            entries.insert(handle, (start, len));
+        }
+        if !spec.children.is_empty() {
+            stack.push((&spec.children, 0));
+        } else {
+            prefix.pop();
         }
     }
-    table
+    SpecTable { entries, pool }
 }
 
 impl SkeletonPass<'_> {
