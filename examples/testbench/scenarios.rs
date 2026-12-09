@@ -418,8 +418,8 @@ const TEXT_FEATURES_HTML: &str = "<section class=\"tf\">
 </section>";
 
 const TEXT_FEATURES_CSS: &str = "\
-.tf { gap: 6px; }
-.panel { height: 160px; overflow-y: auto; padding: 4px; background-image: url(\"tile.png\"); background-repeat: repeat-x; background-clip: padding-box; }
+.tf { gap: 8px; }
+.panel { height: 150px; overflow-y: auto; padding: 6px 10px; border-width: 1px; border-color: #2c3542; background-image: url(\"tile.png\"); background-repeat: repeat-x; background-clip: padding-box; }
 .panel.even { background-color: #11161d; }
 .t0 { text-align: center; text-transform: uppercase; }
 .t1 { text-align: right; letter-spacing: 0.1em; }
@@ -428,11 +428,14 @@ const TEXT_FEATURES_CSS: &str = "\
 .t4 { text-align: justify; line-height: 20px; letter-spacing: 1px; }
 .bullets { list-style-type: square; }
 .ranks li:nth-child(odd) { color: #7fdbff; }
+.grid th, .grid td { width: 90px; padding: 1px 8px; }
+.grid th { color: #f0b429; }
 .grid td:last-child { text-align: right; }
 ";
 
-/// The tile the text-features panel repeats (the examples' seal).
-const TILE_PNG: &[u8] = include_bytes!("../assets/shared/frame.png");
+/// The tile the text-features and idle-quiet panels repeat (a subtle 32×32
+/// dark slate stripe pattern so tiled backgrounds stay legible under text).
+const TILE_PNG: &[u8] = include_bytes!("../assets/testbench/tile.png");
 
 /// An order-independent sheet over rows that differ only in what the
 /// selectors read (`data-*`, a class): every row's style depends on the
