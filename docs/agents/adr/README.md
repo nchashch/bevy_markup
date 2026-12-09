@@ -72,5 +72,6 @@ as `[INFERENCE]`.
 | [0052](./0052-patched-minijinja-until-upstream-releases.md) | MiniJinja is patched in this repository until upstream releases the fixes; bevy_markup keeps its own checks | Accepted |
 | [0053](./0053-own-bounded-template-engine-with-fluent.md) | Own a small, bounded template engine with first-class Fluent instead of MiniJinja | Proposed |
 | [0054](./0054-own-fluent-parser-and-formatter.md) | Parse and format Fluent in bevy_markup; fluent-rs is removed | Accepted |
+| [0055](./0055-precompiled-cascade-and-fast-paths.md) | Precompiled cascade, shared documents and conservative fast paths (review_0011) | Accepted |
 
 Add new records to this index in the same commit that adds the file.

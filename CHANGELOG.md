@@ -43,6 +43,14 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
   cost more in the render-cost estimate: each pixel row an edge spans
   counts 12 units instead of 1, what drawing it takes. Such a document
   near the old budget may now be refused (`MAX_SVG_COST`).
+- Faster updates and loads, with the same output: a stylesheet's rules
+  are compiled once when it loads, each element is cascaded once and only
+  against the rules that can match it, unchanged parts of a document are
+  recognised faster, and a hover or focus change restyles nothing when
+  the stylesheet has no `:hover`/`:active`/`:focus*` rules. Measured on
+  600-row pages: an update with one changed value ~35% faster, Markdown
+  and localized pages ~30–34%, scrolling a windowed list ~60%; Markdown
+  templates and stylesheets load ~20–50% faster.
 
 ### Fixed
 
@@ -53,6 +61,13 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
   so such drawings ran up to ~60× past what the budget allows. They now
   count 64 units per pixel of length: a document of many long thin lines
   near the budget may now be refused (`MAX_SVG_COST`) (bug_0272).
+- Windowed UIs (`HtmlWindowed`) no longer replace elements that keep their
+  place: a hovered text block with several styled runs flickered
+  (bug_0274), a change above the visible band replaced the visible rows
+  of a list without `id`s (bug_0275), and a container was replaced with
+  all its rows when rows below the band changed (bug_0276). Replaced
+  elements lost their hover and focus state and any components the app
+  had attached.
 
 ## [0.9.0] - 2026-12-01
 

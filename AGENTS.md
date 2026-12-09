@@ -103,9 +103,19 @@ src/
                    converts, an `.html` partial from a `.md` page stays HTML);
                    `HtmlTemplateLimits` synced to loaders via `SharedTemplateLimits` (bug_0259);
                    `MAX_RENDERED_BYTES` 16 MiB (bug_0220), HtmlDocument (+ outline, cut at
-                   1 MiB, bug_0244), decode_text / decode_attribute (htmlize, ADR 0036)
+                   1 MiB, bug_0244; an `Arc` inside, so the skeleton keeps the document it
+                   built from instead of re-parsing, and `has_l10n` — the source mentions
+                   `data-l10n-id` — set at parse, ADR 0055), decode_text / decode_attribute
+                   (htmlize, ADR 0036); `resolve_references` runs only when
+                   `has_candidate_reference` finds a `{% include/extends/import/from`
+                   (a superset of what the resolver rewrites; a `.md` template without one
+                   skips the code scan, and one whose references all sit in code converts
+                   the text the scan already prepared, `md::convert_prepared_template`)
   md.rs            Markdown → HTML (ADR 0014, 0020): `to_html` / `to_html_template` (pulldown-cmark,
-                   template syntax kept verbatim), `code_ranges`, `dedent_blocks` (ADR 0024);
+                   template syntax kept verbatim; `to_html` writes a single-line paragraph with
+                   no Markdown or HTML special character directly, `is_plain_paragraph`,
+                   checked against pulldown by `plain_paragraph_fast_path_matches_pulldown`,
+                   ADR 0055), `code_ranges`, `dedent_blocks` (ADR 0024);
                    `options_for`: a text in which one table could be padded past
                    pulldown-cmark's own 2¹⁸-cell limit (`table_padding_bound`: a `|` line's
                    `-`s × the lines after it) converts without tables, conversion and code
@@ -143,16 +153,27 @@ testing/
   fuzz/            All 4 fuzz driver crates: `libfuzzer/` (cargo-fuzz + committed `seeds/`),
                    `honggfuzz/`, `fuzzcheck/`, `test-fuzz/` (AFL++)
   l10n.rs          LocaleBundle asset + loader (`.ftl.ron`: manifest → Fluent resources, read as
-                   dependencies), ActiveLocale, LocalizedText; localize system (data-l10n-id/-args);
+                   dependencies), ActiveLocale, LocalizedText; localize system (data-l10n-id/-args;
+                   a document without `data-l10n-id` is skipped; `data-l10n-args` deserialize
+                   straight into `ftl::Args`, strings escaped, ADR 0055);
                    with `markdown: true`, each cacheable message's pattern pre-converts at load
                    into HTML with placeable markers and every frame substitutes the formatted
                    args into it (values escaped once by the args parser, substituted verbatim;
                    selects, adjacent placeables, term/message references and values whose
                    marker would land in a link destination convert per value) (ADR 0020)
-  style.rs         Stylesheet asset + loader, DefaultStylesheet, HtmlStylesheet; CSS subset docs
+  style.rs         Stylesheet asset + loader (the loader also compiles the cascade:
+                   `Stylesheet::compiled`, ADR 0055), DefaultStylesheet, HtmlStylesheet; CSS
+                   subset docs
   css/             (ADR 0048) bevy_markup's CSS parser: sheet.rs, select.rs, property.rs,
                    value.rs, color.rs, grid.rs (see Pipeline, CSS parser)
-  cascade.rs       (internal) stylesheet → declared style per element (+ unit tests)
+  cascade.rs       (internal) stylesheet → declared style per element (+ unit tests):
+                   `CompiledSheet` (built once per sheet at load: sorted rules, variables,
+                   pseudo rules, `SelectorReads`, rules bucketed by the subject's `#id` >
+                   `.class` > tag > universal, `Selector::subject_key`) borrowed per build by
+                   `HtmlStyles::from_compiled`; a miss tests only the element's buckets in
+                   rank order; results are `Rc<ElementStyle>`, looked up with a borrowed
+                   key, hashed with foldhash, the ancestor/state hash skipped when no rule
+                   reads it (ADR 0055)
   cascade/selector.rs (internal) selector allowlist + bevy_markup's matcher (ADR 0034, 0050)
   fonts.rs         FontFamilies, FontFaces, GenericFamily, HtmlFontLimits + FontSizeBudget
   build/           (internal) DOM + styles → Bevy UI children (`mod.rs`, `style.rs`,
@@ -731,7 +752,12 @@ examples/assets/   the examples' content (AssetPlugin file_path; no fonts: syste
   clean set (its marker number changed). Per sibling list, an element whose `id` is unique among the old *and* new
   siblings is matched by it, the rest by position among themselves (a
   duplicated `id` keys nothing — keying it looped: the second copy was
-  respawned on every restyle its `PseudoState` triggered). A match with the
+  respawned on every restyle its `PseudoState` triggered); in a windowed UI
+  the unkeyed rest is first matched through the skeleton's pairing (a
+  child whose `DomNode` is the pairing of exactly one spec's handle keeps
+  its entity for it), then by position — changes above the band split
+  spacers and shifted every visible row (bug_0275). A windowed element is
+  never respawned for a changed child count (bug_0274, bug_0276). A match with the
   same identity (`same_identity`: text block or not, tag, `id`, `is` +
   dataset via `ConnectedAs`) is updated in place by `update_spec` (every
   component re-inserted or removed: `Node`, element, `DomNode`, `Focusable`,
@@ -951,7 +977,11 @@ examples/assets/   the examples' content (AssetPlugin file_path; no fonts: syste
   they recurse once per nested block (`nesting_over_limit`, a walk over
   cssparser's own tokens with recursion bounded by the limits — ADR 0039,
   after a hand-written scan disagreed with the tokenizer in bug_0183 and
-  bug_0184; bug_0092, bug_0106, bug_0179, from lightningcss's time);
+  bug_0184; bug_0092, bug_0106, bug_0179, from lightningcss's time; a byte
+  pre-scan, `nesting_fast_safe`, answers only "within limits" and only for
+  text without escapes, open strings or comments, unusual unquoted `url(`
+  bodies, mismatched closers or a depth at a limit — anything else takes
+  the walk, ADR 0055; `nesting_fast_prescan_matches_cssparser_oracle`);
   `transition` (the shorthand) animates a restyled color's change
   (`color`/`background-color`/`border-color`), driven by an
   `advance_transitions` system after `Build`.
@@ -2166,7 +2196,10 @@ Known limits (each skipped/ignored value is logged at `debug`):
   reactivity answers a pseudo-class by `!in_negation()`, exact only at one
   level). `An+B` is computed in `i64`, as CSS defines it
   (`:nth-child(n-2147483647)` matches every element). The style cache keys on what the
-  sheet's selectors read (`SelectorReads`). For the skeleton, a sibling
+  sheet's selectors read (`SelectorReads`); a `PseudoState` flip restyles
+  only under a sheet with pseudo-state rules (`:focus-within` included),
+  and sibling lists and positions are built only when the sheet reads them
+  (ADR 0055). For the skeleton, a sibling
   list whose shape changes (length, node kind, tag) un-cleans its children
   when the sheet is sibling-dependent; an attribute-only change un-cleans
   the following siblings under `~`, the next one under `+`, nothing under
