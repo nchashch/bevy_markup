@@ -645,18 +645,22 @@ pub(crate) fn root_element(dom: &tl::VDom) -> (HtmlElement, Option<InlineStyle>)
 
 /// Tag name (lowercase), `id` and `class` of an element.
 pub(super) fn element_of(tag: &tl::HTMLTag) -> HtmlElement {
-    let attribute = |key: &str| {
-        tag.attributes()
-            .get(key)
-            .flatten()
-            .map(|value| decode_attribute(value.as_utf8_str()).into_owned())
-    };
+    let attributes = tag.attributes();
+    let id = attributes
+        .id()
+        .map(|value| decode_attribute(value.as_utf8_str()).into_owned());
+    let classes = attributes
+        .class()
+        .map(|value| {
+            let raw = value.as_utf8_str();
+            let decoded = decode_attribute(raw.as_ref());
+            decoded.split_whitespace().map(str::to_owned).collect()
+        })
+        .unwrap_or_default();
     HtmlElement {
         tag: tag.name().as_utf8_str().to_ascii_lowercase(),
-        id: attribute("id"),
-        classes: attribute("class")
-            .map(|classes| classes.split_whitespace().map(str::to_owned).collect())
-            .unwrap_or_default(),
+        id,
+        classes,
         dataset: custom_elements::dataset(tag),
     }
 }

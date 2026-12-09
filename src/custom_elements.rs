@@ -92,15 +92,22 @@ pub(crate) fn custom_element(tag: &tl::HTMLTag) -> Option<CustomElement> {
 /// `tag`'s `data-*` attributes, prefix stripped, keys lowercased, values
 /// entity-decoded (`""` for a value-less attribute).
 pub(crate) fn dataset(tag: &tl::HTMLTag) -> std::collections::BTreeMap<String, String> {
-    tag.attributes()
-        .iter()
-        .filter_map(|(key, value)| {
-            let key = key.strip_prefix("data-")?;
-            let value =
-                value.map_or_else(String::new, |value| decode_attribute(value).into_owned());
-            Some((key.to_ascii_lowercase(), value))
-        })
-        .collect()
+    let raw = tag.attributes().unstable_raw();
+    if raw.is_empty() {
+        return std::collections::BTreeMap::new();
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for (key, value) in raw.iter() {
+        let key = key.as_utf8_str();
+        let Some(key) = key.strip_prefix("data-") else {
+            continue;
+        };
+        let value = value.as_ref().map_or_else(String::new, |value| {
+            decode_attribute(value.as_utf8_str()).into_owned()
+        });
+        out.insert(key.to_ascii_lowercase(), value);
+    }
+    out
 }
 
 /// How many distinct undefined `is=` names are warned about (and

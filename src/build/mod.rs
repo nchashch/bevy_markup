@@ -238,7 +238,7 @@ pub(crate) fn build_html_ui(
     mut window: BuildWindow<'_, '_>,
     roots: Query<(&Node, Option<&CssRoot>), With<HtmlUi>>,
     parents: Query<&ChildOf>,
-    contexts: Query<&TemplateContext>,
+    contexts: Query<Ref<TemplateContext>>,
     mut skeletons: Query<&mut Skeleton>,
     dom_nodes: Query<(&DomNode, Option<&PseudoState>)>,
     mut removed_outlines: RemovedComponents<HtmlDebugOutline>,
@@ -288,6 +288,18 @@ pub(crate) fn build_html_ui(
         &dom_nodes,
     );
 
+    let default_phase = default_sheet.0.as_ref().map(&phase);
+    let default_sheet_ref = default_sheet
+        .0
+        .as_ref()
+        .and_then(|default| sheets.get(default));
+    let default_sheet_id = default_sheet.0.as_ref().map(Handle::id);
+    let fonts_changed = fonts.is_changed();
+    let has_loaded_images = !loaded_images.is_empty();
+    let has_removed_sheets = !removed_sheets.is_empty();
+    let has_removed_outlines = !removed_outlines.is_empty();
+    let has_state_restyle = !state_restyle.is_empty();
+
     // First pass: the decision per UI. Nested UIs need the whole set before
     // anything acts.
     let mut decisions: Vec<(Entity, Decision, Frame, bool)> = Vec::new();
@@ -305,25 +317,42 @@ pub(crate) fn build_html_ui(
         computed,
     ) in &mut views
     {
-        let (own_phase, default_phase) = (
-            own_sheet.as_ref().map(|own| phase(&own.0)),
-            default_sheet.0.as_ref().map(phase),
-        );
-        let names_sheet = match (own_phase, default_phase) {
-            (Some(Phase::Ready), _) => own_sheet.as_ref().and_then(|own| sheets.get(&own.0)),
-            (Some(Phase::Loading), _) => None,
-            (Some(Phase::Failed) | None, Some(Phase::Ready)) => default_sheet
-                .0
-                .as_ref()
-                .and_then(|default| sheets.get(default)),
-            (Some(Phase::Failed) | None, _) => None,
-        };
-        let context = contexts.get(entity).ok();
-        let vars_hash = context_vars_hash(names_sheet, context, &rebuild.inline_vars);
-
         if windowed.is_some() && window.models.get(entity).is_err() {
             commands.entity(entity).insert(WindowModel::default());
         }
+        let own_phase = own_sheet.as_ref().map(|own| phase(&own.0));
+        let (names_sheet, names_sheet_id) = match (own_phase, default_phase) {
+            (Some(Phase::Ready), _) => {
+                let id = own_sheet.as_ref().map(|own| own.0.id());
+                let sheet = own_sheet.as_ref().and_then(|own| sheets.get(&own.0));
+                (sheet, id)
+            }
+            (Some(Phase::Loading), _) => (None, None),
+            (Some(Phase::Failed) | None, Some(Phase::Ready)) => {
+                (default_sheet_ref, default_sheet_id)
+            }
+            (Some(Phase::Failed) | None, _) => (None, None),
+        };
+        let own_changed = (has_removed_sheets && removed_sheets.contains(&entity))
+            || own_sheet
+                .as_ref()
+                .is_some_and(|own| own.is_changed() || refreshed(&own.0));
+        let context = contexts.get(entity).ok();
+        let context_changed = context.as_ref().is_some_and(|c| c.is_changed());
+        let needs_vars_hash = !rebuild.vars_checked
+            || rebuild.vars_sheet != names_sheet_id
+            || rebuild.vars_had_context != context.is_some()
+            || own_changed
+            || default_changed
+            || rendered.is_changed()
+            || context_changed;
+        let vars_hash = if needs_vars_hash {
+            context_vars_hash(names_sheet, context.as_deref(), &rebuild.inline_vars)
+        } else {
+            rebuild.vars
+        };
+        let vars_changed = vars_hash != rebuild.vars;
+
         // ADR 0031 (review_0006 J05): rebuild when scroll leaves slack,
         // viewport resizes, or heights changed.
         let window_changed = windowed.is_some()
@@ -340,41 +369,63 @@ pub(crate) fn build_html_ui(
                 model.changed || moved || resized
             });
 
-        let frame = Frame {
-            own: own_phase,
-            default: default_phase,
-            document_ready: !matches!(*rendered, RenderedHtml::Pending),
-            own_changed: removed_sheets.contains(&entity)
-                || own_sheet
-                    .as_ref()
-                    .is_some_and(|own| own.is_changed() || refreshed(&own.0)),
-            default_changed,
-            fonts_changed: fonts.is_changed(),
-            state_changed: state_restyle.contains_key(&entity),
-            vars_changed: vars_hash != rebuild.vars,
-            images_changed: used_images.is_some_and(|images| {
+        let state_changed = has_state_restyle && state_restyle.contains_key(&entity);
+        let images_changed = has_loaded_images
+            && used_images.is_some_and(|images| {
                 images
                     .0
                     .iter()
                     .any(|handle| loaded_images.contains(&handle.id()))
-            }),
-            content_changed: rendered.is_changed()
-                || localized.is_changed()
-                || removed_outlines.contains(&entity)
-                || outline.as_ref().is_some_and(|outline| outline.is_changed())
-                || window_changed,
+            });
+        let content_changed = rendered.is_changed()
+            || localized.is_changed()
+            || (has_removed_outlines && removed_outlines.contains(&entity))
+            || outline.as_ref().is_some_and(|outline| outline.is_changed())
+            || window_changed;
+
+        // Fast path for completely idle UIs: skip `decide` (avoiding `DerefMut`
+        // change-tick writes) and never push into `decisions`.
+        if rebuild.is_idle()
+            && !own_changed
+            && !default_changed
+            && !fonts_changed
+            && !state_changed
+            && !vars_changed
+            && !images_changed
+            && !content_changed
+        {
+            continue;
+        }
+
+        let frame = Frame {
+            own: own_phase,
+            default: default_phase,
+            document_ready: !matches!(*rendered, RenderedHtml::Pending),
+            own_changed,
+            default_changed,
+            fonts_changed,
+            state_changed,
+            vars_changed,
+            images_changed,
+            content_changed,
         };
         let decision = rebuild.decide(frame);
-        if !matches!(decision, Decision::Wait | Decision::Skip) {
-            rebuild.vars = vars_hash;
+        if matches!(decision, Decision::Wait | Decision::Skip) {
+            continue;
         }
+        rebuild.vars = vars_hash;
+        rebuild.vars_checked = true;
+        rebuild.vars_sheet = names_sheet_id;
+        rebuild.vars_had_context = context.is_some();
         decisions.push((entity, decision, frame, rebuild.style_pending()));
     }
     // Deepest UIs first: a nested `HtmlUi`'s commands are queued before an
     // ancestor's, so an ancestor update that despawns the element holding it
     // comes after them.
-    decisions
-        .sort_by_key(|(entity, ..)| std::cmp::Reverse(parents.iter_ancestors(*entity).count()));
+    if decisions.len() > 1 {
+        decisions
+            .sort_by_key(|(entity, ..)| std::cmp::Reverse(parents.iter_ancestors(*entity).count()));
+    }
 
     for (entity, decision, frame, style_pending) in decisions {
         let (source, restyle) = match decision {
@@ -409,8 +460,9 @@ pub(crate) fn build_html_ui(
         };
 
         let context = contexts.get(entity).ok();
+        let context_ref = context.as_deref();
         let lookup = |name: &str| {
-            context
+            context_ref
                 .and_then(|context| context.get(name))
                 .and_then(css_value)
         };
@@ -675,6 +727,7 @@ pub(crate) fn build_html_ui(
                     if rebuild.inline_vars != inline_vars {
                         rebuild.inline_vars = inline_vars;
                         rebuild.vars = 0;
+                        rebuild.vars_checked = false;
                     }
                     items
                 }

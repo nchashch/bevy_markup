@@ -337,62 +337,122 @@ pub(super) fn update_children(
     pairing: Option<&HashMap<tl::NodeHandle, tl::NodeHandle>>,
     windowed: bool,
 ) -> bool {
-    struct Pending {
+    enum OwnedEntities<'a> {
+        Borrowed(&'a [Entity]),
+        Vec(Vec<Entity>),
+    }
+    impl OwnedEntities<'_> {
+        #[inline]
+        fn as_slice(&self) -> &[Entity] {
+            match self {
+                OwnedEntities::Borrowed(s) => s,
+                OwnedEntities::Vec(v) => v.as_slice(),
+            }
+        }
+    }
+    struct Pending<'a> {
         parent: Entity,
-        owned: Vec<Entity>,
+        owned: OwnedEntities<'a>,
         nested: Vec<Entity>,
-        current: Vec<Entity>,
+        current: &'a [Entity],
         kept: HashSet<Entity>,
         desired: Vec<Entity>,
     }
     let mut spawned = false;
-    let mut levels: Vec<Pending> = Vec::new();
+    let mut levels: Vec<Pending<'_>> = Vec::new();
     let mut work: Vec<(Entity, &[SpecNode])> = vec![(parent, specs)];
     while let Some((parent, specs)) = work.pop() {
-        let current: Vec<Entity> = tree
+        let current: &[Entity] = tree
             .get(parent)
             .ok()
             .and_then(|(children, ..)| children)
-            .map_or_else(Vec::new, |children| children.to_vec());
-        let (owned, nested): (Vec<Entity>, Vec<Entity>) = current
-            .iter()
-            .partition(|&&child| !is_kept_child(tree, child));
-        let id_of = |entity: Entity| {
+            .map_or(&[], |children| children.as_ref());
+        let has_nested = current.iter().any(|&child| is_kept_child(tree, child));
+        let (owned, nested) = if has_nested {
+            let (owned_vec, nested_vec): (Vec<Entity>, Vec<Entity>) = current
+                .iter()
+                .copied()
+                .partition(|&child| !is_kept_child(tree, child));
+            (OwnedEntities::Vec(owned_vec), nested_vec)
+        } else {
+            (OwnedEntities::Borrowed(current), Vec::new())
+        };
+        let owned_slice = owned.as_slice();
+        let id_of = |entity: Entity| -> Option<&str> {
             tree.get(entity)
                 .ok()
-                .and_then(|(_, _, _, element, ..)| element?.id.clone())
+                .and_then(|(_, _, _, element, ..)| element?.id.as_deref())
         };
-        let spec_id = |spec: &SpecNode| {
+        fn spec_id(spec: &SpecNode) -> Option<&str> {
             spec.spec()
                 .element
                 .as_ref()
-                .and_then(|element| element.id.clone())
-        };
-        let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
-        for id in owned.iter().filter_map(|&child| id_of(child)) {
-            counts.entry(id).or_default().0 += 1;
+                .and_then(|element| element.id.as_deref())
         }
-        for id in specs.iter().filter_map(spec_id) {
-            counts.entry(id).or_default().1 += 1;
-        }
-        let key = |id: Option<String>| id.filter(|id| counts.get(id) == Some(&(1, 1)));
-        let mut keyed: HashMap<String, Entity> = HashMap::new();
-        let mut unkeyed = Vec::new();
-        for &child in &owned {
-            match key(id_of(child)) {
-                Some(id) => {
-                    keyed.insert(id, child);
+        // Only build `id` matching tables when both sides actually carry at
+        // least one `id` (otherwise no `id` can have count `(1, 1)`).
+        let has_ids = owned_slice.iter().any(|&c| id_of(c).is_some())
+            && specs.iter().any(|s| spec_id(s).is_some());
+        let mut counts: HashMap<&str, (usize, usize)> = HashMap::new();
+        let mut keyed: HashMap<&str, Entity> = HashMap::new();
+        let mut unkeyed_vec: Vec<Entity> = Vec::new();
+        if has_ids {
+            counts.reserve(owned_slice.len().min(specs.len()));
+            for id in owned_slice.iter().filter_map(|&child| id_of(child)) {
+                counts.entry(id).or_default().0 += 1;
+            }
+            for id in specs.iter().filter_map(spec_id) {
+                counts.entry(id).or_default().1 += 1;
+            }
+            for &child in owned_slice {
+                match id_of(child).filter(|id| counts.get(id) == Some(&(1, 1))) {
+                    Some(id) => {
+                        keyed.insert(id, child);
+                    }
+                    None => unkeyed_vec.push(child),
                 }
-                None => unkeyed.push(child),
             }
         }
-        let mut unkeyed = unkeyed.into_iter();
-        let mut kept = HashSet::new();
-        let mut desired = Vec::with_capacity(specs.len() + nested.len());
-        for spec in specs {
-            let candidate = match key(spec_id(spec)) {
-                Some(id) => keyed.remove(&id),
-                None => unkeyed.next(),
+        let mut unkeyed_pos = 0usize;
+
+        // Fast path: when there are no nested kept children and every spec
+        // matches `owned_slice[idx]` in place, neither `desired`, `kept`, nor
+        // a `Pending` finalization entry needs to be allocated.
+        let mut in_place = !has_nested && owned_slice.len() == specs.len();
+        let mut kept: HashSet<Entity> = HashSet::new();
+        let mut desired: Vec<Entity> = if in_place {
+            Vec::new()
+        } else {
+            Vec::with_capacity(specs.len() + nested.len())
+        };
+
+        let materialize = |in_place: &mut bool,
+                           idx: usize,
+                           desired: &mut Vec<Entity>,
+                           kept: &mut HashSet<Entity>| {
+            if *in_place {
+                *in_place = false;
+                desired.reserve(specs.len() + nested.len());
+                desired.extend_from_slice(&owned_slice[..idx]);
+                kept.reserve(owned_slice.len());
+                kept.extend(owned_slice[..idx].iter().copied());
+            }
+        };
+
+        for (idx, spec) in specs.iter().enumerate() {
+            let candidate = if has_ids {
+                match spec_id(spec).filter(|id| counts.get(id) == Some(&(1, 1))) {
+                    Some(id) => keyed.remove(id),
+                    None => {
+                        let c = unkeyed_vec.get(unkeyed_pos).copied();
+                        unkeyed_pos += usize::from(c.is_some());
+                        c
+                    }
+                }
+            } else {
+                let c = owned_slice.get(unkeyed_pos).copied();
+                unkeyed_pos += usize::from(c.is_some());
+                c
             };
             match candidate {
                 Some(child) if same_identity(spec.spec(), child, tree) => {
@@ -442,6 +502,7 @@ pub(super) fn update_children(
                             let expected_children = spec.spec().children.len()
                                 + usize::from(spec.spec().text.is_some());
                             if windowed && child_owned != expected_children {
+                                materialize(&mut in_place, idx, &mut desired, &mut kept);
                                 let id = spawn_spec(commands, parent, spec.spec(), root, connected);
                                 desired.push(id);
                                 spawned = true;
@@ -455,24 +516,35 @@ pub(super) fn update_children(
                             }
                         }
                     }
-                    kept.insert(child);
-                    desired.push(child);
+                    if in_place {
+                        if owned_slice[idx] != child {
+                            materialize(&mut in_place, idx, &mut desired, &mut kept);
+                            kept.insert(child);
+                            desired.push(child);
+                        }
+                    } else {
+                        kept.insert(child);
+                        desired.push(child);
+                    }
                 }
                 _ => {
+                    materialize(&mut in_place, idx, &mut desired, &mut kept);
                     let id = spawn_spec(commands, parent, spec.spec(), root, connected);
                     desired.push(id);
                     spawned = true;
                 }
             }
         }
-        levels.push(Pending {
-            parent,
-            owned,
-            nested,
-            current,
-            kept,
-            desired,
-        });
+        if !in_place {
+            levels.push(Pending {
+                parent,
+                owned,
+                nested,
+                current,
+                kept,
+                desired,
+            });
+        }
     }
     // The finalizations run deepest first.
     for Pending {
@@ -484,17 +556,23 @@ pub(super) fn update_children(
         mut desired,
     } in levels.into_iter().rev()
     {
-        for &stale in owned.iter().filter(|child| !kept.contains(*child)) {
+        for &stale in owned.as_slice().iter().filter(|child| !kept.contains(*child)) {
             commands.entity(stale).despawn();
         }
-        let nested_set: HashSet<Entity> = nested.iter().copied().collect();
-        desired.extend(nested);
-        let remaining: Vec<Entity> = current
-            .iter()
-            .copied()
-            .filter(|child| kept.contains(child) || nested_set.contains(child))
-            .collect();
-        if desired != remaining {
+        let order_changed = if nested.is_empty() {
+            !desired
+                .iter()
+                .copied()
+                .eq(current.iter().copied().filter(|child| kept.contains(child)))
+        } else {
+            let nested_set: HashSet<Entity> = nested.iter().copied().collect();
+            desired.extend(nested);
+            !desired.iter().copied().eq(current
+                .iter()
+                .copied()
+                .filter(|child| kept.contains(child) || nested_set.contains(child)))
+        };
+        if order_changed {
             commands.entity(parent).replace_children(&desired);
         }
     }

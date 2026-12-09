@@ -8,7 +8,7 @@
 | Toolchain | rustc 1.99.1 (58cf8f9c3 2026-10-13), Linux 7.2.14-arch1-1 x86_64 |
 | Scope | End-to-end performance profiling of asset load time (`.html`/`.md` templates, `.css` stylesheets, `.ftl.ron` Fluent bundles, `.svg` icons/sheets) and runtime frame execution (`render_templates`, `localize`, `build_html_ui`, `pair_trees_into`, `collect_items`, `HtmlStyles`, `update_children`, `tpl::eval`, and Bevy layout/text interaction) |
 | Result | Eleven confirmed optimization opportunities (`P01`–`P07`, `P09`–`P12`: seven high-impact, four medium-impact) and one disproved hypothesis (`P08`) |
-| Changes | Report + Block 1 (`P01`–`P04`) and Block 2 (`P05`–`P07`) implemented and verified with before/after measurements |
+| Changes | Report + Block 1 (`P01`–`P04`), Block 2 (`P05`–`P07`), and Block 3 (`P09`–`P12`) implemented and verified with before/after measurements (all 11 confirmed opportunities) |
 
 ## Coverage and method
 
@@ -389,3 +389,60 @@ Every container level allocates `current`, `owned`, `nested`, `counts: HashMap<S
 - `RUSTFLAGS='-D warnings' cargo check --lib` (default, `text-input`, `svg`, `fuzzing`, `hotpath`) & `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps`: **pass**.
 - All unit, integration, property, stateful, `fuzzing`, and `text-input` tests: **pass (0 failed)**.
 - All 4 `testbench` twin equivalence checks (`reuse-vs-fresh`, `selectors-vs-fresh`, `restyle-vs-full`, `order-independence`): **pass (3 match, 0 mismatch)**.
+
+---
+
+### Block 3 (`P09`–`P12`) — Implemented & measured
+
+**Changes landed:**
+- **P09 (`src/tpl/eval.rs`):** Replaced per-frame heap-allocated `ScopeFrame` (`bindings`/`imports`/`imported_macros` `Vec`s) with flat stacks on `Evaluator` indexed by compact `u32` `ScopeMeta` ranges and `parent: Option<u32>` links. `Node::EmitCaller` now switches to `caller.caller_scope` in O(1) via `push_scope(Some(caller.caller_scope))` without `scopes.split_off(...)`. Added reusable scratch buffers (`pos_scratch`, `named_scratch`, `fluent_args_scratch`) for `invoke_macro` and `Node::Fluent`, eliminating per-call heap allocations in macro and Fluent loops.
+- **P10 (`src/build/mod.rs`, `src/rebuild.rs`):** Added cached `vars_checked`, `vars_sheet`, `vars_had_context`, and `is_idle()` on `RebuildState`, changed `contexts` to `Query<Ref<TemplateContext>>`, and hoisted per-frame checks (`default_phase`, `default_sheet_id`, `fonts_changed`, non-empty `loaded_images`/`removed_sheets`/`removed_outlines`/`state_restyle`) outside the UI loop. Idle UIs skip `context_vars_hash` and `rebuild.decide` (avoiding spurious `DerefMut` ticks), only active `Build`/`Restyle` entities are pushed into `decisions`, and `decisions` is sorted only when `len() > 1`.
+- **P11 (`src/build/diff.rs`):** Borrowed `current: &[Entity]` directly from `tree` (no `to_vec()`), avoided splitting `current` into `owned`/`nested` `Vec`s when no nested UIs exist, skipped `counts`/`keyed` `HashMap`s and `unkeyed` `Vec` when no child or spec has an `id`, borrowed `&str` keys (0 `String` clones) when `id`s are present, added a zero-alloc in-place fast path when all children match in place (deferring `desired`/`kept` and `levels` work), and replaced finalization `remaining: Vec<Entity>` / `nested_set: HashSet` allocations with direct iterator comparison when `nested.is_empty()`.
+- **P12 (`src/build/style.rs`, `src/custom_elements.rs`):** Read `id` and `class` directly from `tl::Attributes::id()` / `class()` (O(1) fields) and split the decoded `Cow<str>` directly into `Vec<String>` without an intermediate `String` allocation; fast-pathed empty `attrs.unstable_raw()` in `custom_elements::dataset` and iterated `unstable_raw()` directly instead of `tl::Attributes::iter()`'s boxed/chained iterator.
+
+#### Before vs. after — Divan (`P09` `tpl` macros)
+
+| Benchmark | Baseline (`a7136b4`) | After Block 3 | Δ |
+|---|---:|---:|---|
+| `render_compiled_macros/120` | 26.04 µs (607 allocs / 89.2 KB) | **22.87 µs (8 allocs / 972 B)** | **-12.2% time, -98.7% allocs, -98.9% bytes** |
+| `render_compiled_macros/600` | 128.2 µs (3,007 allocs / 442.4 KB) | **111.2 µs (8 allocs / 972 B)** | **-13.3% time, -99.7% allocs, -99.8% bytes** |
+| `render_compiled_bounded/120` | 4.52 µs (5 allocs / 530 B) | **4.63 µs (4 allocs / 330 B)** | ~0% time, **-38% bytes** |
+| `render_compiled_bounded/600` | 20.91 µs (5 allocs / 530 B) | **21.42 µs (4 allocs / 330 B)** | ~0% time, **-38% bytes** |
+
+#### Before vs. after — Hotpath timing & allocations (`P10`–`P12`, `testbench`, release, `--no-render`)
+
+| Scenario | Metric | Baseline (`a7136b4`) | Before B3 (B1/B2) | After Block 3 | Δ (vs pre-B3 / vs baseline) |
+|---|---|---:|---:|---:|---|
+| `many-uis` (500 UIs, 200f) | `build::build_html_ui` avg | 165.7 µs | 144.5 µs | **81.38 µs** | **-43.7% / -50.9% (2.0×)** |
+| `many-uis` (500 UIs, 100f) | `build::build_html_ui` alloc | 15.0 MB | — | **7.2 MB** | **-52.0% (2.1×)** |
+| `big-document` (1,000 rows) | `diff::update_children` avg / alloc | 237.2 µs / 49.2 MB | 219.6 µs | **153.5 µs / 25.1 MB** | **-30.1% / -35.3% time, -49.0% alloc** |
+| `all-dirty` (500 rows) | `diff::update_children` avg / alloc | 288.3 µs / 49.8 MB | 275.3 µs | **151.9 µs / 16.4 MB** | **-44.8% / -47.3% time, -67.1% alloc (3.0×)** |
+| `restyle-storm` (500 rows) | `diff::update_children` avg | 300.8 µs | 284.6 µs | **151.6 µs** | **-46.7% / -49.6% (2.0×)** |
+| `selector-list` (500 keyed rows) | `diff::update_children` avg | 121.3 µs | 113.2 µs | **59.9 µs** | **-47.1% / -50.6% (2.0×)** |
+| `localized` (500 rows) | `diff::update_children` avg / alloc | 94.1 µs / 13.7 MB | 98.0 µs | **74.8 µs / 3.8 MB** *(P95 9.4 KB vs 108 KB)* | **-23.7% / -20.5% time, -72.3% alloc (3.6×)** |
+| `markdown` (500 rows) | `diff::update_children` avg / alloc | 87.7 µs / 14.8 MB | 73.2 µs | **58.4 µs / 4.8 MB** *(P95 9.4 KB vs 103 KB)* | **-20.2% / -33.4% time, -67.6% alloc (3.1×)** |
+| `calc-layout` (500 rows) | `diff::update_children` avg | 42.7 µs | 42.3 µs | **30.3 µs** | **-28.4% / -29.0%** |
+
+#### Verification
+- `RUSTFLAGS='-D warnings' cargo check --lib` (default, `text-input`, `svg`, `fuzzing`, `hotpath`) & `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps`: **pass**.
+- All unit (352), integration, property, stateful, selector, windowing, signals, source_lint, grid-names, `fuzzing`, and `text-input` tests: **pass (0 failed)**.
+- All 4 `testbench` twin equivalence checks (`reuse-vs-fresh`, `selectors-vs-fresh`, `restyle-vs-full`, `order-independence`): **pass (3 match, 0 mismatch)**; reuse checks (`big-document` 1000/1020, `selector-list` 502/513, strike 0): **pass**.
+
+---
+
+### Cumulative summary (Baseline `a7136b4` → Final after Blocks 1–3)
+
+| Area & benchmark | Baseline (`a7136b4`) | Final (Blocks 1–3) | Overall improvement |
+|---|---:|---:|---|
+| **Load: Markdown** (`indented-500.md` total load) | 6.00 ms | **3.04 ms** | **-49.3% (2.0×)** (`resolve_references` **103×**) |
+| **Load: CSS** (`large_css` Divan `css_parse`) | 452.3 µs / 4,351 allocs | **365.2 µs / 2,206 allocs** | **-19.3% time, -49.3% allocs** (`nesting_over_limit` **-73%**) |
+| **Runtime: `tpl` macros** (`render_compiled_macros/600`) | 128.2 µs / 3,007 allocs | **111.2 µs / 8 allocs** | **-13.3% time, -99.7% allocs (0 per-row)** |
+| **Runtime: `windowed_scroll`** (2,000 rows, full frame) | 3.363 ms | **1.684 ms** | **-49.9% (2.0×)** |
+| **Runtime: `changing/600`** (full frame) | 1.529 ms | **1.035 ms** | **-32.3%** |
+| **Runtime: `localized/600`** (full frame / 100f allocs) | 3.358 ms / 3.8 GB | **2.295 ms / 1.9 GB** | **-31.7% frame time, -50.0% allocs** (`md::to_html` **11.7×**, `HtmlStyles` **14.8×**) |
+| **Runtime: `big-document`** (`build_html_ui` avg / 100f allocs) | 2.40 ms / 1.9 GB | **1.09 ms / 1.4 GB** | **-54.6% (2.2×) build time, -26% allocs** (`pair_trees_into` **-83% / -99.8% alloc**) |
+| **Runtime: `all-dirty`** (`build_html_ui` avg / 100f allocs) | 4.26 ms / 2.4 GB | **2.51 ms / 1.7 GB** | **-41.1% build time, -29% allocs** (`update_children` **-47% / -67% alloc**) |
+| **Runtime: `many-uis`** (500 UIs, `build_html_ui` avg / alloc) | 165.7 µs / 15.0 MB | **81.38 µs / 7.2 MB** | **-50.9% (2.0×) time, -52.0% allocs** |
+| **Runtime: `selector-list`** (`build_html_ui` / `update_children`) | 1.57 ms / 121.3 µs | **878.7 µs / 59.9 µs** | **-44.0% build time, -50.6% diff time** |
+| **Runtime: `markdown`** (`build_html_ui` avg / 100f allocs) | 1.97 ms / 1.8 GB | **868.4 µs / 1.3 GB** | **-55.9% (2.3×) build time, -28% allocs** |
+| **Runtime: `calc-layout`** (`build_html_ui` / `pair_trees_into`) | 856.0 µs / 304.1 µs | **352.1 µs / 34.2 µs** | **-58.9% (2.4×) build time, -88.8% pair time** |

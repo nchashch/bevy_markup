@@ -112,9 +112,20 @@ pub(crate) struct RebuildState {
     /// attributes referenced: hashed with the sheet's names (the sheet
     /// can't know them — they are per element).
     pub(crate) inline_vars: Vec<String>,
+    /// Cache validity for `vars`: when true and neither the active stylesheet,
+    /// context presence/value, nor inline vars changed, `context_vars_hash`
+    /// cannot differ from `vars` and is skipped.
+    pub(crate) vars_checked: bool,
+    pub(crate) vars_sheet: Option<AssetId<crate::style::Stylesheet>>,
+    pub(crate) vars_had_context: bool,
 }
 
 impl RebuildState {
+    /// Whether no update is pending on this entity (used to skip work and avoid
+    /// triggering change detection on idle frames).
+    pub(crate) fn is_idle(&self) -> bool {
+        self.built && self.pending.is_none()
+    }
     /// Whether a style-side change is outstanding (see the field).
     pub(crate) fn style_pending(&self) -> bool {
         self.style_pending

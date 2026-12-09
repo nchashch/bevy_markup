@@ -254,18 +254,25 @@ struct LoopState {
     len: usize,
 }
 
-#[derive(Default)]
-struct ScopeFrame<'a> {
-    bindings: Vec<(&'a str, ValRef<'a>)>,
+/// Metadata for one lexical scope on `Evaluator`'s flat stacks (zero heap
+/// allocations per push/pop, and `caller()` switches scopes in O(1) without
+/// splitting `scopes`).
+#[derive(Clone, Copy, Default)]
+struct ScopeMeta {
+    parent: Option<u32>,
+    bindings_start: u32,
+    bindings_end: u32,
+    imports_start: u32,
+    imports_end: u32,
+    imported_macros_start: u32,
+    imported_macros_end: u32,
     loop_state: Option<LoopState>,
-    imports: Vec<(&'a str, &'a str)>,
-    imported_macros: Vec<(&'a str, (&'a str, &'a str))>,
 }
 
 struct CallerFrame<'a> {
     template_name: &'a str,
     body: &'a [Node],
-    scope_depth: usize,
+    caller_scope: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,7 +332,14 @@ pub fn render_set(
         depth: 0,
         autoescape_html,
         out: BoundedOut::new(limits.max_output_bytes),
-        scopes: vec![ScopeFrame::default()],
+        scopes: vec![ScopeMeta::default()],
+        current_scope: 0,
+        bindings: Vec::new(),
+        imports: Vec::new(),
+        imported_macros: Vec::new(),
+        pos_scratch: Vec::new(),
+        named_scratch: Vec::new(),
+        fluent_args_scratch: Vec::new(),
         callers: Vec::new(),
         block_overrides,
         loop_flow: LoopFlow::None,
@@ -355,13 +369,48 @@ struct Evaluator<'a> {
     depth: usize,
     autoescape_html: bool,
     out: BoundedOut,
-    scopes: Vec<ScopeFrame<'a>>,
+    scopes: Vec<ScopeMeta>,
+    current_scope: u32,
+    bindings: Vec<(&'a str, ValRef<'a>)>,
+    imports: Vec<(&'a str, &'a str)>,
+    imported_macros: Vec<(&'a str, (&'a str, &'a str))>,
+    pos_scratch: Vec<ValRef<'a>>,
+    named_scratch: Vec<(&'a str, ValRef<'a>)>,
+    fluent_args_scratch: Vec<(&'a str, FluentArg<'a>)>,
     callers: Vec<CallerFrame<'a>>,
     block_overrides: HashMap<&'a str, (&'a str, &'a [Node])>,
     loop_flow: LoopFlow,
 }
 
 impl<'a> Evaluator<'a> {
+    #[inline]
+    fn push_scope(&mut self, parent: Option<u32>) {
+        let bindings_len = self.bindings.len() as u32;
+        let imports_len = self.imports.len() as u32;
+        let imported_macros_len = self.imported_macros.len() as u32;
+        self.scopes.push(ScopeMeta {
+            parent,
+            bindings_start: bindings_len,
+            bindings_end: bindings_len,
+            imports_start: imports_len,
+            imports_end: imports_len,
+            imported_macros_start: imported_macros_len,
+            imported_macros_end: imported_macros_len,
+            loop_state: None,
+        });
+        self.current_scope = (self.scopes.len() - 1) as u32;
+    }
+
+    #[inline]
+    fn pop_scope(&mut self, prev_scope: u32) {
+        let frame = self.scopes.pop().expect("balanced scope");
+        self.bindings.truncate(frame.bindings_start as usize);
+        self.imports.truncate(frame.imports_start as usize);
+        self.imported_macros
+            .truncate(frame.imported_macros_start as usize);
+        self.current_scope = prev_scope;
+    }
+
     #[inline]
     fn step(&mut self) -> Result<(), TemplateError> {
         if self.steps_left == 0 {
@@ -394,7 +443,8 @@ impl<'a> Evaluator<'a> {
         if validate {
             self.get_template(path, "imported")?;
         }
-        self.scopes.last_mut().unwrap().imports.push((alias, path));
+        self.imports.push((alias, path));
+        self.scopes[self.current_scope as usize].imports_end = self.imports.len() as u32;
         Ok(())
     }
 
@@ -417,12 +467,11 @@ impl<'a> Evaluator<'a> {
                     "macro `{orig}` not found in `{path}`"
                 )));
             }
-            self.scopes
-                .last_mut()
-                .unwrap()
-                .imported_macros
+            self.imported_macros
                 .push((alias.as_str(), (path, orig.as_str())));
         }
+        self.scopes[self.current_scope as usize].imported_macros_end =
+            self.imported_macros.len() as u32;
         Ok(())
     }
 
@@ -482,9 +531,10 @@ impl<'a> Evaluator<'a> {
                         "`caller()` used outside a `{% call %}` macro",
                     ));
                 };
-                let saved = self.scopes.split_off(caller.scope_depth);
+                let prev_scope = self.current_scope;
+                self.push_scope(Some(caller.caller_scope));
                 let res = self.eval_nodes(caller.template_name, caller.body);
-                self.scopes.extend(saved);
+                self.pop_scope(prev_scope);
                 self.callers.push(caller);
                 res
             }
@@ -499,13 +549,25 @@ impl<'a> Evaluator<'a> {
                         "Fluent message key must be a string",
                     ));
                 };
-                let mut fargs = Vec::with_capacity(args.len());
+                let base = self.fluent_args_scratch.len();
                 for (k, expr) in args {
-                    if let Some(arg) = self.eval_expr(expr)?.as_fluent_arg() {
-                        fargs.push((k.as_str(), arg));
+                    match self.eval_expr(expr) {
+                        Ok(val) => {
+                            if let Some(arg) = val.as_fluent_arg() {
+                                self.fluent_args_scratch.push((k.as_str(), arg));
+                            }
+                        }
+                        Err(err) => {
+                            self.fluent_args_scratch.truncate(base);
+                            return Err(err);
+                        }
                     }
                 }
-                if let Some(formatted) = self.fluent.and_then(|f| f.format(key_str, &fargs)) {
+                let formatted = self
+                    .fluent
+                    .and_then(|f| f.format(key_str, &self.fluent_args_scratch[base..]));
+                self.fluent_args_scratch.truncate(base);
+                if let Some(formatted) = formatted {
                     self.out.push_str(&formatted)
                 } else if let Some(fb) = fallback {
                     self.eval_nodes(tpl_name, fb)
@@ -542,10 +604,11 @@ impl<'a> Evaluator<'a> {
                     )));
                 }
                 let included = self.get_template(path, "included")?;
+                let prev_scope = self.current_scope;
                 self.depth += 1;
-                self.scopes.push(ScopeFrame::default());
+                self.push_scope(Some(prev_scope));
                 let res = self.eval_nodes(path.as_str(), &included.body);
-                self.scopes.pop();
+                self.pop_scope(prev_scope);
                 self.depth -= 1;
                 res
             }
@@ -697,13 +760,17 @@ impl<'a> Evaluator<'a> {
         if len == 0 {
             return self.eval_nodes(tpl_name, else_body);
         }
-        self.scopes.push(ScopeFrame::default());
+        let prev_scope = self.current_scope;
+        self.push_scope(Some(prev_scope));
+        let cur = self.current_scope as usize;
+        let bstart = self.scopes[cur].bindings_start as usize;
         let res = (|| -> Result<(), TemplateError> {
             for idx in 0..len {
                 self.step()?;
-                let frame = self.scopes.last_mut().unwrap();
-                frame.bindings.clear();
-                bind(idx, &mut frame.bindings)?;
+                self.bindings.truncate(bstart);
+                bind(idx, &mut self.bindings)?;
+                let frame = &mut self.scopes[cur];
+                frame.bindings_end = self.bindings.len() as u32;
                 frame.loop_state = Some(LoopState { index0: idx, len });
                 self.eval_nodes(tpl_name, body)?;
                 match self.loop_flow {
@@ -717,7 +784,7 @@ impl<'a> Evaluator<'a> {
             }
             Ok(())
         })();
-        self.scopes.pop();
+        self.pop_scope(prev_scope);
         res
     }
 
@@ -737,33 +804,46 @@ impl<'a> Evaluator<'a> {
             return Ok((caller_tpl, def));
         }
         let (target, orig) = if let Some(ns) = namespace {
-            let target = self
-                .scopes
-                .iter()
-                .rev()
-                .find_map(|f| {
-                    f.imports
+            let mut found = None;
+            let mut cursor = Some(self.current_scope);
+            while let Some(idx) = cursor {
+                let frame = &self.scopes[idx as usize];
+                if frame.imports_start < frame.imports_end
+                    && let Some(&(_, p)) = self.imports
+                        [frame.imports_start as usize..frame.imports_end as usize]
                         .iter()
                         .rev()
                         .find(|(a, _)| *a == ns)
-                        .map(|(_, p)| *p)
-                })
-                .ok_or_else(|| {
-                    TemplateError::undefined(format!("unknown template namespace `{ns}`"))
-                })?;
+                {
+                    found = Some(p);
+                    break;
+                }
+                cursor = frame.parent;
+            }
+            let target = found.ok_or_else(|| {
+                TemplateError::undefined(format!("unknown template namespace `{ns}`"))
+            })?;
             (target, macro_name)
         } else {
-            self.scopes
-                .iter()
-                .rev()
-                .find_map(|f| {
-                    f.imported_macros
+            let mut found = None;
+            let mut cursor = Some(self.current_scope);
+            while let Some(idx) = cursor {
+                let frame = &self.scopes[idx as usize];
+                if frame.imported_macros_start < frame.imported_macros_end
+                    && let Some(&(_, pair)) = self.imported_macros
+                        [frame.imported_macros_start as usize..frame.imported_macros_end as usize]
                         .iter()
                         .rev()
                         .find(|(a, _)| *a == macro_name)
-                        .map(|(_, pair)| *pair)
-                })
-                .ok_or_else(|| TemplateError::undefined(format!("unknown macro `{macro_name}`")))?
+                {
+                    found = Some(pair);
+                    break;
+                }
+                cursor = frame.parent;
+            }
+            found.ok_or_else(|| {
+                TemplateError::undefined(format!("unknown macro `{macro_name}`"))
+            })?
         };
         let tpl = self.get_template(target, "imported")?;
         let def = tpl.macros.get(orig).ok_or_else(|| match namespace {
@@ -790,39 +870,53 @@ impl<'a> Evaluator<'a> {
         }
         let (def_tpl_name, def) = self.resolve_macro(caller_tpl, namespace, macro_name)?;
 
-        let mut positional = Vec::new();
-        let mut named = Vec::new();
+        let pos_base = self.pos_scratch.len();
+        let named_base = self.named_scratch.len();
         for arg in args {
-            match arg {
-                CallArg::Positional(e) => positional.push(self.eval_expr(e)?),
-                CallArg::Named(k, e) => named.push((k.as_str(), self.eval_expr(e)?)),
+            let eval_res = match arg {
+                CallArg::Positional(e) => self.eval_expr(e).map(|v| self.pos_scratch.push(v)),
+                CallArg::Named(k, e) => self
+                    .eval_expr(e)
+                    .map(|v| self.named_scratch.push((k.as_str(), v))),
+            };
+            if let Err(err) = eval_res {
+                self.pos_scratch.truncate(pos_base);
+                self.named_scratch.truncate(named_base);
+                return Err(err);
             }
         }
 
-        let mut frame = ScopeFrame::default();
-        for (idx, param) in def.params.iter().enumerate() {
-            let val = named
-                .iter()
-                .rev()
-                .find(|(k, _)| *k == param.name)
-                .map(|(_, v)| *v)
-                .or_else(|| positional.get(idx).copied())
-                .or_else(|| param.default.as_ref().map(ValRef::from_literal))
-                .unwrap_or(ValRef::Undefined);
-            frame.bindings.push((param.name.as_str(), val));
+        let prev_scope = self.current_scope;
+        self.push_scope(Some(prev_scope));
+        {
+            let positional = &self.pos_scratch[pos_base..];
+            let named = &self.named_scratch[named_base..];
+            for (idx, param) in def.params.iter().enumerate() {
+                let val = named
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| *k == param.name)
+                    .map(|(_, v)| *v)
+                    .or_else(|| positional.get(idx).copied())
+                    .or_else(|| param.default.as_ref().map(ValRef::from_literal))
+                    .unwrap_or(ValRef::Undefined);
+                self.bindings.push((param.name.as_str(), val));
+            }
         }
+        self.scopes[self.current_scope as usize].bindings_end = self.bindings.len() as u32;
+        self.pos_scratch.truncate(pos_base);
+        self.named_scratch.truncate(named_base);
 
         if let Some(body) = call_body {
             self.callers.push(CallerFrame {
                 template_name: caller_tpl,
                 body,
-                scope_depth: self.scopes.len(),
+                caller_scope: prev_scope,
             });
         }
         self.depth += 1;
-        self.scopes.push(frame);
         let res = self.eval_nodes(def_tpl_name, &def.body);
-        self.scopes.pop();
+        self.pop_scope(prev_scope);
         self.depth -= 1;
         if call_body.is_some() {
             self.callers.pop();
@@ -842,10 +936,19 @@ impl<'a> Evaluator<'a> {
                         ValRef::Bool(true)
                     });
                 }
-                for frame in self.scopes.iter().rev() {
-                    if let Some((_, val)) = frame.bindings.iter().rev().find(|(k, _)| *k == name) {
-                        return Ok(*val);
+                let mut cursor = Some(self.current_scope);
+                while let Some(idx) = cursor {
+                    let frame = &self.scopes[idx as usize];
+                    if frame.bindings_start < frame.bindings_end
+                        && let Some(&(_, val)) = self.bindings
+                            [frame.bindings_start as usize..frame.bindings_end as usize]
+                            .iter()
+                            .rev()
+                            .find(|(k, _)| *k == name)
+                    {
+                        return Ok(val);
                     }
+                    cursor = frame.parent;
                 }
                 Ok(self
                     .context
@@ -855,16 +958,22 @@ impl<'a> Evaluator<'a> {
             Expr::Field(base, field) => {
                 if let Expr::Ident(id) = base.as_ref()
                     && id == "loop"
-                    && let Some(ls) = self.scopes.iter().rev().find_map(|f| f.loop_state)
                 {
-                    return Ok(match field.as_str() {
-                        "index0" => ValRef::Int(ls.index0 as i64),
-                        "index" => ValRef::Int((ls.index0 + 1) as i64),
-                        "first" => ValRef::Bool(ls.index0 == 0),
-                        "last" => ValRef::Bool(ls.index0 + 1 == ls.len),
-                        "length" => ValRef::Int(ls.len as i64),
-                        _ => ValRef::Undefined,
-                    });
+                    let mut cursor = Some(self.current_scope);
+                    while let Some(idx) = cursor {
+                        let frame = &self.scopes[idx as usize];
+                        if let Some(ls) = frame.loop_state {
+                            return Ok(match field.as_str() {
+                                "index0" => ValRef::Int(ls.index0 as i64),
+                                "index" => ValRef::Int((ls.index0 + 1) as i64),
+                                "first" => ValRef::Bool(ls.index0 == 0),
+                                "last" => ValRef::Bool(ls.index0 + 1 == ls.len),
+                                "length" => ValRef::Int(ls.len as i64),
+                                _ => ValRef::Undefined,
+                            });
+                        }
+                        cursor = frame.parent;
+                    }
                 }
                 Ok(match self.eval_expr(base)? {
                     ValRef::Map(map) => {
