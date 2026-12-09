@@ -1316,6 +1316,8 @@ pub(crate) struct CompiledSheet {
     /// Whether any rule uses a descendant or child combinator (if false, the
     /// ancestor chain does not affect matching and need not be hashed).
     reads_ancestors: bool,
+    /// Whether any rule tests `:focus-within` (driven by `PseudoState::focused`).
+    reads_focus_within: bool,
     /// Rule indices bucketed by the subject compound's most-selective key
     /// (`#id` > `.class` > `tag` > universal). Every rule appears in exactly
     /// one bucket, in ascending `rank` order.
@@ -1394,6 +1396,7 @@ impl CompiledSheet {
         let mut pseudo_rules = Vec::new();
         let mut reads = SelectorReads::default();
         let mut reads_ancestors = false;
+        let mut reads_focus_within = false;
         let mut by_id: HashMap<String, Vec<usize>> = HashMap::default();
         let mut by_class: HashMap<String, Vec<usize>> = HashMap::default();
         let mut by_tag: HashMap<String, Vec<usize>> = HashMap::default();
@@ -1404,6 +1407,7 @@ impl CompiledSheet {
             }
             reads = reads.with(&rule.selector);
             reads_ancestors |= rule.selector.reads_ancestors();
+            reads_focus_within |= rule.selector.reads_focus_within();
             match rule.selector.subject_key() {
                 SubjectKey::Id(id) => by_id.entry(id.to_owned()).or_default().push(index),
                 SubjectKey::Class(class) => {
@@ -1420,11 +1424,23 @@ impl CompiledSheet {
             pseudo_rules,
             reads,
             reads_ancestors,
+            reads_focus_within,
             by_id,
             by_class,
             by_tag,
             universal,
         }
+    }
+
+    /// Whether any rule in this stylesheet depends on `PseudoState`
+    /// (`:hover`, `:active`, `:focus`, `:focus-visible`, or `:focus-within`).
+    pub(crate) fn has_pseudo_state_rules(&self) -> bool {
+        !self.pseudo_rules.is_empty() || self.reads_focus_within
+    }
+
+    /// What this stylesheet's selectors read beyond tag/id/classes/pseudo.
+    pub(crate) fn reads(&self) -> SelectorReads {
+        self.reads
     }
 
     /// Appends every rule index whose subject bucket matches `element` into

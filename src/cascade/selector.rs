@@ -40,6 +40,8 @@ pub(super) struct Selector {
     /// Whether this selector contains a descendant or child combinator
     /// (anywhere, including inside `:is()`/`:where()`/`:not()`).
     reads_ancestors: bool,
+    /// Whether this selector tests `:focus-within` (driven by `PseudoState::focused`).
+    reads_focus_within: bool,
 }
 
 /// The `:is()`/`:where()`/`:not()` arguments holding a combinator a
@@ -68,6 +70,7 @@ impl Selector {
     pub(super) fn from_parsed(parsed: &Arc<Parsed>) -> Option<Self> {
         let mut reads = SelectorReads::default();
         let mut pseudo = false;
+        let mut reads_focus_within = false;
         let mut combinator_arguments = 0;
         let mut reads_ancestors = false;
         let mut x_reads_context = false;
@@ -99,6 +102,7 @@ impl Selector {
             reads.context_position |= part.context_structural;
             x_reads_context |= !subject && part.context_structural;
             pseudo |= part.pseudo;
+            reads_focus_within |= part.focus_within;
             combinator_arguments += part.combinator_arguments;
             if part.combinator_arguments > 0 {
                 reads_ancestors = true;
@@ -117,11 +121,16 @@ impl Selector {
             id: NEXT_SELECTOR_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             combinator_arguments,
             reads_ancestors,
+            reads_focus_within,
         })
     }
 
     pub(super) fn reads_ancestors(&self) -> bool {
         self.reads_ancestors
+    }
+
+    pub(super) fn reads_focus_within(&self) -> bool {
+        self.reads_focus_within
     }
 
     /// Subject-compound bucket key (`#id` > `.class` > `tag` > universal).
@@ -251,6 +260,8 @@ struct PartReads {
     structural: bool,
     /// An interaction pseudo-class (ADR 0029's pseudo rules).
     pseudo: bool,
+    /// `:focus-within` (driven by `PseudoState::focused`).
+    focus_within: bool,
     /// A position of an ancestor: a part after a combinator inside a
     /// `:is()`/`:where()`/`:not()` argument.
     context_structural: bool,
@@ -264,6 +275,7 @@ impl PartReads {
             attributes: self.attributes | other.attributes,
             structural: self.structural | other.structural,
             pseudo: self.pseudo | other.pseudo,
+            focus_within: self.focus_within | other.focus_within,
             context_structural: self.context_structural | other.context_structural,
             combinator_arguments: self.combinator_arguments + other.combinator_arguments,
         }
@@ -292,7 +304,11 @@ fn compound_part(part: &Simple, negated: bool, depth: u32) -> Option<PartReads> 
             data_attribute(name)?;
             reads(true, false, false)
         }
-        Simple::Pseudo(PseudoClass::FocusWithin) => reads(false, true, false),
+        Simple::Pseudo(PseudoClass::FocusWithin) => PartReads {
+            structural: true,
+            focus_within: true,
+            ..PartReads::default()
+        },
         Simple::Pseudo(_) => reads(false, false, true),
         Simple::Nth(_) | Simple::Empty => reads(false, true, false),
         Simple::Not(list) if !negated => nested(list, true, depth + 1)?,

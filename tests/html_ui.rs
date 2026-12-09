@@ -7173,8 +7173,9 @@ fn bump_target(ui: &mut TestUi, step: u32) {
 }
 
 /// A flip on an element no pseudo-referencing selector could match
-/// restyles nothing: the flip re-collects the element (it is on the flip's
-/// path), its fresh style equals the cached one, and the dump is
+/// restyles nothing: when the sheet has no pseudo-class rules at all, no
+/// restyle runs; when the sheet has unrelated pseudo rules, the flip
+/// re-collects only the element on the flip's path and leaves the dump
 /// unchanged.
 #[test]
 fn flip_on_an_unreactive_element_changes_nothing() {
@@ -7191,14 +7192,49 @@ fn flip_on_an_unreactive_element_changes_nothing() {
     );
     ui.settle();
     let before = ui.dump();
+    let builds = ui.builds();
     let root = ui.root();
     let plain = element_by_id(ui.world_mut(), root, "plain");
     ui.world_mut().entity_mut(plain).insert(PseudoState {
         hovered: true,
         ..default()
     });
-    ui.settle();
+    ui.update(4);
+    assert_eq!(
+        ui.builds(),
+        builds,
+        "sheet without pseudo rules skips restyling on hover"
+    );
     assert_eq!(ui.dump(), before, "an unreactive flip restyles nothing");
+
+    // With an unrelated pseudo rule in the sheet, the flip still runs the
+    // scoped restyle path and leaves the dump unchanged.
+    let mut scoped = TestUi::new(
+        "scoped-unreactive-with-rule",
+        &[
+            ("page.html", page),
+            (
+                "style.css",
+                "p { color: #ffffff } .other:hover { color: #ff0000 }",
+            ),
+        ],
+    )
+    .stylesheet("style.css")
+    .spawn(
+        "page.html",
+        TemplateContext::new().with("n", &0),
+        Node::default(),
+    );
+    scoped.settle();
+    let before = scoped.dump();
+    let root = scoped.root();
+    let plain = element_by_id(scoped.world_mut(), root, "plain");
+    scoped.world_mut().entity_mut(plain).insert(PseudoState {
+        hovered: true,
+        ..default()
+    });
+    scoped.settle();
+    assert_eq!(scoped.dump(), before, "an unreactive flip restyles nothing");
 }
 
 /// A `var()` change is a full-page restyle under the scoping: every row

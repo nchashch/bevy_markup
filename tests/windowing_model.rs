@@ -950,3 +950,271 @@ fn assorted_layouts_window_like_the_full_build() {
         pair.scroll(offset);
     }
 }
+
+/// Regression: in a windowed UI, hovering a multi-span text block (such as
+/// Markdown `- value **42**` → `<li>value <strong>42</strong></li>`, which
+/// owns 2 `TextSpan` children) must update it in place rather than despawning
+/// and respawning it every frame due to `expected_children` counting `1`
+/// instead of `spans.len()`.
+#[test]
+fn hovering_multi_span_windowed_element_keeps_its_entity() {
+    #[derive(Resource, Default)]
+    struct Counts {
+        built: usize,
+        restyled: usize,
+    }
+    let page: String = std::iter::once("<h1>Report</h1>".to_owned())
+        .chain((0..40).map(|i| {
+            format!("<h2>row {i}</h2><ul><li>value <strong>{i}</strong></li><li>id {i}</li></ul>")
+        }))
+        .collect();
+    let css = "html { flex-direction: column; gap: 2px; color: #dfe6ee; } strong { font-weight: bold; } li:hover { color: #ff0000; }";
+    let files = [("page.html", page.as_str()), ("style.css", css)];
+    let mut ui = TestUi::with_pointer("windowed-hover-multi-span", &files, UVec2::new(300, 200))
+        .stylesheet("style.css")
+        .spawn(
+            "page.html",
+            TemplateContext::new(),
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(200.0),
+                flex_direction: FlexDirection::Column,
+                overflow: Overflow {
+                    x: OverflowAxis::Visible,
+                    y: OverflowAxis::Scroll,
+                },
+                ..default()
+            },
+        );
+    let root = ui.root();
+    ui.world_mut()
+        .entity_mut(root)
+        .insert((ScrollPosition::default(), HtmlWindowed::default()));
+    ui.settle();
+    ui.update(6);
+    scroll(&mut ui, 400.0);
+
+    ui.world_mut().init_resource::<Counts>();
+    ui.world_mut()
+        .add_observer(|_: On<HtmlUiBuilt>, mut counts: ResMut<Counts>| counts.built += 1);
+    ui.world_mut()
+        .add_observer(|_: On<HtmlUiRestyled>, mut counts: ResMut<Counts>| counts.restyled += 1);
+
+    // Find a visible materialized multi-span `<li>` (`<li>value <strong>...</strong></li>`).
+    let (target, pos) = {
+        let world = ui.world_mut();
+        let mut q = world.query::<(Entity, &HtmlElement, &Children)>();
+        let candidates: Vec<Entity> = q
+            .iter(world)
+            .filter(|(_, el, children)| el.tag == "li" && children.len() == 2)
+            .map(|(entity, _, _)| entity)
+            .collect();
+        candidates
+            .into_iter()
+            .find_map(|entity| {
+                let rect = node_rect(world, entity)?;
+                (rect.min.y >= 10.0 && rect.max.y <= 190.0).then_some((entity, rect.center()))
+            })
+            .expect("visible materialized multi-span <li>")
+    };
+
+    // Move the real pointer onto the `<li>` and run several frames: without the
+    // fix, `update_children` despawns and respawns `<li>` every single frame.
+    ui.move_pointer(pos);
+    ui.update(10);
+
+    assert!(
+        ui.world_mut().get_entity(target).is_ok(),
+        "hovered multi-span <li> must not be despawned in a windowed UI"
+    );
+    assert!(
+        ui.world_mut()
+            .get::<PseudoState>(target)
+            .is_some_and(|state| state.hovered),
+        "kept <li> must retain PseudoState::hovered under the pointer"
+    );
+    assert_eq!(
+        ui.world_mut().get::<Children>(target).map(Children::len),
+        Some(2),
+        "kept <li> must keep its 2 TextSpan children"
+    );
+    let counts = ui.world_mut().resource::<Counts>();
+    assert_eq!(
+        counts.built, 0,
+        "hovering a multi-span <li> must not trigger HtmlUiBuilt (spawn/despawn)"
+    );
+    assert_eq!(
+        counts.restyled, 1,
+        "steady hover over 10 frames must restyle once, not loop"
+    );
+}
+
+/// Regression: when the active stylesheet has no pseudo-class rules
+/// (`:hover`/`:active`/`:focus`/`:focus-visible`/`:focus-within`), flipping
+/// `PseudoState` must trigger neither a build nor a restyle; when it only has
+/// `:focus-within`, flipping `focused` must still restyle.
+#[test]
+fn pseudo_flips_are_gated_on_sheet_pseudo_rules() {
+    #[derive(Resource, Default)]
+    struct Counts {
+        built: usize,
+        restyled: usize,
+    }
+    let page = "<div><ul><li>value <strong>1</strong></li></ul></div>";
+    let mut plain = spawn(
+        "windowed-hover-no-pseudo-rules",
+        page,
+        "html { color: #dfe6ee; }",
+        Some(HtmlWindowed::default()),
+    );
+    plain.world_mut().init_resource::<Counts>();
+    plain
+        .world_mut()
+        .add_observer(|_: On<HtmlUiBuilt>, mut counts: ResMut<Counts>| counts.built += 1);
+    plain
+        .world_mut()
+        .add_observer(|_: On<HtmlUiRestyled>, mut counts: ResMut<Counts>| counts.restyled += 1);
+    let li = {
+        let world = plain.world_mut();
+        let mut q = world.query::<(Entity, &HtmlElement)>();
+        q.iter(world)
+            .find(|(_, el)| el.tag == "li")
+            .map(|(entity, _)| entity)
+            .expect("<li>")
+    };
+    plain.world_mut().entity_mut(li).insert(PseudoState {
+        hovered: true,
+        ..default()
+    });
+    plain.update(4);
+    let counts = plain.world_mut().resource::<Counts>();
+    assert_eq!(
+        (counts.built, counts.restyled),
+        (0, 0),
+        "sheet without pseudo rules must not rebuild or restyle on hover"
+    );
+
+    // A sheet with ONLY `:focus-within` must still restyle on focus changes.
+    let mut focus_within = spawn(
+        "windowed-focus-within-only",
+        page,
+        "div { color: #ffffff; } div:focus-within { color: #00ff00; }",
+        Some(HtmlWindowed::default()),
+    );
+    focus_within.world_mut().init_resource::<Counts>();
+    focus_within
+        .world_mut()
+        .add_observer(|_: On<HtmlUiRestyled>, mut counts: ResMut<Counts>| counts.restyled += 1);
+    let li = {
+        let world = focus_within.world_mut();
+        let mut q = world.query::<(Entity, &HtmlElement)>();
+        q.iter(world)
+            .find(|(_, el)| el.tag == "li")
+            .map(|(entity, _)| entity)
+            .expect("<li>")
+    };
+    focus_within.world_mut().entity_mut(li).insert(PseudoState {
+        focused: true,
+        ..default()
+    });
+    focus_within.update(4);
+    assert_eq!(
+        focus_within.world_mut().resource::<Counts>().restyled,
+        1,
+        "sheet with :focus-within must still restyle when focused changes"
+    );
+    assert!(
+        focus_within.dump().contains("#00ff00"),
+        ":focus-within rule must apply"
+    );
+}
+
+/// Regression: in a scrolled-down unkeyed windowed list (like `markdown`),
+/// dirty rows above the scroll band split the top spacer and change the number
+/// of children before the visible band. Matching unkeyed windowed siblings by
+/// paired `DomNode` handle must keep every visible element's entity stable
+/// instead of shifting or despawning them under a stationary cursor.
+#[test]
+fn scrolled_unkeyed_windowed_list_keeps_visible_entities_across_above_band_churn() {
+    let page: String = std::iter::once("<h1>Report {{ tick }}</h1>".to_owned())
+        .chain((0..60).map(|i| {
+            let val = match i {
+                1 => "{{ a }}",
+                3 => "{{ b }}",
+                5 => "{{ c }}",
+                _ => "steady",
+            };
+            format!(
+                "<h2>row {i}</h2><ul><li>value <strong>{val}</strong></li><li>id {i}</li></ul>"
+            )
+        }))
+        .collect();
+    let css = "html { flex-direction: column; gap: 2px; color: #dfe6ee; }";
+    let files = [("page.html", page.as_str()), ("style.css", css)];
+    let mut ui = TestUi::with_layout("windowed-unkeyed-churn", &files, UVec2::new(300, 200))
+        .stylesheet("style.css")
+        .spawn(
+            "page.html",
+            TemplateContext::new()
+                .with("tick", &0)
+                .with("a", &0)
+                .with("b", &0)
+                .with("c", &0),
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(200.0),
+                flex_direction: FlexDirection::Column,
+                overflow: Overflow {
+                    x: OverflowAxis::Visible,
+                    y: OverflowAxis::Scroll,
+                },
+                ..default()
+            },
+        );
+    let root = ui.root();
+    ui.world_mut()
+        .entity_mut(root)
+        .insert((ScrollPosition::default(), HtmlWindowed::default()));
+    ui.settle();
+    ui.update(6);
+    scroll(&mut ui, 1200.0);
+
+    // Snapshot all materialized `<h2>` / `<ul>` / `<li>` entities currently in the viewport.
+    let visible_entities = |ui: &mut TestUi| -> Vec<(Entity, String)> {
+        let world = ui.world_mut();
+        let mut q = world.query::<(Entity, &HtmlElement)>();
+        let items: Vec<(Entity, String)> = q
+            .iter(world)
+            .filter(|(_, el)| matches!(el.tag.as_str(), "h2" | "ul" | "li"))
+            .map(|(e, el)| (e, el.tag.clone()))
+            .collect();
+        items
+            .into_iter()
+            .filter(|(e, _)| {
+                node_rect(world, *e).is_some_and(|r| r.max.y > 0.0 && r.min.y < 200.0)
+            })
+            .collect()
+    };
+    let before = visible_entities(&mut ui);
+    assert!(
+        !before.is_empty(),
+        "expected materialized elements in the scrolled viewport"
+    );
+
+    // Churn different subsets of above-band rows + `tick` so the count of
+    // materialized dirty subtrees above the band fluctuates (1 → 2 → 3 → 0).
+    for (tick, a, b, c) in [(1, 1, 0, 0), (2, 1, 2, 3), (3, 4, 2, 3), (4, 4, 2, 3)] {
+        let mut ctx = ui.world_mut().get_mut::<TemplateContext>(root).unwrap();
+        ctx.insert("tick", &tick);
+        ctx.insert("a", &a);
+        ctx.insert("b", &b);
+        ctx.insert("c", &c);
+        ui.update(2);
+        for &(entity, ref tag) in &before {
+            assert!(
+                ui.world_mut().get_entity(entity).is_ok(),
+                "tick={tick}: visible <{tag}> entity {entity:?} was despawned by above-band churn"
+            );
+        }
+    }
+}

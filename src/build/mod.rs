@@ -107,40 +107,54 @@ type ViewsQuery<'w, 's> = Query<
     With<HtmlUi>,
 >;
 
-/// Records, per owning `HtmlUi`, the DOM handles whose `PseudoState` flipped
-/// this frame along with every ancestor up to the UI root and their following
-/// siblings (`+`/`~`), in the previous build's handle space (ADR 0029).
-fn collect_pseudo_flips(
+/// Groups entities whose `PseudoState` changed this frame by their owning
+/// `HtmlUi` root (without scanning siblings yet — gated per UI by the active
+/// stylesheet's selector reads).
+fn collect_pseudo_owners(
     pseudo_changed: &Query<Entity, Changed<PseudoState>>,
     views: &ViewsQuery,
     parents: &Query<&ChildOf>,
-    tree: &Tree,
-    dom_nodes: &Query<(&DomNode, Option<&PseudoState>)>,
-) -> HashMap<Entity, HashSet<tl::NodeHandle>> {
-    let mut state_restyle: HashMap<Entity, HashSet<tl::NodeHandle>> = HashMap::new();
+) -> HashMap<Entity, Vec<Entity>> {
+    let mut by_owner: HashMap<Entity, Vec<Entity>> = HashMap::new();
     for entity in pseudo_changed.iter() {
-        let mut path = Vec::new();
         let mut current = Some(entity);
-        let mut owner = None;
         while let Some(node) = current {
             if views.contains(node) {
-                owner = Some(node);
+                by_owner.entry(node).or_default().push(entity);
                 break;
             }
-            path.push(node);
             current = parents.get(node).ok().map(|parent| parent.0);
         }
-        let Some(owner) = owner else {
-            continue;
-        };
-        let blocked = state_restyle.entry(owner).or_default();
-        for node in path {
+    }
+    by_owner
+}
+
+/// Expands a UI's flipped `PseudoState` entities into the DOM handles that must
+/// re-cascade (each flipped node, every ancestor up to `owner`, and — only when
+/// the sheet uses `+`/`~` combinators — their following siblings), in the
+/// previous build's handle space (ADR 0029).
+fn expand_pseudo_flips(
+    owner: Entity,
+    flipped: &[Entity],
+    include_siblings: bool,
+    parents: &Query<&ChildOf>,
+    tree: &Tree,
+    dom_nodes: &Query<(&DomNode, Option<&PseudoState>)>,
+) -> HashSet<tl::NodeHandle> {
+    let mut blocked = HashSet::new();
+    for &entity in flipped {
+        let mut current = Some(entity);
+        while let Some(node) = current {
+            if node == owner {
+                break;
+            }
             if let Ok((handle, _)) = dom_nodes.get(node) {
                 blocked.insert(**handle);
             }
-            // ADR 0028: a flip may change a FOLLOWING sibling's match
-            // (`+`/`~`), so following siblings join the blocked set.
-            if let Ok(parent) = parents.get(node)
+            // ADR 0028: a flip can only change a following sibling's match
+            // when the stylesheet actually contains `+`/`~` combinators.
+            if include_siblings
+                && let Ok(parent) = parents.get(node)
                 && let Ok((Some(siblings), ..)) = tree.get(parent.0)
                 && let Some(index) = siblings.iter().position(|child| child == node)
             {
@@ -150,9 +164,10 @@ fn collect_pseudo_flips(
                     }
                 }
             }
+            current = parents.get(node).ok().map(|parent| parent.0);
         }
     }
-    state_restyle
+    blocked
 }
 
 /// Walks a UI entity's existing DOM subtree to collect per-element interaction
@@ -280,13 +295,8 @@ pub(crate) fn build_html_ui(
     let default_changed =
         default_sheet.is_changed() || default_sheet.0.as_ref().is_some_and(refreshed);
 
-    let mut state_restyle = collect_pseudo_flips(
-        &window.pseudo_changed,
-        &views,
-        &parents,
-        &window.tree,
-        &dom_nodes,
-    );
+    let pseudo_owners = collect_pseudo_owners(&window.pseudo_changed, &views, &parents);
+    let mut state_restyle: HashMap<Entity, HashSet<tl::NodeHandle>> = HashMap::new();
 
     let default_phase = default_sheet.0.as_ref().map(&phase);
     let default_sheet_ref = default_sheet
@@ -298,7 +308,7 @@ pub(crate) fn build_html_ui(
     let has_loaded_images = !loaded_images.is_empty();
     let has_removed_sheets = !removed_sheets.is_empty();
     let has_removed_outlines = !removed_outlines.is_empty();
-    let has_state_restyle = !state_restyle.is_empty();
+    let has_pseudo_owners = !pseudo_owners.is_empty();
 
     // First pass: the decision per UI. Nested UIs need the whole set before
     // anything acts.
@@ -369,7 +379,26 @@ pub(crate) fn build_html_ui(
                 model.changed || moved || resized
             });
 
-        let state_changed = has_state_restyle && state_restyle.contains_key(&entity);
+        let state_changed = if has_pseudo_owners
+            && let Some(flipped) = pseudo_owners.get(&entity)
+            && let Some(compiled) = names_sheet.map(Stylesheet::compiled)
+            && compiled.has_pseudo_state_rules()
+        {
+            state_restyle.insert(
+                entity,
+                expand_pseudo_flips(
+                    entity,
+                    flipped,
+                    compiled.reads().siblings(),
+                    &parents,
+                    &window.tree,
+                    &dom_nodes,
+                ),
+            );
+            true
+        } else {
+            false
+        };
         let images_changed = has_loaded_images
             && used_images.is_some_and(|images| {
                 images

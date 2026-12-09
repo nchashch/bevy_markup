@@ -413,6 +413,73 @@ pub(super) fn update_children(
                 }
             }
         }
+        // ADR 0031: in a windowed UI, above-band dirty subtrees can split or
+        // merge spacers before the visible band, shifting the positional index
+        // of every unkeyed visible element. Pair unkeyed windowed elements by
+        // their `DomNode` handle (through `pairing`) before falling back to
+        // positional order so visible rows keep their entities and `PseudoState`.
+        let dom_pairing = windowed
+            .then_some(pairing)
+            .flatten()
+            .filter(|pairing| !pairing.is_empty());
+        let mut dom_counts: HashMap<tl::NodeHandle, (usize, usize)> = HashMap::new();
+        let mut dom_keyed: HashMap<tl::NodeHandle, Entity> = HashMap::new();
+        let mut positional_vec: Vec<Entity> = Vec::new();
+        let mut has_dom_keys = false;
+        if let Some(dom_pairing) = dom_pairing {
+            let unkeyed_slice = if has_ids {
+                unkeyed_vec.as_slice()
+            } else {
+                owned_slice
+            };
+            if !unkeyed_slice.is_empty() {
+                dom_counts.reserve(unkeyed_slice.len().min(specs.len()));
+                for &child in unkeyed_slice {
+                    if let Ok((DomNode(old_handle), _)) = dom_nodes.get(child) {
+                        dom_counts.entry(*old_handle).or_default().0 += 1;
+                    }
+                }
+                for spec in specs {
+                    if has_ids
+                        && spec_id(spec).is_some_and(|id| counts.get(id) == Some(&(1, 1)))
+                    {
+                        continue;
+                    }
+                    // Exclude translation fragments (`window_key` is `None` inside
+                    // `walk_translation`), whose handles index the fragment DOM.
+                    if spec.spec().window_key.is_some()
+                        && let Some(fresh_handle) = spec.spec().handle
+                        && let Some(&old_handle) = dom_pairing.get(&fresh_handle)
+                    {
+                        dom_counts.entry(old_handle).or_default().1 += 1;
+                    }
+                }
+                if dom_counts.values().any(|&count| count == (1, 1)) {
+                    has_dom_keys = true;
+                    dom_keyed.reserve(unkeyed_slice.len());
+                    for &child in unkeyed_slice {
+                        match dom_nodes
+                            .get(child)
+                            .ok()
+                            .map(|(DomNode(handle), _)| *handle)
+                            .filter(|handle| dom_counts.get(handle) == Some(&(1, 1)))
+                        {
+                            Some(old_handle) => {
+                                dom_keyed.insert(old_handle, child);
+                            }
+                            None => positional_vec.push(child),
+                        }
+                    }
+                }
+            }
+        }
+        let positional_slice = if has_dom_keys {
+            positional_vec.as_slice()
+        } else if has_ids {
+            unkeyed_vec.as_slice()
+        } else {
+            owned_slice
+        };
         let mut unkeyed_pos = 0usize;
 
         // Fast path: when there are no nested kept children and every spec
@@ -440,17 +507,25 @@ pub(super) fn update_children(
         };
 
         for (idx, spec) in specs.iter().enumerate() {
-            let candidate = if has_ids {
-                match spec_id(spec).filter(|id| counts.get(id) == Some(&(1, 1))) {
-                    Some(id) => keyed.remove(id),
-                    None => {
-                        let c = unkeyed_vec.get(unkeyed_pos).copied();
-                        unkeyed_pos += usize::from(c.is_some());
-                        c
-                    }
-                }
+            let id_match = if has_ids {
+                spec_id(spec).filter(|id| counts.get(id) == Some(&(1, 1)))
             } else {
-                let c = owned_slice.get(unkeyed_pos).copied();
+                None
+            };
+            let candidate = if let Some(id) = id_match {
+                keyed.remove(id)
+            } else if has_dom_keys
+                && spec.spec().window_key.is_some()
+                && let Some(old_handle) = spec
+                    .spec()
+                    .handle
+                    .and_then(|handle| dom_pairing.and_then(|pairing| pairing.get(&handle)))
+                    .copied()
+                    .filter(|handle| dom_counts.get(handle) == Some(&(1, 1)))
+            {
+                dom_keyed.remove(&old_handle)
+            } else {
+                let c = positional_slice.get(unkeyed_pos).copied();
                 unkeyed_pos += usize::from(c.is_some());
                 c
             };
@@ -487,26 +562,30 @@ pub(super) fn update_children(
                             }
                         }
                         (spec, _) => {
-                            // ADR 0031: a windowed band's children move as it
-                            // scrolls, so replace count-mismatched elements.
-                            let child_owned = tree
-                                .get(child)
-                                .ok()
-                                .and_then(|(children, ..)| children)
-                                .map_or(0, |children| {
-                                    children
-                                        .iter()
-                                        .filter(|&grand| !is_kept_child(tree, grand))
-                                        .count()
-                                });
-                            let expected_children = spec.spec().children.len()
-                                + usize::from(spec.spec().text.is_some());
-                            if windowed && child_owned != expected_children {
-                                materialize(&mut in_place, idx, &mut desired, &mut kept);
-                                let id = spawn_spec(commands, parent, spec.spec(), root, connected);
-                                desired.push(id);
-                                spawned = true;
-                                continue;
+                            // ADR 0031: a windowed band's container children
+                            // move as it scrolls, so replace count-mismatched
+                            // containers. Text blocks reconcile their own
+                            // `TextSpan` children inside `update_spec` (keeping
+                            // the block entity and its `PseudoState`).
+                            if windowed && spec.spec().text.is_none() {
+                                let child_owned = tree
+                                    .get(child)
+                                    .ok()
+                                    .and_then(|(children, ..)| children)
+                                    .map_or(0, |children| {
+                                        children
+                                            .iter()
+                                            .filter(|&grand| !is_kept_child(tree, grand))
+                                            .count()
+                                    });
+                                if child_owned != spec.spec().children.len() {
+                                    materialize(&mut in_place, idx, &mut desired, &mut kept);
+                                    let id =
+                                        spawn_spec(commands, parent, spec.spec(), root, connected);
+                                    desired.push(id);
+                                    spawned = true;
+                                    continue;
+                                }
                             }
                             let (spawned_spans, children) =
                                 update_spec(commands, child, spec.spec(), tree);
