@@ -45,7 +45,7 @@ pub(crate) fn parse_color<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, CssColor
             None => error(),
         },
         Token::Ident(name) => {
-            let name = name.to_ascii_lowercase();
+            let name = super::lowercase_ascii(&name);
             if name == "currentcolor" {
                 return Ok(CssColor::Current);
             }
@@ -55,13 +55,13 @@ pub(crate) fn parse_color<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, CssColor
             if let Some(rgb) = named(&name) {
                 return Ok(CssColor::Rgba(Color::srgb_u8(rgb[0], rgb[1], rgb[2])));
             }
-            if SYSTEM_COLORS.contains(&name.as_str()) {
+            if SYSTEM_COLORS.contains(&name.as_ref()) {
                 return Ok(CssColor::Unresolved);
             }
             error()
         }
         Token::Function(name) => {
-            let name = name.to_ascii_lowercase();
+            let name = super::lowercase_ascii(&name);
             input.parse_nested_block(|args| color_function(&name, args))
         }
         _ => error(),
@@ -250,7 +250,7 @@ fn hsl_function<'i>(args: &mut Parser<'i, '_>) -> Parsed<'i, CssColor> {
 
 /// `color(<space> c1 c2 c3 [/ alpha])`.
 fn color_space_function<'i>(args: &mut Parser<'i, '_>) -> Parsed<'i, CssColor> {
-    let space = args.expect_ident()?.as_ref().to_ascii_lowercase();
+    let space = super::LowerStr::from_cow_rc(args.expect_ident()?.clone());
     let [a, b, c, alpha] = modern(
         args,
         [Kind::Percent(1.0), Kind::Percent(1.0), Kind::Percent(1.0)],

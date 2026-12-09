@@ -97,6 +97,7 @@ use bevy::asset::{AssetLoader, LoadContext, io::Reader};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::sync::Arc;
 use unic_langid::LanguageIdentifier;
 
@@ -299,6 +300,12 @@ pub(crate) fn localize(
         let RenderedHtml::Ready(document) = &*rendered else {
             continue;
         };
+        if !document.has_l10n() {
+            if !localized.0.is_empty() {
+                localized.0.clear();
+            }
+            continue;
+        }
         localized.0 = resolve_all(document.dom(), &bundle.0.bundle, bundle.0.markdown.as_ref());
     }
 }
@@ -324,10 +331,10 @@ fn resolve_all(
         match attributes.get("data-l10n-id").flatten() {
             Some(id) => {
                 let args = attributes.get("data-l10n-args").flatten();
-                let id = decode_attribute(id.as_utf8_str()).into_owned();
+                let id = decode_attribute(id.as_utf8_str());
                 let args = args.map(|args| decode_attribute(args.as_utf8_str()));
                 let value = match markdown {
-                    Some(cache) => match cache.messages.get(&id) {
+                    Some(cache) => match cache.messages.get(id.as_ref()) {
                         Some(entry) => {
                             // The cache is an accelerator: a text that
                             // doesn't split (an argument swallowing a
@@ -374,7 +381,7 @@ fn markdown_per_value(
     id: &str,
     args_json: Option<&str>,
 ) -> Result<String, String> {
-    translate_with(bundle, id, args_json, true).map(|text| restore_inert(&md::to_html(&text)))
+    translate_with(bundle, id, args_json, true).map(|text| restore_inert(md::to_html(&text)))
 }
 
 /// The first Private Use Area code point of the stand-ins: an inert
@@ -398,29 +405,35 @@ fn is_inert(c: char) -> bool {
 /// digits, `-`, `_`, starting with a letter): such a value may be a
 /// select's variant key (`[two-handed]`), which a swapped `-` would no
 /// longer match, and it can't start a link, image, list or heading.
-fn inert_markdown(text: &str) -> String {
+fn inert_markdown<'a>(text: Cow<'a, str>) -> Cow<'a, str> {
     let identifier = text.starts_with(|c: char| c.is_ascii_alphabetic())
         && text
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    if identifier {
-        return text.to_owned();
+    if identifier || !text.chars().any(is_inert) {
+        return text;
     }
-    text.chars()
-        .map(|c| {
-            if is_inert(c) {
-                char::from_u32(INERT_BASE + c as u32).unwrap_or(c)
-            } else {
-                c
-            }
-        })
-        .collect()
+    Cow::Owned(
+        text.chars()
+            .map(|c| {
+                if is_inert(c) {
+                    char::from_u32(INERT_BASE + c as u32).unwrap_or(c)
+                } else {
+                    c
+                }
+            })
+            .collect(),
+    )
 }
 
 /// The converted HTML with the stand-ins back as their characters. Only
 /// stand-ins of inert characters are restored: a value carrying, say,
 /// the stand-in of `<` keeps it as that private-use character.
-fn restore_inert(html: &str) -> String {
+fn restore_inert(html: String) -> String {
+    // U+F700..=U+F77F encodes as UTF-8 starting with 0xEF 0x9C..=0x9D.
+    if html.is_ascii() || !html.as_bytes().contains(&0xEF) {
+        return html;
+    }
     html.chars()
         .map(|c| {
             let original = (c as u32)
@@ -436,20 +449,20 @@ fn restore_inert(html: &str) -> String {
 /// text. bevy_markup's formatter adds none (ADR 0054); marks written in a
 /// resource or an argument are dropped as fluent-rs's were, so translations
 /// read the same as before.
-fn strip_isolates(text: &str) -> String {
+fn strip_isolates(text: String) -> String {
+    if text.is_ascii() || !text.contains(['\u{2068}', '\u{2069}']) {
+        return text;
+    }
     text.chars()
         .filter(|c| !matches!(c, '\u{2068}' | '\u{2069}'))
         .collect()
 }
 
 /// Escapes a string argument for HTML markup, also making Markdown punctuation
-/// inert on the per-value Markdown path.
-fn escape_arg(text: &str, inert: bool) -> String {
-    if inert {
-        escape_html(&inert_markdown(text))
-    } else {
-        escape_html(text)
-    }
+/// inert on the per-value Markdown path; borrows when no character changes.
+fn escape_arg<'a>(text: Cow<'a, str>, inert: bool) -> Cow<'a, str> {
+    let text = if inert { inert_markdown(text) } else { text };
+    escape_html(text)
 }
 
 /// Formats message `id` with optional pre-built `args`, stripping Fluent's
@@ -465,7 +478,7 @@ fn format_message(bundle: &Bundle, id: &str, args: Option<&Args>) -> Result<Stri
     let text = bundle
         .format(pattern, args)
         .map_err(|err| format!("formatting `{id}`: {err}"))?;
-    Ok(strip_isolates(&text))
+    Ok(strip_isolates(text))
 }
 
 fn translate_with(
@@ -475,7 +488,7 @@ fn translate_with(
     inert: bool,
 ) -> Result<String, String> {
     // Check message presence before parsing `data-l10n-args`, preserving error order.
-    let _ = bundle
+    let pattern = bundle
         .message(id)
         .ok_or_else(|| format!("missing message `{id}`"))?
         .value
@@ -484,7 +497,10 @@ fn translate_with(
     let args = args_json
         .map(|json| parse_args(json, inert).map_err(|err| format!("`{id}` data-l10n-args: {err}")))
         .transpose()?;
-    format_message(bundle, id, args.as_ref())
+    let text = bundle
+        .format(pattern, args.as_ref())
+        .map_err(|err| format!("formatting `{id}`: {err}"))?;
+    Ok(strip_isolates(text))
 }
 
 /// Fuzzing entry (ADR 0020's `markdown: true` path, exercised by
@@ -546,28 +562,38 @@ fn substitute(entry: &MarkdownEntry, text: &str) -> Option<String> {
         return None;
     }
     bounds.push((cursor, limit));
-    // The values (isolation marks stripped).
-    let values: Vec<String> = bounds
-        .into_iter()
-        .map(|(start, end)| strip_isolates(&text[start..end]))
-        .collect();
     // The HTML's markers substitute in one left-to-right pass: a value
     // containing marker characters must not be re-substituted (the
     // back-to-front `replace` re-expanded a value's marker into another
     // argument's value).
-    let mut out = String::with_capacity(entry.html.len());
+    let mut out = String::with_capacity(entry.html.len() + text.len());
     let mut html_rest = entry.html.as_str();
-    for (index, value) in values.iter().enumerate() {
-        let tag = marker(index);
-        let Some(at) = html_rest.find(tag.as_str()) else {
+    let mut marker_buf = [0u8; 24];
+    for (index, (start, end)) in bounds.into_iter().enumerate() {
+        let tag = format_marker(&mut marker_buf, index);
+        let Some(at) = html_rest.find(tag) else {
             return None;
         };
         out.push_str(&html_rest[..at]);
-        out.push_str(value);
+        let value = &text[start..end];
+        if value.is_ascii() || !value.contains(['\u{2068}', '\u{2069}']) {
+            out.push_str(value);
+        } else {
+            out.extend(value.chars().filter(|c| !matches!(c, '\u{2068}' | '\u{2069}')));
+        }
         html_rest = &html_rest[at + tag.len()..];
     }
     out.push_str(html_rest);
     Some(out)
+}
+
+/// Formats `\u{2}{index}\u{3}` into a stack buffer with no heap allocation.
+fn format_marker(buf: &mut [u8; 24], index: usize) -> &str {
+    use std::io::Write;
+    let mut cursor = std::io::Cursor::new(&mut buf[..]);
+    let _ = write!(cursor, "\u{2}{index}\u{3}");
+    let len = cursor.position() as usize;
+    std::str::from_utf8(&buf[..len]).expect("ASCII digits and control chars")
 }
 
 /// Builds the Markdown cache from a resource's source (ADR 0020
@@ -736,39 +762,158 @@ fn markdown_cache_from_resources(resources: &[Arc<Resource>]) -> MarkdownCache {
     cache
 }
 
-/// `inert`: string values are also made inert for a Markdown conversion
-/// (`inert_markdown`, the per-value path).
-fn parse_args(json: &str, inert: bool) -> Result<Args<'static>, String> {
-    let serde_json::Value::Object(map) =
-        crate::template::parse_attribute_json(json).map_err(|err| err.to_string())?
-    else {
-        return Err("expected a JSON object".to_owned());
-    };
-    let mut args = Args::new();
-    for (key, value) in map {
-        match value {
-            serde_json::Value::Number(number) => match number.as_f64() {
-                Some(number) => args.set(key, number),
-                None => return Err(format!("`{key}`: number out of range")),
-            },
-            // Translations are parsed as markup: escape the value, so
-            // its characters are text (raw values injected markup on
-            // the Markdown per-value path, review_0003 G01).
-            serde_json::Value::String(string) => args.set(key, escape_arg(&string, inert)),
-            serde_json::Value::Bool(flag) => args.set(key, flag.to_string()),
-            _ => {
-                return Err(format!(
-                    "`{key}`: only numbers, strings and bools are supported"
-                ));
+/// Borrows a JSON string directly from the input when unescaped, falling back
+/// to owned only on JSON backslash escapes (`serde`'s default `Cow` impl
+/// always allocates).
+struct BorrowedStr<'de>(Cow<'de, str>);
+
+impl<'de> Deserialize<'de> for BorrowedStr<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = BorrowedStr<'de>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON string")
+            }
+            fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(BorrowedStr(Cow::Borrowed(v)))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(BorrowedStr(Cow::Owned(v.to_owned())))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(BorrowedStr(Cow::Owned(v)))
             }
         }
+        deserializer.deserialize_str(Visitor)
     }
+}
+
+/// `inert`: string values are also made inert for a Markdown conversion
+/// (`inert_markdown`, the per-value path). Deserializes directly into `Args`
+/// without building an intermediate `serde_json::Value` map.
+fn parse_args<'a>(json: &'a str, inert: bool) -> Result<Args<'a>, String> {
+    use crate::ftl::Value as FtlValue;
+    use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+
+    struct ValueSeed<'k> {
+        key: &'k str,
+        inert: bool,
+    }
+
+    impl<'de> DeserializeSeed<'de> for ValueSeed<'_> {
+        type Value = FtlValue<'de>;
+        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+            deserializer.deserialize_any(self)
+        }
+    }
+
+    impl<'de> Visitor<'de> for ValueSeed<'_> {
+        type Value = FtlValue<'de>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "`{}`: only numbers, strings and bools are supported", self.key)
+        }
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(FtlValue::from(v as f64))
+        }
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(FtlValue::from(v as f64))
+        }
+        fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+            Ok(FtlValue::from(v))
+        }
+        fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(FtlValue::from(if v { "true" } else { "false" }))
+        }
+        // Translations are parsed as markup: escape the value, so its
+        // characters are text (raw values injected markup on the Markdown
+        // per-value path, review_0003 G01).
+        fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E> {
+            Ok(FtlValue::from(escape_arg(Cow::Borrowed(v), self.inert)))
+        }
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(FtlValue::from(escape_arg(Cow::Owned(v.to_owned()), self.inert)))
+        }
+        fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+            Ok(FtlValue::from(escape_arg(Cow::Owned(v), self.inert)))
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Err(E::custom(format!(
+                "`{}`: only numbers, strings and bools are supported",
+                self.key
+            )))
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            self.visit_unit()
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+            self.visit_unit()
+        }
+        fn visit_map<A: MapAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+            self.visit_unit()
+        }
+    }
+
+    struct ArgsVisitor {
+        inert: bool,
+    }
+
+    impl<'de> Visitor<'de> for ArgsVisitor {
+        type Value = Args<'de>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("expected a JSON object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut args = Args::new();
+            while let Some(BorrowedStr(key)) = map.next_key::<BorrowedStr<'de>>()? {
+                let value = map.next_value_seed(ValueSeed {
+                    key: &key,
+                    inert: self.inert,
+                })?;
+                args.set(key, value);
+            }
+            Ok(args)
+        }
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+            Err(E::custom("expected a JSON object"))
+        }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+            Err(E::custom("expected a JSON object"))
+        }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+            Err(E::custom("expected a JSON object"))
+        }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+            Err(E::custom("expected a JSON object"))
+        }
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+            Err(E::custom("expected a JSON object"))
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Err(E::custom("expected a JSON object"))
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+            Err(serde::de::Error::custom("expected a JSON object"))
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(json);
+    let args = serde::Deserializer::deserialize_any(&mut de, ArgsVisitor { inert })
+        .map_err(|err| err.to_string())?;
+    de.end().map_err(|err| err.to_string())?;
     Ok(args)
 }
 
-/// Escapes text for inclusion in markup (inverse of `decode_text`).
-fn escape_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+/// Escapes text for inclusion in markup (inverse of `decode_text`); borrows
+/// untouched when no character needs escaping.
+fn escape_html<'a>(text: Cow<'a, str>) -> Cow<'a, str> {
+    if !text
+        .bytes()
+        .any(|b| matches!(b, b'&' | b'<' | b'>' | b'"' | b'\''))
+    {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len() + 8);
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -779,7 +924,7 @@ fn escape_html(text: &str) -> String {
             c => out.push(c),
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 /// First-class Fluent lookup for template rendering (`{{ t(...) }}` and
@@ -792,7 +937,9 @@ impl crate::tpl::FluentLookup for LocaleBundle {
             let mut fluent_args = Args::new();
             for &(key, value) in args {
                 match value {
-                    crate::tpl::FluentArg::Str(s) => fluent_args.set(key, escape_arg(s, inert)),
+                    crate::tpl::FluentArg::Str(s) => {
+                        fluent_args.set(key, escape_arg(Cow::Borrowed(s), inert));
+                    }
                     crate::tpl::FluentArg::Int(n) => fluent_args.set(key, n as f64),
                     crate::tpl::FluentArg::Float(n) => {
                         if !n.is_finite() {
@@ -820,11 +967,11 @@ impl crate::tpl::FluentLookup for LocaleBundle {
             Some(entry) => {
                 let text = format_raw(false)?;
                 substitute(entry, &text)
-                    .or_else(|| format_raw(true).map(|t| restore_inert(&md::to_html(&t))))?
+                    .or_else(|| format_raw(true).map(|t| restore_inert(md::to_html(&t))))?
             }
             None => {
                 let text = format_raw(true)?;
-                restore_inert(&md::to_html(&text))
+                restore_inert(md::to_html(&text))
             }
         };
         // Unwrap a single wrapping `<p class="markdown">…</p>` (or `<p>…</p>`)

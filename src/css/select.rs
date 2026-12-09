@@ -681,7 +681,7 @@ fn pseudo<'i>(input: &mut CssParser<'i, '_>, state: &mut State) -> Parsed<'i, Si
     if !state.allows_non_functional_pseudo_classes() {
         return fail(input, SelectorError::InvalidState);
     }
-    let lower = name.to_ascii_lowercase();
+    let lower = super::lowercase_ascii(&name);
     if state.allows_tree_structural() {
         let nth = |of_type, from_end, only| {
             Simple::Nth(Nth {
@@ -692,7 +692,7 @@ fn pseudo<'i>(input: &mut CssParser<'i, '_>, state: &mut State) -> Parsed<'i, Si
                 only,
             })
         };
-        match lower.as_str() {
+        match lower.as_ref() {
             "first-child" => return Ok(nth(false, false, false)),
             "last-child" => return Ok(nth(false, true, false)),
             "only-child" => return Ok(nth(false, false, true)),
@@ -705,7 +705,7 @@ fn pseudo<'i>(input: &mut CssParser<'i, '_>, state: &mut State) -> Parsed<'i, Si
             _ => {}
         }
     }
-    Ok(match lower.as_str() {
+    Ok(match lower.as_ref() {
         "hover" => Simple::Pseudo(PseudoClass::Hover),
         "active" => Simple::Pseudo(PseudoClass::Active),
         "focus" => Simple::Pseudo(PseudoClass::Focus),
@@ -770,9 +770,9 @@ fn functional_pseudo_class<'i>(
     state: &mut State,
     name: &str,
 ) -> Parsed<'i, Simple> {
-    let lower = name.to_ascii_lowercase();
+    let lower = super::lowercase_ascii(name);
     let nth = |of_type, from_end| (of_type, from_end);
-    let kind = match lower.as_str() {
+    let kind = match lower.as_ref() {
         "nth-child" => Some(nth(false, false)),
         "nth-last-child" => Some(nth(false, true)),
         "nth-of-type" => Some(nth(true, false)),
@@ -802,7 +802,7 @@ fn functional_pseudo_class<'i>(
             only: false,
         }));
     }
-    match lower.as_str() {
+    match lower.as_ref() {
         "nth-col" | "nth-last-col" => {
             if !state.allows_tree_structural() {
                 return fail(input, SelectorError::InvalidState);

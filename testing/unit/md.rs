@@ -930,3 +930,75 @@ fn text_that_could_pad_past_the_limit_converts_without_tables() {
     let below = format!("{table}|{}|\n{}", "-".repeat(1025), "\n".repeat(254));
     assert_eq!(options_for(&below), OPTIONS);
 }
+
+/// The plain-paragraph fast path in `to_html` matches `convert(_, false)`
+/// verbatim across tricky ASCII, punctuation, ordered-list prefixes, PUA
+/// stand-ins, and Unicode inputs.
+#[test]
+fn plain_paragraph_fast_path_matches_pulldown() {
+    let cases = [
+        "",
+        " ",
+        "a",
+        "42 items in slot 42",
+        "one item in slot 1",
+        "Row 12: Alice (active) - 100%, 'quoted'; $5 @home /path?a=1",
+        "1. ordered",
+        "123) ordered",
+        "123456789. ordered",
+        "1234567890. too long",
+        "1.no-space",
+        " leading space",
+        "trailing space ",
+        "\u{00A0}nbsp\u{00A0}",
+        "héllo wörld 🌍 \u{200F}rtl\u{200E}",
+        "stand-in \u{F72A}foo\u{F72A}",
+        "# heading",
+        "- item",
+        "+ item",
+        "> quote",
+        "= eq",
+        "a *b* c",
+        "a _b_ c",
+        "a `b` c",
+        "a [b](c)",
+        "a &amp; b",
+        "a \"b\" c",
+        "a <b",
+        "a ~b~ c",
+        "a | b",
+        "a [^1]",
+        "a\nb",
+        "a\0b",
+    ];
+    for case in cases {
+        assert_eq!(
+            to_html(case),
+            convert(case, false),
+            "fast path diverged on {case:?}"
+        );
+    }
+    // Pseudo-random fuzz check across printable ASCII + Unicode + control chars.
+    let alphabet: Vec<char> = (0x20u8..=0x7eu8)
+        .map(char::from)
+        .chain(['\n', '\r', '\t', '\u{00A0}', 'é', '中', '🦀', '\u{F72A}'])
+        .collect();
+    let mut seed = 0x1234_5678_9abc_def0u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed
+    };
+    for _ in 0..2000 {
+        let len = (next() as usize) % 32;
+        let mut s = String::new();
+        for _ in 0..len {
+            let idx = (next() as usize) % alphabet.len();
+            s.push(alphabet[idx]);
+        }
+        assert_eq!(
+            to_html(&s),
+            convert(&s, false),
+            "fast path diverged on generated {s:?}"
+        );
+    }
+}

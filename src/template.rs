@@ -491,6 +491,31 @@ pub(crate) fn is_remote(path: &AssetPath<'_>) -> bool {
 /// ui %}` and `{% from "x" import button %}` bring in macro libraries).
 const REFERENCE_TAGS: [&str; 4] = ["include", "extends", "import", "from"];
 
+/// Fast sound pre-check for [`resolve_references`]: whether `source` contains
+/// any `{%` followed (after optional whitespace / `-`) by one of
+/// [`REFERENCE_TAGS`] and whitespace. Checks every `"{%"` occurrence directly
+/// (without jumping over closers), so even an unclosed `{%` in code or a
+/// comment cannot hide a later reference. When `false`, no reference can exist
+/// and Markdown templates skip `md::template_code_ranges` completely.
+fn has_candidate_reference(source: &str) -> bool {
+    let mut pos = 0;
+    while let Some(rel) = source[pos..].find("{%") {
+        let after_open = pos + rel + 2;
+        let body = source[after_open..]
+            .trim_start()
+            .trim_start_matches('-')
+            .trim_start();
+        if REFERENCE_TAGS.into_iter().any(|keyword| {
+            body.strip_prefix(keyword)
+                .is_some_and(|after| after.starts_with(char::is_whitespace))
+        }) {
+            return true;
+        }
+        pos = after_open;
+    }
+    false
+}
+
 /// Finds the templates `source` (the template at `path`) includes or
 /// extends — `{% include "x.html" %}`, `{% extends "base.html" %}`, with
 /// either quote — resolves each relative to `path`'s directory (like a
@@ -498,15 +523,33 @@ const REFERENCE_TAGS: [&str; 4] = ["include", "extends", "import", "from"];
 /// and rewrites the reference to the resolved path, which is the name
 /// it's registered under. Returns the rewritten source and the resolved
 /// paths. In a Markdown template, code (as its conversion reads it:
-/// [`md::template_code_ranges`]) is literal text, so a reference there
-/// is none.
+/// [`md::template_code_ranges_and_prepared`]) is literal text, so a reference
+/// there is none.
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
+#[cfg(any(test, feature = "fuzzing"))]
 pub(crate) fn resolve_references(
     path: &AssetPath<'static>,
     source: &str,
     allow_unapproved: bool,
 ) -> Result<(String, Vec<AssetPath<'static>>), BevyError> {
+    let is_markdown = md::is_markdown(&path.to_string());
+    let (out, references, _) =
+        resolve_references_inner(path, source, allow_unapproved, is_markdown)?;
+    Ok((out, references))
+}
+
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
+fn resolve_references_inner(
+    path: &AssetPath<'static>,
+    source: &str,
+    allow_unapproved: bool,
+    is_markdown: bool,
+) -> Result<(String, Vec<AssetPath<'static>>, Option<String>), BevyError> {
     use crate::tpl::lexer::{find_closer, find_endraw, find_opener};
+
+    if !has_candidate_reference(source) {
+        return Ok((source.to_owned(), Vec::new(), None));
+    }
 
     let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len());
@@ -516,17 +559,19 @@ pub(crate) fn resolve_references(
     // reference. pulldown decides what is code (review_0003 G13/G17,
     // review_0004 H04 — the hand-written fence, indent and backtick rules
     // disagreed with it both ways).
-    let code = if md::is_markdown(&path.to_string()) {
-        md::template_code_ranges(source)
+    let (code, prepared) = if is_markdown {
+        let (code, prepared) = md::template_code_ranges_and_prepared(source);
+        (code, Some(prepared))
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
     let mut code_index = 0;
     let mut pos = 0;
     while pos < bytes.len() {
         let Some(rel) = find_opener(&bytes[pos..]) else {
             out.push_str(&source[pos..]);
-            return Ok((out, references));
+            let prepared = references.is_empty().then_some(prepared).flatten();
+            return Ok((out, references, prepared));
         };
         let open = pos + rel;
         // A stop inside code: copied verbatim through the code's end.
@@ -544,7 +589,8 @@ pub(crate) fn resolve_references(
             // A `{# … #}` comment: copied verbatim, its contents skipped.
             let Some(end) = find_closer(bytes, open + 2, b'#', false) else {
                 out.push_str(&source[open..]);
-                return Ok((out, references));
+                let prepared = references.is_empty().then_some(prepared).flatten();
+                return Ok((out, references, prepared));
             };
             out.push_str(&source[open..end + 2]);
             pos = end + 2;
@@ -588,7 +634,8 @@ pub(crate) fn resolve_references(
                 // group (whitespace-control variants included).
                 let Some((_, after_endraw, _)) = find_endraw(source, span_end) else {
                     out.push_str(&source[open..]);
-                    return Ok((out, references));
+                    let prepared = references.is_empty().then_some(prepared).flatten();
+                    return Ok((out, references, prepared));
                 };
                 out.push_str(&source[open..after_endraw]);
                 pos = after_endraw;
@@ -621,7 +668,8 @@ pub(crate) fn resolve_references(
         pos = span_end;
         references.push(resolved);
     }
-    Ok((out, references))
+    let prepared = references.is_empty().then_some(prepared).flatten();
+    Ok((out, references, prepared))
 }
 
 /// Loads HTML and Markdown templates (`.html`/`.htm`/`.md`/`.markdown`):
@@ -688,14 +736,19 @@ async fn load_template(
         if !seen.insert(path_str.clone()) {
             continue;
         }
-        let (source, references) = resolve_references(&path, &source, allow_unapproved)?;
+        let is_markdown = md::is_markdown(&path_str);
+        let (source, references, prepared) =
+            resolve_references_inner(&path, &source, allow_unapproved, is_markdown)?;
         // ADR 0020: a `.md` template's Markdown converts once, at load —
         // template syntax survives verbatim (`to_html_template`), so the
         // per-frame path is template-only. Per file: an `.html` partial
         // included from a `.md` page stays HTML, and a `.md` partial
         // included from an `.html` page converts.
-        let source = if md::is_markdown(&path_str) {
-            md::to_html_template(&source)
+        let source = if is_markdown {
+            match prepared {
+                Some(separated) => md::convert_prepared_template(&separated),
+                None => md::to_html_template(&source),
+            }
         } else {
             source
         };

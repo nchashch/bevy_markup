@@ -8,7 +8,7 @@
 | Toolchain | rustc 1.99.1 (58cf8f9c3 2026-10-13), Linux 7.2.14-arch1-1 x86_64 |
 | Scope | End-to-end performance profiling of asset load time (`.html`/`.md` templates, `.css` stylesheets, `.ftl.ron` Fluent bundles, `.svg` icons/sheets) and runtime frame execution (`render_templates`, `localize`, `build_html_ui`, `pair_trees_into`, `collect_items`, `HtmlStyles`, `update_children`, `tpl::eval`, and Bevy layout/text interaction) |
 | Result | Eleven confirmed optimization opportunities (`P01`–`P07`, `P09`–`P12`: seven high-impact, four medium-impact) and one disproved hypothesis (`P08`) |
-| Changes | Report + Block 1 (`P01`–`P04`) implemented and verified with before/after measurements |
+| Changes | Report + Block 1 (`P01`–`P04`) and Block 2 (`P05`–`P07`) implemented and verified with before/after measurements |
 
 ## Coverage and method
 
@@ -333,3 +333,59 @@ Every container level allocates `current`, `owned`, `nested`, `counts: HashMap<S
 - `RUSTFLAGS='-D warnings' cargo test --features text-input --lib --test signals` (348 lib + 39 signals passed): **pass**
 - `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps`: **pass**
 - `testbench` twin equivalence checks (`reuse-vs-fresh`, `selectors-vs-fresh`, `restyle-vs-full`, `order-independence`): **all 4 pass (3 match, 0 mismatch)**; `big-document` and `selector-list` reuse checks pass (`1000/1020`, `502/513`, strike 0).
+
+---
+
+### Block 2 (`P05`–`P07`) — Implemented & measured
+
+**Changes landed:**
+- **P05 (`src/l10n.rs`, `src/md.rs`, `src/ftl/mod.rs`):**
+  - Skipped `l10n::resolve_all` in `localize` whenever `!document.has_l10n()` (clearing `localized.0` only if non-empty).
+  - Added `md::is_plain_paragraph` fast path in `md::to_html` (emits `\n<p class="markdown">{source}</p>\n` directly without instantiating `pulldown_cmark::Parser`'s 16.6 KB state), plus streamed `convert(_, false)` without collecting an intermediate `Vec<Event>`.
+  - Rewrote `l10n::parse_args` with a direct `serde::de::Visitor` that borrows unescaped JSON keys and string values directly as `Cow<'a, str>` into `ftl::Args` (now inline up to 4 entries before spilling to `BTreeMap`, zero heap allocs for typical calls).
+  - Eliminated unnecessary allocations in `resolve_all` (borrowed `id` as `Cow<str>`), `translate_with` (single message lookup), `strip_isolates` / `restore_inert` / `escape_html` / `inert_markdown` (ASCII / fast-path passthrough), `substitute` (stack-formatted marker, no `values: Vec<String>`), and `FluentLookup::format`.
+- **P06 (`src/template.rs`, `src/md.rs`):**
+  - Added sound `has_candidate_reference` pre-scan in `resolve_references_inner` (checks every `"{%"` occurrence directly without skipping over closers), skipping `md::template_code_ranges` completely on `.md` templates without `include`/`extends`/`import`/`from`.
+  - When a `.md` template does contain a candidate reference that turns out to sit inside code/raw/comments (no rewrites), `load_template` reuses the already dedented & statement-separated text via `md::convert_prepared_template`.
+  - Added an early exit in `md::dedent_level` when a slice has no own-line `BlockTag::Open` + `BlockTag::Close`, eliminating every redundant leaf `pulldown_cmark` parse during `dedent_blocks`.
+- **P07 (`src/cascade.rs`, `src/css/mod.rs`, `src/css/sheet.rs`, `src/css/value.rs`, `src/css/color.rs`, `src/css/select.rs`, `src/css/grid.rs`, `src/css/property.rs`):**
+  - Added `nesting_fast_safe` single-pass byte pre-scan in `cascade::nesting_over_limit`, falling back to `nesting_over_limit_cssparser` on any escape, unclosed string/comment, ambiguous `url(...)`, mismatched closer, or depth past the limits.
+  - Added `css::lowercase_ascii` (`Cow<str>`) and `css::LowerStr` (`CowRcStr`-backed) and updated `parse_keyword` to use `eq_ignore_ascii_case`, removing per-declaration / per-unit / per-keyword `to_ascii_lowercase()` heap allocations across the CSS parser.
+
+#### Before vs. after — Asset load time (isolated release benchmarks & Divan `css_parse`)
+
+| Asset & stage | Baseline (`a7136b4`) | After Block 2 | Δ |
+|---|---:|---:|---:|
+| **MD** `indented-500.md` — `resolve_references` | 2.34 ms | **22.68 µs** | **-99.0% (103×)** |
+| **MD** `indented-500.md` — `md::to_html_template` | 3.33 ms | **2.68 ms** | **-19.5%** |
+| **MD** `indented-500.md` — **total load** *(resolve + convert + lex/parse)* | 6.00 ms | **3.04 ms** | **-49.3% (2.0×)** |
+| **MD** `indented-100.md` — `resolve_references` | 468.0 µs | **4.48 µs** | **-99.0% (104×)** |
+| **MD** `indented-100.md` — `md::to_html_template` | 649.3 µs | **519.5 µs** | **-20.0%** |
+| **MD** `indented-100.md` — **total load** | 1.18 ms | **599 µs** | **-49.3% (2.0×)** |
+| **HTML** `grid.html` / `static-200-rows.html` — `resolve_references` | 4.00 / 10.37 µs | **1.52 / 3.40 µs** | **-62% / -67%** |
+| **CSS** `menu.css` — `nesting_over_limit` / `parse_sheet` | 9.62 / 29.44 µs | **3.07 / 27.71 µs** | **-68.1% / -5.9%** |
+| **CSS** `selector_css` — `nesting_over_limit` / `parse_sheet` | 26.91 / 103.88 µs | **6.19 / 99.46 µs** | **-77.0% / -4.3%** |
+| **CSS** `large_css` — `nesting_over_limit` / `parse_sheet` | 99.38 / 343.38 µs | **26.51 / 329.72 µs** | **-73.3% / -4.0%** |
+| **CSS** Divan `css_parse` (`large_css`) — median & allocs | 452.3 µs (4,351 allocs) | **365.4 µs (2,206 allocs)** | **-19.2% time, -49.3% allocs** |
+
+#### Before vs. after — Runtime (`localized` & non-localized scenarios)
+
+| Metric | Baseline (`a7136b4`) | After Block 1 | After Block 2 | Δ (B1 → B2 / vs baseline) |
+|---|---:|---:|---:|---|
+| Divan `localized/120` | 799.3 µs | 597.0 µs | **566.6 µs** | -5.1% / **-29.1%** |
+| Divan `localized/600` | 3.358 ms | 2.427 ms | **2.284 ms** | -5.9% / **-32.0%** |
+| Divan `changing/600` | 1.529 ms | 1.006 ms | **974.8 µs** | -3.1% / **-36.2%** |
+| Hotpath `localized` — `l10n::localize` avg | 1.16 ms | 1.15 ms | **656.2 µs** | **-43.0% / -43.4%** |
+| Hotpath `localized` — `l10n::resolve_all` avg | 1.08 ms | 1.09 ms | **608.1 µs** | **-44.2% / -43.7%** |
+| Hotpath `localized` — `md::to_html` (99.7k calls) | 514 ns (48.9 ms) | 514 ns (51.0 ms) | **44 ns (4.43 ms)** | **-91.3% (11.7×)** |
+| Hotpath `big-document` — `l10n::localize` avg | 44.5 µs | 37.7 µs | **<4 µs** *(0 `resolve_all`)* | **-90%+** |
+| Hotpath `all-dirty` / `markdown` — `l10n::localize` avg | 27.0 / 37.3 µs | 23.4 / 34.0 µs | **3.80 / 2.61 µs** | **-84% / -92%** |
+| Hotpath-alloc `localized` — `md::to_html` (100f) | 804.9 MB (16.6 KB/call) | 804.9 MB | **2.7 MB (57 B/call, P95 47 B)** | **-99.7% (298×)** |
+| Hotpath-alloc `localized` — `l10n::resolve_all` (100f) | 172.6 MB | 172.6 MB | **32.7 MB** | **-81.1% (5.3×)** |
+| Hotpath-alloc `localized` — **tracked total (100f)** | 3.8 GB | 2.8 GB | **1.9 GB** | **-32% / -50.0%** |
+
+#### Verification
+- Added differential unit tests `md::tests::plain_paragraph_fast_path_matches_pulldown` (32 edge cases + 2,000 generated ASCII/Unicode/PUA strings) and `cascade::tests::nesting_fast_prescan_matches_cssparser_oracle` (21 edge cases + 3,000 generated adversarial CSS strings).
+- `RUSTFLAGS='-D warnings' cargo check --lib` (default, `text-input`, `svg`, `fuzzing`, `hotpath`) & `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps`: **pass**.
+- All unit, integration, property, stateful, `fuzzing`, and `text-input` tests: **pass (0 failed)**.
+- All 4 `testbench` twin equivalence checks (`reuse-vs-fresh`, `selectors-vs-fresh`, `restyle-vs-full`, `order-independence`): **pass (3 match, 0 mismatch)**.

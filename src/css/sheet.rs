@@ -199,9 +199,9 @@ impl<'i> DeclarationParser<'i> for Body {
         let start = input.position();
         let custom = name.starts_with("--");
         let lower = if custom {
-            String::new()
+            std::borrow::Cow::Borrowed("")
         } else {
-            name.to_ascii_lowercase()
+            super::lowercase_ascii(&name)
         };
         // One read: the keyword check and the property's own parser run on
         // the declaration's tokens. Only a value they refuse (one holding
@@ -229,7 +229,7 @@ impl<'i> DeclarationParser<'i> for Body {
                     })
                 } else if var {
                     Some(Declaration::Var {
-                        name: lower,
+                        name: lower.into_owned(),
                         value: Raw(text),
                         refs,
                     })

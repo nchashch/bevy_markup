@@ -89,6 +89,12 @@ impl<'a> From<&'a str> for Value<'a> {
     }
 }
 
+impl<'a> From<Cow<'a, str>> for Value<'a> {
+    fn from(text: Cow<'a, str>) -> Self {
+        Value::Str(text)
+    }
+}
+
 impl From<f64> for Value<'_> {
     fn from(value: f64) -> Self {
         Value::Num(Number::new(value))
@@ -101,9 +107,32 @@ impl From<i64> for Value<'_> {
     }
 }
 
+const SMALL_ARGS: usize = 4;
+
 /// Named arguments (a later `set` of a name replaces the earlier).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Args<'a>(BTreeMap<Cow<'a, str>, Value<'a>>);
+/// Stores up to [`SMALL_ARGS`] entries inline on the stack (zero heap
+/// allocations for typical calls) and spills to a `BTreeMap` beyond that so
+/// wide untrusted argument maps stay O(K log K).
+#[derive(Clone, Debug)]
+pub(crate) struct Args<'a>(ArgsInner<'a>);
+
+#[derive(Clone, Debug)]
+enum ArgsInner<'a> {
+    Small {
+        entries: [Option<(Cow<'a, str>, Value<'a>)>; SMALL_ARGS],
+        len: u8,
+    },
+    Map(Box<BTreeMap<Cow<'a, str>, Value<'a>>>),
+}
+
+impl Default for Args<'_> {
+    fn default() -> Self {
+        Args(ArgsInner::Small {
+            entries: [None, None, None, None],
+            len: 0,
+        })
+    }
+}
 
 impl<'a> Args<'a> {
     pub(crate) fn new() -> Self {
@@ -111,11 +140,53 @@ impl<'a> Args<'a> {
     }
 
     pub(crate) fn set(&mut self, name: impl Into<Cow<'a, str>>, value: impl Into<Value<'a>>) {
-        self.0.insert(name.into(), value.into());
+        let name = name.into();
+        let value = value.into();
+        match &mut self.0 {
+            ArgsInner::Small { entries, len } => {
+                let count = *len as usize;
+                for slot in &mut entries[..count] {
+                    if let Some((k, v)) = slot
+                        && k == &name
+                    {
+                        *v = value;
+                        return;
+                    }
+                }
+                if count < SMALL_ARGS {
+                    entries[count] = Some((name, value));
+                    *len += 1;
+                } else {
+                    let mut map = BTreeMap::new();
+                    for slot in entries.iter_mut() {
+                        if let Some((k, v)) = slot.take() {
+                            map.insert(k, v);
+                        }
+                    }
+                    map.insert(name, value);
+                    self.0 = ArgsInner::Map(Box::new(map));
+                }
+            }
+            ArgsInner::Map(map) => {
+                map.insert(name, value);
+            }
+        }
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<&Value<'a>> {
-        self.0.get(name)
+        match &self.0 {
+            ArgsInner::Small { entries, len } => {
+                for slot in &entries[..*len as usize] {
+                    if let Some((k, v)) = slot
+                        && k.as_ref() == name
+                    {
+                        return Some(v);
+                    }
+                }
+                None
+            }
+            ArgsInner::Map(map) => map.get(name),
+        }
     }
 }
 

@@ -63,9 +63,9 @@ proptest! {
     /// (string args injecting markup into translations).
     #[test]
     fn escape_then_decode_is_identity(s in MARKUP_TEXT) {
-        let escaped = escape_html(&s);
+        let escaped = escape_html(Cow::Borrowed(s.as_str()));
         prop_assert!(!escaped.contains(['<', '>', '"', '\'']), "{escaped:?}");
-        prop_assert_eq!(crate::template::decode_text(&escaped), s);
+        prop_assert_eq!(crate::template::decode_text(escaped.as_ref()), s.as_str());
     }
 
     /// JSON numbers stay Fluent numbers, so English plural selection

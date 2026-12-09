@@ -131,8 +131,8 @@ fn bounded_expr(expr: CalcExpr) -> CalcExpr {
 /// A dimension's value in its cascade unit, or `None` when `unit` isn't a
 /// length unit at all (then the value is invalid).
 pub(crate) fn length_unit(value: f32, unit: &str) -> Option<(f32, Unit)> {
-    let unit = unit.to_ascii_lowercase();
-    Some(match unit.as_str() {
+    let unit = super::lowercase_ascii(unit);
+    Some(match unit.as_ref() {
         "px" => (value, Unit::Px),
         "in" => (value * PX_PER_IN, Unit::Abs),
         "cm" => (value * PX_PER_CM, Unit::Abs),
@@ -205,7 +205,7 @@ impl Lp {
 /// Whether `name` names a CSS math function.
 pub(crate) fn is_math(name: &str) -> bool {
     matches!(
-        name.to_ascii_lowercase().as_str(),
+        super::lowercase_ascii(name).as_ref(),
         "calc"
             | "-webkit-calc"
             | "-moz-calc"
@@ -357,9 +357,10 @@ pub(crate) fn parse_time<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, f32> {
     }
 }
 
-/// An identifier, ASCII-lowercased.
-pub(crate) fn parse_ident<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, String> {
-    Ok(input.expect_ident()?.as_ref().to_ascii_lowercase())
+/// An identifier, ASCII-lowercased without heap allocation when already
+/// lowercase ASCII.
+pub(crate) fn parse_ident<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, super::LowerStr<'i>> {
+    Ok(super::LowerStr::from_cow_rc(input.expect_ident()?.clone()))
 }
 
 /// One of `keywords` (ASCII case-insensitive): its index.
@@ -368,10 +369,10 @@ pub(crate) fn parse_keyword<'i>(
     keywords: &[&str],
 ) -> Parsed<'i, usize> {
     let location = input.current_source_location();
-    let ident = parse_ident(input)?;
+    let ident = input.expect_ident()?;
     keywords
         .iter()
-        .position(|keyword| *keyword == ident)
+        .position(|keyword| ident.eq_ignore_ascii_case(keyword))
         .ok_or_else(|| location.new_custom_error(super::CssError::Invalid))
 }
 
@@ -402,7 +403,7 @@ pub(crate) fn parse_image<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Option<S
 }
 
 fn is_image_function(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
+    let name = super::lowercase_ascii(name);
     let name = name
         .strip_prefix("-webkit-")
         .or_else(|| name.strip_prefix("-moz-"))
@@ -466,7 +467,7 @@ enum Leaf {
 /// A dimension that isn't a length: an angle in degrees or a time in
 /// seconds.
 fn other_unit(value: f32, unit: &str) -> Option<Leaf> {
-    Some(match unit.to_ascii_lowercase().as_str() {
+    Some(match super::lowercase_ascii(unit).as_ref() {
         "deg" => Leaf::Angle(value),
         "grad" => Leaf::Angle(value * 0.9),
         "rad" => Leaf::Angle(value.to_degrees()),
@@ -489,8 +490,8 @@ fn math_function<'i>(
         return invalid(input);
     }
     take_calc_node(input, budget)?;
-    let name = name.to_ascii_lowercase();
-    input.parse_nested_block(|args| match name.as_str() {
+    let name = super::lowercase_ascii(name);
+    input.parse_nested_block(|args| match name.as_ref() {
         "calc" | "-webkit-calc" | "-moz-calc" => {
             let sum = parse_sum(args, depth + 1, budget)?;
             args.expect_exhausted()?;
@@ -605,7 +606,7 @@ fn parse_math_value<'i>(
                 None => return error(),
             },
         },
-        Token::Ident(ident) => match ident.to_ascii_lowercase().as_str() {
+        Token::Ident(ident) => match super::lowercase_ascii(&ident).as_ref() {
             "e" => Leaf::Number(std::f32::consts::E),
             "pi" => Leaf::Number(std::f32::consts::PI),
             // `infinity`, `-infinity` and `NaN` are refused: no value

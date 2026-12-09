@@ -4293,3 +4293,62 @@ fn argument_reads_are_the_union() {
     let sheet = owned_sheet(":is(:hover, :focus) { color: #00ff00 }");
     assert!(HtmlStyles::from_sheet(&sheet).pseudo_reactive(&element("p", None, &[]), &[], &state));
 }
+
+/// The fast byte pre-scan in `nesting_over_limit` agrees bit-for-bit with the
+/// full `cssparser` oracle across strings, comments, escapes, `url(...)`,
+/// mismatched closers, boundary depths, and generated adversarial inputs.
+#[test]
+fn nesting_fast_prescan_matches_cssparser_oracle() {
+    let cases = [
+        "",
+        "p { color: red; width: calc(100% - 16px); }",
+        "a { background: url(icons/a.png); font-family: \"Fira Sans\"; /* (hi) */ }",
+        "(((((((\"\"((",
+        "(((((((\")))))\"(((",
+        "(((((((/* ))))) */(((",
+        "(((((((((",
+        "(((((((())))))))",
+        "((((((((()))))))))",
+        "url(a/*b) (((((((((",
+        "url(a/b) ((((((((",
+        "foo-url(a/*b) (((((((((",
+        "a { content: \"unclosed; (((((((((",
+        "a { /* unclosed (((((((((",
+        "a { content: \"a\\\"b\"; ((((((((( }",
+        "{ ) } (((((((((",
+        "(((((((\\)(((",
+        &format!("{}{}", "{".repeat(32), "}".repeat(32)),
+        &format!("{}{}", "{".repeat(33), "}".repeat(33)),
+        &format!("a {{ width: {}1px{} }}", "calc(".repeat(8), ")".repeat(8)),
+        &format!("a {{ width: {}1px{} }}", "calc(".repeat(9), ")".repeat(9)),
+    ];
+    for case in cases {
+        assert_eq!(
+            nesting_over_limit(case),
+            nesting_over_limit_cssparser(case),
+            "mismatch on {case:?}"
+        );
+    }
+    let tokens = [
+        "(", ")", "[", "]", "{", "}", "\"", "'", "/*", "*/", "\\", "url(", "foo-url(", "\n",
+        "a", " ", "1px", "calc(",
+    ];
+    let mut seed = 0xdead_beef_cafe_babeu64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed
+    };
+    for _ in 0..3000 {
+        let len = (next() as usize) % 40;
+        let mut s = String::new();
+        for _ in 0..len {
+            let idx = (next() as usize) % tokens.len();
+            s.push_str(tokens[idx]);
+        }
+        assert_eq!(
+            nesting_over_limit(&s),
+            nesting_over_limit_cssparser(&s),
+            "mismatch on generated {s:?}"
+        );
+    }
+}

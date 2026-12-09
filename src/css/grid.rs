@@ -140,11 +140,11 @@ pub(crate) struct GridTemplate {
 /// `default` (and, in grid, `span` and `auto`).
 fn custom_ident<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, String> {
     let location = input.current_source_location();
-    let ident = input.expect_ident()?.as_ref().to_owned();
-    match ident.to_ascii_lowercase().as_str() {
+    let ident = input.expect_ident()?;
+    match super::lowercase_ascii(ident).as_ref() {
         "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default" | "span"
         | "auto" => Err(location.new_custom_error(CssError::Invalid)),
-        _ => Ok(ident),
+        _ => Ok(ident.as_ref().to_owned()),
     }
 }
 
@@ -185,7 +185,7 @@ fn track_breadth<'i>(input: &mut Parser<'i, '_>, flex: bool) -> Parsed<'i, Track
         return Ok(TrackBreadth::Flex(super::value::bounded(fr)));
     }
     let location = input.current_source_location();
-    match input.expect_ident()?.to_ascii_lowercase().as_str() {
+    match super::lowercase_ascii(input.expect_ident()?).as_ref() {
         "auto" => Ok(TrackBreadth::Auto),
         "min-content" => Ok(TrackBreadth::MinContent),
         "max-content" => Ok(TrackBreadth::MaxContent),
@@ -199,7 +199,7 @@ pub(crate) fn track_size<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, TrackSize
         return Ok(TrackSize::TrackBreadth(breadth));
     }
     let location = input.current_source_location();
-    let name = input.expect_function()?.to_ascii_lowercase();
+    let name = super::LowerStr::from_cow_rc(input.expect_function()?.clone());
     match name.as_str() {
         "minmax" => input.parse_nested_block(|args| {
             let min = track_breadth(args, false)?;
@@ -227,7 +227,7 @@ fn track_repeat<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, TrackRepeat> {
             RepeatCount::Number(n)
         } else {
             let location = args.current_source_location();
-            match args.expect_ident()?.to_ascii_lowercase().as_str() {
+            match super::lowercase_ascii(args.expect_ident()?).as_ref() {
                 "auto-fill" => RepeatCount::AutoFill,
                 "auto-fit" => RepeatCount::AutoFit,
                 _ => return Err(location.new_custom_error(CssError::Invalid)),

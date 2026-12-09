@@ -75,12 +75,80 @@ fn options_for(text: &str) -> Options {
     }
 }
 
+/// Whether `source` is a single-line plain paragraph that CommonMark + GFM +
+/// footnotes renders verbatim as `<p class="markdown">{source}</p>\n` with no
+/// Markdown parsing or HTML escaping.
+fn is_plain_paragraph(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    let last = *bytes.last().unwrap();
+    if matches!(
+        first,
+        b' ' | b'\t'
+            | b'#'
+            | b'-'
+            | b'+'
+            | b'*'
+            | b'>'
+            | b'='
+            | b'~'
+            | b'`'
+            | b'['
+            | b'|'
+            | b'<'
+    ) || matches!(last, b' ' | b'\t')
+    {
+        return false;
+    }
+    // Ordered list marker: leading ASCII digits followed by `.` or `)`.
+    if first.is_ascii_digit() {
+        let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+        if matches!(bytes.get(digits), Some(b'.' | b')')) {
+            return false;
+        }
+    }
+    for &b in bytes {
+        if b < 0x20
+            || b == 0x7f
+            || matches!(
+                b,
+                b'\\'
+                    | b'*'
+                    | b'_'
+                    | b'`'
+                    | b'['
+                    | b']'
+                    | b'<'
+                    | b'>'
+                    | b'&'
+                    | b'"'
+                    | b'~'
+                    | b'|'
+                    | b'!'
+                    | b'^'
+            )
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Converts Markdown `source` to the HTML `tl` parses. Not a round trip:
 /// the output is one `<p>` per paragraph etc., which the walk reads
 /// transparently (a `<p>` inside a translated block's fragment becomes
 /// plain runs).
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn to_html(source: &str) -> String {
+    if is_plain_paragraph(source) {
+        let mut out = String::with_capacity(source.len() + 26);
+        out.push_str("\n<p class=\"markdown\">");
+        out.push_str(source);
+        out.push_str("</p>\n");
+        return out;
+    }
     convert(source, false)
 }
 
@@ -93,6 +161,12 @@ pub(crate) fn to_html(source: &str) -> String {
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn to_html_template(source: &str) -> String {
     convert(&separate_statements(&dedent_blocks(source).0), true)
+}
+
+/// Converts already-dedented and statement-separated Markdown template text
+/// produced by [`template_code_ranges_and_prepared`].
+pub(crate) fn convert_prepared_template(separated: &str) -> String {
+    convert(separated, true)
 }
 
 /// The byte ranges of `text` that pulldown renders as code: inline code
@@ -115,16 +189,25 @@ fn code_ranges(text: &str) -> Vec<Range<usize>> {
 /// conversion actually parses (after [`dedent_blocks`] and
 /// [`separate_statements`], which change indentation and blank lines)
 /// and mapped back to `source` offsets.
+#[cfg(test)]
 pub(crate) fn template_code_ranges(source: &str) -> Vec<Range<usize>> {
+    template_code_ranges_and_prepared(source).0
+}
+
+/// [`template_code_ranges`], also returning the dedented, statement-separated
+/// text so the loader can convert it directly when `resolve_references` leaves
+/// `source` unchanged.
+pub(crate) fn template_code_ranges_and_prepared(source: &str) -> (Vec<Range<usize>>, String) {
     let (dedented, lines) = dedent_blocks(source);
     let (separated, inserted) = separate_statements_mapped(&dedented);
     // `inserted` holds the separated text's offsets of the added newlines.
     let to_source =
         |at: usize| dedented_to_source(&lines, at - inserted.partition_point(|&added| added < at));
-    code_ranges(&separated)
+    let ranges = code_ranges(&separated)
         .into_iter()
         .map(|range| to_source(range.start)..to_source(range.end))
-        .collect()
+        .collect();
+    (ranges, separated)
 }
 
 /// Block bodies nested deeper than this keep their indentation: each
@@ -356,6 +439,25 @@ fn dedented_to_source(map: &[LineMap], at: usize) -> usize {
 /// `lines`, dedents each body segment, and recurses into it.
 fn dedent_level(lines: &mut [DedentLine<'_>], depth: usize) {
     if depth > MAX_DEDENT_DEPTH {
+        return;
+    }
+    // Skip rendering and pulldown's `code_ranges` pass altogether when this
+    // slice has no own-line opener and closer (every leaf body hits this).
+    let (mut has_open, mut has_close) = (false, false);
+    for line in lines.iter() {
+        if line.blank() {
+            continue;
+        }
+        match block_tag(line.text) {
+            Some(BlockTag::Open(_)) => has_open = true,
+            Some(BlockTag::Close(_)) => has_close = true,
+            _ => {}
+        }
+        if has_open && has_close {
+            break;
+        }
+    }
+    if !has_open || !has_close {
         return;
     }
     // The level as Markdown reads it, to tell code from structure.
@@ -591,10 +693,35 @@ fn convert(source: &str, tera: bool) -> String {
         parser,
         pending: None,
     };
-    let mut events: Vec<Event<'_>> = marked.collect();
-    decode_code_entities(&mut events);
-    let events = if tera { rewrite(events) } else { events };
-    pulldown_cmark::html::push_html(&mut html, &mut events.into_iter());
+    if tera {
+        let mut events: Vec<Event<'_>> = marked.collect();
+        decode_code_entities(&mut events);
+        let events = rewrite(events);
+        pulldown_cmark::html::push_html(&mut html, events.into_iter());
+    } else {
+        let mut code_block = false;
+        let stream = marked.map(|mut event| {
+            match &mut event {
+                Event::Start(Tag::CodeBlock(_)) => code_block = true,
+                Event::End(TagEnd::CodeBlock) => code_block = false,
+                Event::Code(code) => {
+                    if let std::borrow::Cow::Owned(decoded) = crate::template::decode_text(&**code)
+                    {
+                        *code = decoded.into();
+                    }
+                }
+                Event::Text(text) if code_block => {
+                    if let std::borrow::Cow::Owned(decoded) = crate::template::decode_text(&**text)
+                    {
+                        *text = decoded.into();
+                    }
+                }
+                _ => {}
+            }
+            event
+        });
+        pulldown_cmark::html::push_html(&mut html, stream);
+    }
     inject_class(&html)
 }
 

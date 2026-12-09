@@ -38,6 +38,65 @@ pub(crate) fn invalid<'i, T>(input: &Parser<'i, '_>) -> Parsed<'i, T> {
     Err(input.new_custom_error(CssError::Invalid))
 }
 
+/// ASCII-lowercases `s`, borrowing without allocation when no ASCII uppercase
+/// byte is present (the common case in stylesheets).
+pub(crate) fn lowercase_ascii(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
+/// An ASCII-lowercased token string: wraps a `CowRcStr<'i>` with zero heap
+/// allocation when already lowercase ASCII.
+pub(crate) enum LowerStr<'i> {
+    Same(cssparser::CowRcStr<'i>),
+    Lower(String),
+}
+
+impl<'i> LowerStr<'i> {
+    pub(crate) fn from_cow_rc(s: cssparser::CowRcStr<'i>) -> Self {
+        if s.bytes().any(|b| b.is_ascii_uppercase()) {
+            LowerStr::Lower(s.to_ascii_lowercase())
+        } else {
+            LowerStr::Same(s)
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            LowerStr::Same(s) => s.as_ref(),
+            LowerStr::Lower(s) => s.as_str(),
+        }
+    }
+}
+
+impl std::ops::Deref for LowerStr<'_> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl<'i> From<&'i str> for LowerStr<'i> {
+    fn from(s: &'i str) -> Self {
+        LowerStr::Same(cssparser::CowRcStr::from(s))
+    }
+}
+
+impl PartialEq<str> for LowerStr<'_> {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for LowerStr<'_> {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
 /// A readable message for a parse error, with its position (the sheet
 /// loader's error text).
 pub(crate) fn describe(error: &Error<'_>) -> String {

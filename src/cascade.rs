@@ -1984,6 +1984,134 @@ pub(crate) const MAX_CSS_PAREN_NESTING: usize = 8;
 /// A rejected text is dropped — the sheet fails, the attribute or
 /// declaration is dropped — the same outcome as unparseable CSS.
 pub(crate) fn nesting_over_limit(text: &str) -> bool {
+    if nesting_fast_safe(text) {
+        return false;
+    }
+    nesting_over_limit_cssparser(text)
+}
+
+/// Fast single-pass byte pre-scan that returns `true` only when `text` is
+/// mathematically guaranteed to stay within `MAX_CSS_PAREN_NESTING` and
+/// `MAX_CSS_NESTING` under `cssparser`. Any escape, unclosed string/comment,
+/// ambiguous `url(...)`, mismatched closer, or depth above either limit bails
+/// out (`false`) to the exact `cssparser` walk (`nesting_over_limit_cssparser`).
+fn nesting_fast_safe(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut stack = [0u8; MAX_CSS_NESTING];
+    let mut blocks = 0usize;
+    let mut parens = 0usize;
+    let mut i = 0usize;
+    while i < len {
+        match bytes[i] {
+            b'\\' => return false,
+            quote @ (b'"' | b'\'') => {
+                i += 1;
+                loop {
+                    if i >= len {
+                        return false;
+                    }
+                    match bytes[i] {
+                        b if b == quote => {
+                            i += 1;
+                            break;
+                        }
+                        b'\\' | b'\n' | b'\r' | 0x0c => return false,
+                        _ => i += 1,
+                    }
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                let mut closed = false;
+                while i + 1 < len {
+                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        i += 2;
+                        closed = true;
+                        break;
+                    }
+                    i += 1;
+                }
+                if !closed {
+                    return false;
+                }
+            }
+            b'(' => {
+                // Unquoted `url(...)` does not treat `/*` or quotes like
+                // normal tokens: check it explicitly and bail on anything
+                // ambiguous.
+                if i >= 3 && bytes[i - 3..i].eq_ignore_ascii_case(b"url") {
+                    let mut j = i + 1;
+                    while j < len && matches!(bytes[j], b' ' | b'\t' | b'\n' | b'\r' | 0x0c) {
+                        j += 1;
+                    }
+                    if j >= len {
+                        return false;
+                    }
+                    if bytes[j] != b'"' && bytes[j] != b'\'' {
+                        if parens + 1 > MAX_CSS_PAREN_NESTING || blocks + 1 > MAX_CSS_NESTING {
+                            return false;
+                        }
+                        loop {
+                            if j >= len {
+                                return false;
+                            }
+                            match bytes[j] {
+                                b')' => {
+                                    i = j + 1;
+                                    break;
+                                }
+                                b'"' | b'\'' | b'\\' | b'(' | b'[' | b'{' | b']' | b'}' => {
+                                    return false;
+                                }
+                                b'/' if bytes.get(j + 1) == Some(&b'*') => return false,
+                                _ => j += 1,
+                            }
+                        }
+                        continue;
+                    }
+                }
+                if parens >= MAX_CSS_PAREN_NESTING || blocks >= MAX_CSS_NESTING {
+                    return false;
+                }
+                stack[blocks] = b')';
+                blocks += 1;
+                parens += 1;
+                i += 1;
+            }
+            b'[' => {
+                if blocks >= MAX_CSS_NESTING {
+                    return false;
+                }
+                stack[blocks] = b']';
+                blocks += 1;
+                i += 1;
+            }
+            b'{' => {
+                if blocks >= MAX_CSS_NESTING {
+                    return false;
+                }
+                stack[blocks] = b'}';
+                blocks += 1;
+                i += 1;
+            }
+            close @ (b')' | b']' | b'}') => {
+                if blocks == 0 || stack[blocks - 1] != close {
+                    return false;
+                }
+                blocks -= 1;
+                if close == b')' {
+                    parens -= 1;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    true
+}
+
+fn nesting_over_limit_cssparser(text: &str) -> bool {
     use cssparser::{ParseError, Parser, ParserInput, Token};
     /// The rest of this block level: `true` once a count passes its
     /// limit. `parens`/`blocks`: the blocks open around this level.

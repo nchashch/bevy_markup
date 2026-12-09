@@ -972,10 +972,12 @@ fn with_overflow<'i, T>(
     allow_left_right: bool,
     position: impl Fn(&str) -> Option<T>,
 ) -> Parsed<'i, Option<T>> {
+    let next;
     let word = if word == "safe" || word == "unsafe" {
-        parse_ident(input)?
+        next = parse_ident(input)?;
+        next.as_str()
     } else {
-        word.to_owned()
+        word
     };
     if let Some(value) = position(&word) {
         return Ok(Some(value));
@@ -1727,7 +1729,7 @@ fn easing<'i>(input: &mut Parser<'i, '_>) -> Parsed<'i, Easing> {
         return Ok(curve);
     }
     let location = input.current_source_location();
-    let name = input.expect_function()?.to_ascii_lowercase();
+    let name = super::LowerStr::from_cow_rc(input.expect_function()?.clone());
     match name.as_str() {
         "cubic-bezier" => input.parse_nested_block(|args| {
             let x1 = parse_number(args)?;
