@@ -1218,3 +1218,112 @@ fn scrolled_unkeyed_windowed_list_keeps_visible_entities_across_above_band_churn
         }
     }
 }
+
+/// Regression: in a windowed UI where rows live inside a container (like
+/// `selector-list`'s `<section class="list">`), churning different numbers of
+/// below-band rows splits and merges the tail spacer so the container's child
+/// count fluctuates every frame. Reconciling the container in place (instead
+/// of replacing it on child-count mismatch) must keep the container and every
+/// visible row entity alive even at scroll 0 with no hover.
+#[test]
+fn windowed_container_keeps_visible_children_when_below_band_count_changes() {
+    let rows: String = (0..60)
+        .map(|i| {
+            let val = match i {
+                30 => "{{ a }}",
+                40 => "{{ b }}",
+                50 => "{{ c }}",
+                _ => "steady",
+            };
+            format!(
+                "<div class=\"item\" id=\"row-{i}\"><p class=\"k\">row {i}</p><p class=\"v\">{val}</p></div>"
+            )
+        })
+        .collect();
+    let page = format!("<section class=\"list\" id=\"list\">{rows}</section>");
+    let css = "\
+        html { flex-direction: column; gap: 2px; color: #dfe6ee; }
+        .item { flex-direction: row; gap: 8px; padding: 1px 4px; border-width: 1px; border-color: #2c3542; }
+    ";
+    let files = [("page.html", page.as_str()), ("style.css", css)];
+    let mut ui = TestUi::with_layout("windowed-container-churn", &files, UVec2::new(300, 200))
+        .stylesheet("style.css")
+        .spawn(
+            "page.html",
+            TemplateContext::new()
+                .with("a", &0)
+                .with("b", &0)
+                .with("c", &0),
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(200.0),
+                flex_direction: FlexDirection::Column,
+                overflow: Overflow {
+                    x: OverflowAxis::Visible,
+                    y: OverflowAxis::Scroll,
+                },
+                ..default()
+            },
+        );
+    let root = ui.root();
+    ui.world_mut()
+        .entity_mut(root)
+        .insert((ScrollPosition::default(), HtmlWindowed::default()));
+    ui.settle();
+    ui.update(6);
+
+    let list_before = {
+        let world = ui.world_mut();
+        let mut q = world.query::<(Entity, &HtmlElement)>();
+        q.iter(world)
+            .find(|(_, el)| el.id.as_deref() == Some("list"))
+            .map(|(entity, _)| entity)
+            .expect("<section id=\"list\">")
+    };
+    let visible_before: Vec<(Entity, String)> = {
+        let world = ui.world_mut();
+        let mut q = world.query::<(Entity, &HtmlElement)>();
+        let items: Vec<(Entity, String)> = q
+            .iter(world)
+            .filter_map(|(e, el)| {
+                el.id
+                    .as_ref()
+                    .filter(|id| id.starts_with("row-"))
+                    .map(|id| (e, id.clone()))
+            })
+            .collect();
+        items
+            .into_iter()
+            .filter(|(e, _)| {
+                node_rect(world, *e).is_some_and(|r| r.max.y > 0.0 && r.min.y < 200.0)
+            })
+            .collect()
+    };
+    assert!(
+        !visible_before.is_empty(),
+        "expected visible rows inside <section id=\"list\"> at scroll 0"
+    );
+
+    // Fluctuate the count of below-band dirty rows (1 → 3 → 2 → 0) so the
+    // container's child count changes on every step as the tail spacer splits.
+    for (step, (a, b, c)) in [(1, 0, 0), (2, 1, 1), (2, 2, 2), (2, 2, 2)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut ctx = ui.world_mut().get_mut::<TemplateContext>(root).unwrap();
+        ctx.insert("a", &a);
+        ctx.insert("b", &b);
+        ctx.insert("c", &c);
+        ui.update(2);
+        assert!(
+            ui.world_mut().get_entity(list_before).is_ok(),
+            "step={step}: <section id=\"list\"> was despawned when below-band child count changed"
+        );
+        for &(entity, ref id) in &visible_before {
+            assert!(
+                ui.world_mut().get_entity(entity).is_ok(),
+                "step={step}: visible row #{id} ({entity:?}) was despawned by below-band churn"
+            );
+        }
+    }
+}

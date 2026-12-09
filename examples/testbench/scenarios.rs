@@ -432,7 +432,7 @@ const TEXT_FEATURES_CSS: &str = "\
 ";
 
 /// The tile the text-features panel repeats (the examples' seal).
-const TILE_PNG: &[u8] = include_bytes!("../assets/shared/cat.png");
+const TILE_PNG: &[u8] = include_bytes!("../assets/shared/frame.png");
 
 /// An order-independent sheet over rows that differ only in what the
 /// selectors read (`data-*`, a class): every row's style depends on the

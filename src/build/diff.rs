@@ -562,31 +562,6 @@ pub(super) fn update_children(
                             }
                         }
                         (spec, _) => {
-                            // ADR 0031: a windowed band's container children
-                            // move as it scrolls, so replace count-mismatched
-                            // containers. Text blocks reconcile their own
-                            // `TextSpan` children inside `update_spec` (keeping
-                            // the block entity and its `PseudoState`).
-                            if windowed && spec.spec().text.is_none() {
-                                let child_owned = tree
-                                    .get(child)
-                                    .ok()
-                                    .and_then(|(children, ..)| children)
-                                    .map_or(0, |children| {
-                                        children
-                                            .iter()
-                                            .filter(|&grand| !is_kept_child(tree, grand))
-                                            .count()
-                                    });
-                                if child_owned != spec.spec().children.len() {
-                                    materialize(&mut in_place, idx, &mut desired, &mut kept);
-                                    let id =
-                                        spawn_spec(commands, parent, spec.spec(), root, connected);
-                                    desired.push(id);
-                                    spawned = true;
-                                    continue;
-                                }
-                            }
                             let (spawned_spans, children) =
                                 update_spec(commands, child, spec.spec(), tree);
                             spawned |= spawned_spans;
