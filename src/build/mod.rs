@@ -33,10 +33,10 @@ use crate::template::HtmlTemplate;
 
 pub(crate) use layout_passes::{promote_auto_scroll, resolve_calc, size_images};
 pub use skeleton::Skeleton;
-#[cfg(feature = "fuzzing")]
-pub(crate) use style::{BoxStyle, root_style};
 #[cfg(feature = "svg")]
 pub(crate) use style::CssFrame;
+#[cfg(feature = "fuzzing")]
+pub(crate) use style::{BoxStyle, root_style};
 pub(crate) use style::{CssRoot, Styler, element_tag};
 pub(crate) use transitions::advance_transitions;
 pub(crate) use window::measure_window_heights;
@@ -522,7 +522,11 @@ pub(crate) fn build_html_ui(
             inline_svgs: None,
             font_sizes: Some(&font_budget),
         }
-        .style_from_declared(&root_el, &super::build::style::Style::default(), &root_declared);
+        .style_from_declared(
+            &root_el,
+            &super::build::style::Style::default(),
+            &root_declared,
+        );
         let template = match (&*rendered, ui) {
             (RenderedHtml::Ready(_), HtmlUi(template)) => templates
                 .get(template)

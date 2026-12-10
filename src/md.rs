@@ -86,18 +86,7 @@ fn is_plain_paragraph(source: &str) -> bool {
     let last = *bytes.last().unwrap();
     if matches!(
         first,
-        b' ' | b'\t'
-            | b'#'
-            | b'-'
-            | b'+'
-            | b'*'
-            | b'>'
-            | b'='
-            | b'~'
-            | b'`'
-            | b'['
-            | b'|'
-            | b'<'
+        b' ' | b'\t' | b'#' | b'-' | b'+' | b'*' | b'>' | b'=' | b'~' | b'`' | b'[' | b'|' | b'<'
     ) || matches!(last, b' ' | b'\t')
     {
         return false;

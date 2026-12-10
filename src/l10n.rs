@@ -579,7 +579,11 @@ fn substitute(entry: &MarkdownEntry, text: &str) -> Option<String> {
         if value.is_ascii() || !value.contains(['\u{2068}', '\u{2069}']) {
             out.push_str(value);
         } else {
-            out.extend(value.chars().filter(|c| !matches!(c, '\u{2068}' | '\u{2069}')));
+            out.extend(
+                value
+                    .chars()
+                    .filter(|c| !matches!(c, '\u{2068}' | '\u{2069}')),
+            );
         }
         html_rest = &html_rest[at + tag.len()..];
     }
@@ -803,7 +807,10 @@ fn parse_args<'a>(json: &'a str, inert: bool) -> Result<Args<'a>, String> {
 
     impl<'de> DeserializeSeed<'de> for ValueSeed<'_> {
         type Value = FtlValue<'de>;
-        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        fn deserialize<D: serde::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
             deserializer.deserialize_any(self)
         }
     }
@@ -811,7 +818,11 @@ fn parse_args<'a>(json: &'a str, inert: bool) -> Result<Args<'a>, String> {
     impl<'de> Visitor<'de> for ValueSeed<'_> {
         type Value = FtlValue<'de>;
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            write!(f, "`{}`: only numbers, strings and bools are supported", self.key)
+            write!(
+                f,
+                "`{}`: only numbers, strings and bools are supported",
+                self.key
+            )
         }
         fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
             Ok(FtlValue::from(v as f64))
@@ -832,7 +843,10 @@ fn parse_args<'a>(json: &'a str, inert: bool) -> Result<Args<'a>, String> {
             Ok(FtlValue::from(escape_arg(Cow::Borrowed(v), self.inert)))
         }
         fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
-            Ok(FtlValue::from(escape_arg(Cow::Owned(v.to_owned()), self.inert)))
+            Ok(FtlValue::from(escape_arg(
+                Cow::Owned(v.to_owned()),
+                self.inert,
+            )))
         }
         fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
             Ok(FtlValue::from(escape_arg(Cow::Owned(v), self.inert)))

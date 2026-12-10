@@ -841,9 +841,8 @@ impl<'a> Evaluator<'a> {
                 }
                 cursor = frame.parent;
             }
-            found.ok_or_else(|| {
-                TemplateError::undefined(format!("unknown macro `{macro_name}`"))
-            })?
+            found
+                .ok_or_else(|| TemplateError::undefined(format!("unknown macro `{macro_name}`")))?
         };
         let tpl = self.get_template(target, "imported")?;
         let def = tpl.macros.get(orig).ok_or_else(|| match namespace {

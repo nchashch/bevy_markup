@@ -4330,12 +4330,14 @@ fn nesting_fast_prescan_matches_cssparser_oracle() {
         );
     }
     let tokens = [
-        "(", ")", "[", "]", "{", "}", "\"", "'", "/*", "*/", "\\", "url(", "foo-url(", "\n",
-        "a", " ", "1px", "calc(",
+        "(", ")", "[", "]", "{", "}", "\"", "'", "/*", "*/", "\\", "url(", "foo-url(", "\n", "a",
+        " ", "1px", "calc(",
     ];
     let mut seed = 0xdead_beef_cafe_babeu64;
     let mut next = || {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         seed
     };
     for _ in 0..3000 {

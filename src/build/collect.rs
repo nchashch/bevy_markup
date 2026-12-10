@@ -1223,8 +1223,7 @@ fn collect_node(
                             && matches!(
                                 child.get(ctx.parser),
                                 Some(tl::Node::Tag(tag)) if tag.name().as_utf8_str() == *"li"
-                            )
-                        {
+                            ) {
                             let current = li_count;
                             li_count -= 1;
                             Some(current)

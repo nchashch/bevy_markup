@@ -985,7 +985,9 @@ fn plain_paragraph_fast_path_matches_pulldown() {
         .collect();
     let mut seed = 0x1234_5678_9abc_def0u64;
     let mut next = || {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         seed
     };
     for _ in 0..2000 {

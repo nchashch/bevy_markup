@@ -1144,9 +1144,7 @@ fn scrolled_unkeyed_windowed_list_keeps_visible_entities_across_above_band_churn
                 5 => "{{ c }}",
                 _ => "steady",
             };
-            format!(
-                "<h2>row {i}</h2><ul><li>value <strong>{val}</strong></li><li>id {i}</li></ul>"
-            )
+            format!("<h2>row {i}</h2><ul><li>value <strong>{val}</strong></li><li>id {i}</li></ul>")
         }))
         .collect();
     let css = "html { flex-direction: column; gap: 2px; color: #dfe6ee; }";
@@ -1190,9 +1188,7 @@ fn scrolled_unkeyed_windowed_list_keeps_visible_entities_across_above_band_churn
             .collect();
         items
             .into_iter()
-            .filter(|(e, _)| {
-                node_rect(world, *e).is_some_and(|r| r.max.y > 0.0 && r.min.y < 200.0)
-            })
+            .filter(|(e, _)| node_rect(world, *e).is_some_and(|r| r.max.y > 0.0 && r.min.y < 200.0))
             .collect()
     };
     let before = visible_entities(&mut ui);
@@ -1294,9 +1290,7 @@ fn windowed_container_keeps_visible_children_when_below_band_count_changes() {
             .collect();
         items
             .into_iter()
-            .filter(|(e, _)| {
-                node_rect(world, *e).is_some_and(|r| r.max.y > 0.0 && r.min.y < 200.0)
-            })
+            .filter(|(e, _)| node_rect(world, *e).is_some_and(|r| r.max.y > 0.0 && r.min.y < 200.0))
             .collect()
     };
     assert!(

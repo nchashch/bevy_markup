@@ -237,12 +237,7 @@ pub(super) fn pair_trees_into(
         }
     }
     if reads.sibling_dependent() {
-        let change = sibling_change(
-            old.parser(),
-            old_children,
-            fresh.parser(),
-            fresh_children,
-        );
+        let change = sibling_change(old.parser(), old_children, fresh.parser(), fresh_children);
         unclean_siblings(old.parser(), old_children, &change, clean, reads);
     }
 }
@@ -531,8 +526,10 @@ fn pair_node(
                         break 'pair false;
                     }
                     let (old_children, fresh_children) = (old_tag.children(), fresh_tag.children());
-                    let (old_children, fresh_children) =
-                        (old_children.top().as_slice(), fresh_children.top().as_slice());
+                    let (old_children, fresh_children) = (
+                        old_children.top().as_slice(),
+                        fresh_children.top().as_slice(),
+                    );
                     if depth + 1 >= MAX_DOM_DEPTH {
                         break 'pair false;
                     }

@@ -440,9 +440,7 @@ pub(super) fn update_children(
                     }
                 }
                 for spec in specs {
-                    if has_ids
-                        && spec_id(spec).is_some_and(|id| counts.get(id) == Some(&(1, 1)))
-                    {
+                    if has_ids && spec_id(spec).is_some_and(|id| counts.get(id) == Some(&(1, 1))) {
                         continue;
                     }
                     // Exclude translation fragments (`window_key` is `None` inside
@@ -610,7 +608,11 @@ pub(super) fn update_children(
         mut desired,
     } in levels.into_iter().rev()
     {
-        for &stale in owned.as_slice().iter().filter(|child| !kept.contains(*child)) {
+        for &stale in owned
+            .as_slice()
+            .iter()
+            .filter(|child| !kept.contains(*child))
+        {
             commands.entity(stale).despawn();
         }
         let order_changed = if nested.is_empty() {
