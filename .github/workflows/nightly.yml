@@ -280,7 +280,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install age (artifact encryption)
-        run: sudo apt-get install -y --no-install-recommends age
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends age
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.BEVY_MARKUP_NIGHTLY }}
@@ -397,7 +399,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install age (artifact encryption)
-        run: sudo apt-get install -y --no-install-recommends age
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends age
       - name: Install the honggfuzz build dependencies
         if: matrix.driver == 'honggfuzz'
         run: |
