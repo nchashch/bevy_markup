@@ -238,7 +238,8 @@ testing/
                    and one over `MAX_STYLE_BYTES` refuses the document; an `id` over
                    `MAX_ID_BYTES` 1024 refuses it (`IdTooLong`), and `reference_targets` drops
                    candidates longer than the longest id and shares one terminator search
-                   between the `url(` fragments it runs through (linear, bug_0269); shape
+                   between the `url(` fragments it runs through (linear, bug_0269); an
+                   `href`'s id also runs to the next space, as usvg reads it (bug_0277); shape
                    radii resolve like usvg's `convert_length` (`em` against the inherited
                    font-size, `%` against the inherited viewport). One unit ≈ 60 ns of release
                    conversion (ADR 0040 §3)

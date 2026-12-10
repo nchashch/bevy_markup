@@ -867,7 +867,8 @@ fn whole(n: f64) -> f64 {
 
 /// Adds the ids `value` may reference: a value that is `#id` (an `href`),
 /// and every `url(#id)` in it (quoted or not; `url(` in any case), each
-/// running to the next `)`, quote or whitespace. Candidates longer than
+/// running to the next `)`, quote or whitespace — and an `href`'s id also
+/// to the next space, as usvg reads it (bug_0277). Candidates longer than
 /// `longest_id` (the document's longest `id`) can name no element and are
 /// left out. Linear in `value` (bug_0269): occurrences between the same
 /// two terminators share one search for the terminator.
@@ -896,6 +897,19 @@ pub(crate) fn reference_targets<'a>(value: &'a str, longest_id: usize, targets: 
     let leading = value.len() - value.trim_start().len();
     if bytes.get(leading) == Some(&b'#') {
         push(leading + 1, targets);
+        // usvg resolves an `href` with svgtypes' IRI, whose id runs to the
+        // next space: quotes, `)` and other whitespace belong to it
+        // (bug_0277). Both candidates are kept: an extra one only adds an
+        // edge.
+        let start = leading + 1;
+        let end = bytes[start..]
+            .iter()
+            .position(|&b| b == b' ')
+            .map_or(bytes.len(), |at| start + at);
+        let exact = &value[start..end];
+        if !exact.is_empty() && exact.len() <= longest_id && targets.last() != Some(&exact) {
+            targets.push(exact);
+        }
     }
     let mut at = 0;
     while let Some(found) = bytes[at..]

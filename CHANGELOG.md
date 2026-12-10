@@ -61,6 +61,11 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
   so such drawings ran up to ~60× past what the budget allows. They now
   count 64 units per pixel of length: a document of many long thin lines
   near the budget may now be refused (`MAX_SVG_COST`) (bug_0272).
+- An SVG `<use>` whose `href` names an id holding a quote (`#a"`) wasn't
+  counted as a reference by the conversion bounds, which read the id only
+  up to the quote; usvg reads it to the next space. Such a document could
+  convert far past its budget; a reference cycle through one is now
+  refused like any other (bug_0277).
 - Windowed UIs (`HtmlWindowed`) no longer replace elements that keep their
   place: a hovered text block with several styled runs flickered
   (bug_0274), a change above the visible band replaced the visible rows

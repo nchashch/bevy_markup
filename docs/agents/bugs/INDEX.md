@@ -312,6 +312,7 @@ immediately paid for themselves; bug_0006–0007: the Fluent oracle; bug_0008–
 | [bug_0274](bug_0274.md) | A windowed UI respawns a hovered text block that has several spans | `src/build/diff.rs` | medium | fixed | testbench `--windowed` (maintainer), 2026-12-09 |
 | [bug_0275](bug_0275.md) | Changes above a windowed list's band respawn its visible unkeyed rows | `src/build/diff.rs` | medium | fixed | testbench `--windowed` (maintainer), 2026-12-09 |
 | [bug_0276](bug_0276.md) | A windowed container is respawned when its child count changes below the band | `src/build/diff.rs` | medium | fixed | testbench `--windowed` (maintainer), 2026-12-09 |
+| [bug_0277](bug_0277.md) | The SVG bounds miss an `href` whose id holds a quote | `src/svg_bounds.rs` | medium (DoS, bounded) | fixed | honggfuzz `svg`, Nightly 48495383334, 2026-12-10 |
 
 ## Discovery session metadata: bug_0265 (2026-11-28)
 

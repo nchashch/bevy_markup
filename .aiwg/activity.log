@@ -96,3 +96,4 @@
 ## [2026-12-09 17:56] update | Docs for the review_0011 optimizations: ADR 0055, bug_0274-0276 (windowing fixes 9ec9e72/4f11651), AGENTS.md, CHANGELOG
 ## [2026-12-10 07:10] update | Nightly: refresh the apt index before installing age in both fuzz job kinds (run 48365267495's fuzzcheck html job failed with 'Unable to locate package age')
 ## [2026-12-10 10:06] update | Mutants run 48335992119 + 48391697342 triaged: tests for the Fluent limits, the XML limits and the SVG style charge; build shards 4 -> 6, css 6 -> 5, svg 4 -> 3; svg group gains fuzzing
+## [2026-12-10 10:50] update | bug_0277: the SVG bounds read an href's id as usvg does (to the next space); found by honggfuzz svg, Nightly 48495383334

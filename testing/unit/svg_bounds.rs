@@ -526,7 +526,8 @@ fn style_attributes_are_charged_and_capped() {
 }
 
 /// The scan before bug_0269, as a reference model: each candidate searched
-/// for its own terminator.
+/// for its own terminator; an `href` also as usvg reads it, to the next
+/// space (bug_0277).
 fn reference_targets_model<'a>(value: &'a str) -> Vec<&'a str> {
     let id = |rest: &'a str| {
         let end = rest
@@ -537,6 +538,10 @@ fn reference_targets_model<'a>(value: &'a str) -> Vec<&'a str> {
     let mut targets = Vec::new();
     if let Some(rest) = value.trim_start().strip_prefix('#') {
         targets.push(id(rest));
+        let exact = &rest[..rest.find(' ').unwrap_or(rest.len())];
+        if !exact.is_empty() && exact != id(rest) {
+            targets.push(exact);
+        }
     }
     let bytes = value.as_bytes();
     let mut at = 0;
@@ -581,6 +586,31 @@ proptest::proptest! {
             proptest::prop_assert_eq!(&ours, &model, "{:?} limit {}", value, limit);
         }
     }
+}
+
+/// bug_0277: usvg resolves an `href` with svgtypes' IRI, whose id runs to
+/// the next space, quotes and `)` included. A group whose `<use>` names
+/// it as `#g"` is a cycle, refused.
+#[test]
+fn href_targets_run_to_the_next_space() {
+    fn targets(value: &str) -> Vec<&str> {
+        let mut targets = Vec::new();
+        reference_targets(value, usize::MAX, &mut targets);
+        targets
+    }
+    assert_eq!(targets("#g\""), ["g", "g\""]);
+    assert_eq!(targets("  #a)b  "), ["a", "a)b"]);
+    assert_eq!(targets("#a\tb c"), ["a", "a\tb"]);
+    assert_eq!(targets("#plain"), ["plain"]);
+    assert!(targets("#").iter().all(|target| target.is_empty()));
+    let source = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><defs>\
+                  <g id='g\"'><rect width='1' height='1'/><use href='#g\"'/></g>\
+                  </defs></svg>";
+    let document = roxmltree::Document::parse(source).unwrap();
+    assert!(matches!(
+        bounds(&document, MAX_REFERENCES),
+        Err(SvgError::ReferenceCycle)
+    ));
 }
 
 /// bug_0269: a value of unterminated `url(` fragments costs linear time
