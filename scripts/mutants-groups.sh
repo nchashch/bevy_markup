@@ -66,25 +66,30 @@ declare -A tests=(
 # `svg.rs`/`svg_bounds.rs` compile only with `svg`; `text-input` gates code
 # in the build and the signals. The build also has `svg` paths (inline
 # `<svg>` runs and blocks, `inline_svg_of`, root images): without the
-# feature their mutants build the same code and survive.
+# feature their mutants build the same code and survive. `fuzzing` (which
+# adds no dependency to `svg`) compiles `svg_bounds::style_read_work`, the
+# fuzz target's refusal prediction.
 declare -A features=(
     [css]=""
     [templates]=""
     [build]="text-input,svg"
     [interaction]="text-input"
-    [svg]="svg"
+    [svg]="svg,fuzzing"
     [css-slow]=""
     [build-slow]="text-input,svg"
 )
 declare -A shards=(
-    # From the 2026-11-30 run (hours of shard time: css 12.5, templates
-    # 12.7, build 8.6, interaction 2.4, svg ~11, ~3 of it timeouts that
-    # the 2x timeout now halves).
-    [css]=6
+    # From the 2026-12-09 run (48335992119; hours of shard time: css 14.7,
+    # templates 15.1, build 13.7, interaction 3.6, svg 9.1). The build's
+    # baseline tests doubled (14-21 s -> 27-45 s: `svg` in the group, the
+    # in-place tests in html_ui) and with them its 2x timeout: 4 shards
+    # took 163-270 min of the 330. Taken from css and svg, which had the
+    # most slack, to stay at 20 jobs.
+    [css]=5
     [templates]=5
-    [build]=4
+    [build]=6
     [interaction]=1
-    [svg]=4
+    [svg]=3
     # Sized for ~1,000 css and ~400 build survivors (2026-11-29's counts were
     # ~900 and ~340) at ~2 h a shard.
     [css-slow]=3

@@ -390,3 +390,7 @@ fn unescape(text: &str) -> std::borrow::Cow<'_, str> {
     }
     std::borrow::Cow::Owned(out)
 }
+
+#[cfg(test)]
+#[path = "../../testing/unit/ftl_resolve.rs"]
+mod tests;

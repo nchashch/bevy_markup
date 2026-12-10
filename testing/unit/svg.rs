@@ -1851,6 +1851,39 @@ fn entity_expansion_is_bounded_before_parsing() {
     assert!(entity_expansion_bound("<!ENTITY e \"abc & &") >= 2 * 256 * 5);
 }
 
+/// The XML parse takes a document at exactly the entity bound and refuses
+/// one reference more; and it stops at `MAX_XML_NODES` nodes (roxmltree
+/// has no limit of its own).
+#[test]
+fn xml_limits_allow_their_maximum() {
+    // 16 references × 256 × a 1,024-byte value = 2²² bytes, the maximum.
+    let entities = |references: usize| {
+        format!(
+            "<!DOCTYPE svg [<!ENTITY e \"{}\">]><svg xmlns='http://www.w3.org/2000/svg'><desc>{}</desc></svg>",
+            "a".repeat(1024),
+            "&e;".repeat(references)
+        )
+    };
+    let at_limit = entities(16);
+    assert_eq!(entity_expansion_bound(&at_limit), MAX_SVG_ENTITY_EXPANSION);
+    assert!(parse_xml(&at_limit).is_ok());
+    assert!(matches!(
+        parse_xml(&entities(17)),
+        Err(SvgError::EntityExpansion { .. })
+    ));
+    let groups = |n: usize| {
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg'>{}</svg>",
+            "<g/>".repeat(n)
+        )
+    };
+    assert!(parse_xml(&groups(1000)).is_ok());
+    assert!(matches!(
+        parse_xml(&groups(MAX_XML_NODES as usize)),
+        Err(SvgError::Parse(_))
+    ));
+}
+
 /// The entity bound's scan is linear: a text of declarations whose values
 /// never open (no quote after them) scanned to its end once per
 /// declaration (bug_0273: 8 KB of `<!ENTITY e [` took ~35 ms in the fuzz

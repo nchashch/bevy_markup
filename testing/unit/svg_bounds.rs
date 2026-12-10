@@ -239,9 +239,10 @@ fn radii_resolve_against_fonts_and_viewports() {
         circle("<g width=\"10\">()</g>")
     );
     assert!(circle("<g font-size=\"1e6\">()</g>") > circle("<g font-size=\"1\">()</g>"));
+    // The same length: each `style` is charged for its text too.
     assert!(
         circle("<g style=\"font: 1000000px serif\">()</g>")
-            > circle("<g style=\"font: 1px serif\">()</g>")
+            > circle("<g style=\"font: 0000001px serif\">()</g>")
     );
 }
 
@@ -628,4 +629,19 @@ fn ids_are_capped() {
             Err(err) => panic!("{len}: {err}"),
         }
     }
+}
+
+/// What the fuzz target predicts for a refusal: every `style` read once,
+/// its length² / 256, rounded up per attribute.
+#[cfg(feature = "fuzzing")]
+#[test]
+fn style_reading_work_sums_each_attribute() {
+    let text = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg'><g style='{}'><rect style='{}'/></g><g/></svg>",
+        "a".repeat(16),
+        "b".repeat(32)
+    );
+    let document = roxmltree::Document::parse(&text).unwrap();
+    // 16² / 256 = 1, 32² / 256 = 4.
+    assert_eq!(style_read_work(&document), 5);
 }

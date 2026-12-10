@@ -576,6 +576,27 @@ fn review_0009_call_arguments_are_bounded() {
     );
 }
 
+/// What a Junk entry's error says: the loader logs it. A call left open at
+/// the end of the text misses its `)`; a named argument's value must be a
+/// literal, any other position takes an inline expression.
+#[test]
+fn syntax_errors_name_what_was_expected() {
+    let errors = |source: &str| {
+        parse(source)
+            .unwrap()
+            .1
+            .iter()
+            .map(|error| error.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(errors("a = x\nm = { F("), ["line 2: expected `)`"]);
+    assert_eq!(errors("m = { F(a: $x) }"), ["line 1: expected a literal"]);
+    assert_eq!(
+        errors("m = { ) }"),
+        ["line 1: expected an inline expression"]
+    );
+}
+
 /// A number literal's fraction digits are unbounded (ADR 0054): any
 /// length parses as fluent-syntax parses it and formats in every position
 /// (selector, term argument, variant key, placeable) — the operands keep

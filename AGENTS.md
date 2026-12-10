@@ -1963,6 +1963,39 @@ known gaps:
     is discarded). Still unexplained (each survived a test aimed at it):
     `build/mod.rs` 687, `skeleton.rs` 393, `diff.rs` 512/521/548,
     `focus.rs` 440, `signals.rs` 93.
+  - [ ] Grouped run of 2026-12-09 (`48335992119` + follow-up `48391697342`
+    at `e7b21dd`, against `47640389335` + `47655430916` at `5c0578b`;
+    the runs of 12-03 and 12-06 weren't written up): 239 survivors after
+    both (css 51, templates 61, build 90 after `build-slow`'s 30, interaction
+    8, svg 29; was 269 build, 114 svg, 34 interaction). Gone with the tests
+    above: `window.rs` 39, `svg.rs` 36, `svg_bounds.rs` 18, `diff.rs` 15;
+    `ftl_check.rs`'s 18 went with the file (ADR 0054). `css-slow` caught
+    nothing again. Of 32 new survivors, 25 were in `src/ftl/`, ADR 0054's
+    own parser and formatter, whose differential tests never reach a limit:
+    now `testing/unit/ftl_resolve.rs` (depth, steps and bytes at their
+    maximum and one past it, `leave`, a number charged its own digits, the
+    root pattern as a cycle), `appended_zeros_keep_the_last_nineteen_digits`
+    (a 22-digit literal over a 17-digit `f64` fraction: the overflow arm),
+    `format_errors_describe_themselves`,
+    `syntax_errors_name_what_was_expected`; for `svg.rs`,
+    `xml_limits_allow_their_maximum` (the entity bound at exactly 2²², the
+    node limit); for `svg_bounds.rs`, the `font` shorthand radii case now
+    compares two `style`s of one length (each is charged its own text since
+    the `style` cost, so the longer one won without the shorthand arm), and
+    `style_reading_work_sums_each_attribute` — `style_read_work` compiles
+    only with `fuzzing`, which the svg group now enables. A local in-place
+    run of the 46 targeted mutants left only equivalents: `ftl/parser.rs`
+    `is_eol`'s `\r` arm and `skip_comment` 850/853/855 (a comment records
+    no entry, so where it ends changes nothing), `ftl/number.rs` 83 `>=`
+    (zero zeros appended), `ftl/resolve.rs` 287 (a string literal through
+    the general arm: the same value and bytes, one step more),
+    `cascade/selector.rs` 87 `&&`→`||` (disables the later-sibling fast
+    path; the full match answers the same), and `svg_bounds.rs`'s known
+    boundary cases. Shard time: the build's baseline tests doubled (14–21 s
+    → 27–45 s with `svg` in the group and the in-place tests), and with the
+    2× timeout its timeouts (36 → 109, spread over every build file) and
+    shards (163–270 of 330 min). Build 4 → 6 shards, css 6 → 5 and svg
+    4 → 3 (the most slack), still 20 jobs.
   - [x] Every CI run red from 2026-10-14 to 2026-11-01, for two reasons.
     Shard 3 lost its runner each time (“the runner has received a shutdown
     signal”): the mutant `src/md.rs:763` `cursor += 1` → `*= 1` never

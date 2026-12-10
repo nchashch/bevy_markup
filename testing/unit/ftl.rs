@@ -427,6 +427,54 @@ fn plural_operands_are_total() {
     assert_eq!((operands.v, operands.f, operands.t), (40, 0, 5));
 }
 
+/// A literal's written zeros appended to a fraction that no longer fits a
+/// `u64`: the operand keeps the last 19 digits of the whole digit string.
+#[test]
+fn appended_zeros_keep_the_last_nineteen_digits() {
+    // `f64` prints 17 fraction digits; the literal writes 22.
+    let text = "0.1234567890123456789012";
+    let number = Number::literal(text).unwrap();
+    let printed = number.value.to_string();
+    let fraction = printed.split_once('.').unwrap().1;
+    assert_eq!(fraction.len(), 17);
+    let digits = format!("{fraction}{}", "0".repeat(22 - 17));
+    let expected: u64 = digits[digits.len() - 19..].parse().unwrap();
+    let operands = number.operands();
+    assert_eq!((operands.v, operands.f), (22, expected));
+    // Below the overflow the zeros are plain multiplication.
+    let operands = Number::literal("2.5000").unwrap().operands();
+    assert_eq!((operands.v, operands.f), (4, 5000));
+}
+
+#[test]
+fn format_errors_describe_themselves() {
+    for (error, text) in [
+        (
+            FormatError::Unknown {
+                kind: "variable",
+                name: "$x".into(),
+            },
+            "unknown variable: $x",
+        ),
+        (FormatError::NoValue("m".into()), "message `m` has no value"),
+        (FormatError::Cyclic, "a reference cycle"),
+        (
+            FormatError::MissingDefault,
+            "a select without a default variant",
+        ),
+    ] {
+        assert_eq!(error.to_string(), text);
+    }
+    for error in [
+        FormatError::TooManyPlaceables,
+        FormatError::TooDeep,
+        FormatError::TooLong,
+        FormatError::TooManySteps,
+    ] {
+        assert!(!error.to_string().is_empty(), "{error:?}");
+    }
+}
+
 /// Formatting time against fluent-bundle on typical messages (a plural
 /// select over a number, a term with arguments, plain interpolation):
 /// `cargo test --release --lib ftl::tests::speed -- --ignored --nocapture`.
