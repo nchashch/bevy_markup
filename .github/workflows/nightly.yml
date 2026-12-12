@@ -280,9 +280,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install age (artifact encryption)
+        # A runner image whose apt lists only Microsoft's repo can't find
+        # `age` (Nightly 48613294794, image 20261207.23): fall back to the
+        # upstream release, checked against a pinned SHA-256.
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends age
+          if ! { sudo apt-get update && sudo apt-get install -y --no-install-recommends age; }; then
+            echo "::warning::apt has no age package; installing the upstream release"
+            curl -fsSLo /tmp/age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz
+            echo "7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50  /tmp/age.tar.gz" | sha256sum -c -
+            tar -xzf /tmp/age.tar.gz -C /tmp
+            sudo install -m 0755 /tmp/age/age /usr/local/bin/age
+          fi
+          age --version
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.BEVY_MARKUP_NIGHTLY }}
@@ -399,9 +408,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install age (artifact encryption)
+        # A runner image whose apt lists only Microsoft's repo can't find
+        # `age` (Nightly 48613294794, image 20261207.23): fall back to the
+        # upstream release, checked against a pinned SHA-256.
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends age
+          if ! { sudo apt-get update && sudo apt-get install -y --no-install-recommends age; }; then
+            echo "::warning::apt has no age package; installing the upstream release"
+            curl -fsSLo /tmp/age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz
+            echo "7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50  /tmp/age.tar.gz" | sha256sum -c -
+            tar -xzf /tmp/age.tar.gz -C /tmp
+            sudo install -m 0755 /tmp/age/age /usr/local/bin/age
+          fi
+          age --version
       - name: Install the honggfuzz build dependencies
         if: matrix.driver == 'honggfuzz'
         run: |

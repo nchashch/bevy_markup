@@ -97,3 +97,4 @@
 ## [2026-12-10 07:10] update | Nightly: refresh the apt index before installing age in both fuzz job kinds (run 48365267495's fuzzcheck html job failed with 'Unable to locate package age')
 ## [2026-12-10 10:06] update | Mutants run 48335992119 + 48391697342 triaged: tests for the Fluent limits, the XML limits and the SVG style charge; build shards 4 -> 6, css 6 -> 5, svg 4 -> 3; svg group gains fuzzing
 ## [2026-12-10 10:50] update | bug_0277: the SVG bounds read an href's id as usvg does (to the next space); found by honggfuzz svg, Nightly 48495383334
+## [2026-12-12 22:58] update | nightly: the age install falls back to the pinned upstream release when apt has no age (Nightly 48613294794, runner image 20261207.23)
