@@ -566,6 +566,8 @@ tests/
   mutants-slow.yml after each Mutants run: its css and build survivors (`--iterate`
                    seeded with its outcome lists) against `properties` and
                    `windowing_model`, 6 shards, at the run's commit
+  advisories.yml   `cargo deny check advisories` weekly and on manifest/lockfile changes
+                   (accepted advisories, with reasons: deny.toml)
   cache.yml        builds the shared `mutants`, `fuzz` and `bench` (both harnesses)
                    dependency caches once (push to main, daily); scheduled jobs only
                    restore them (see Testing, CI)
@@ -689,6 +691,15 @@ examples/assets/   the examples' content (AssetPlugin file_path; no fonts: syste
   agent docs). Mark breaking changes. A release renames `[Unreleased]` to
   `[x.y.z] - YYYY-MM-DD`, adds a fresh empty `[Unreleased]`, and updates the
   compare links at the bottom.
+
+- **Dependency advisories:** run `cargo deny check advisories` (RustSec) at the start of a
+  session that touches dependencies, before every release, and whenever the weekly
+  `advisories.yml` run fails. bevy_markup parses untrusted content with its dependencies,
+  so an advisory there is a hole in bevy_markup. Fix with `cargo update`; for a direct
+  dependency, also raise its minimum version in `Cargo.toml`, since apps resolve their own
+  lockfile and never read ours. Accept an advisory only when no upgrade exists, in
+  `deny.toml`, with the reason (astral-tl, the HTML parser, is accepted that way until it is
+  replaced by astral-html).
 
 - **Formatting:** run `cargo fmt` (the whole workspace) before
   committing. Formatting every file is fine, including files a change

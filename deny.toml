@@ -1,0 +1,13 @@
+# cargo-deny: only the advisories check is used (.github/workflows/advisories.yml,
+# `cargo deny check advisories`). Every ignore names why it is acceptable for now; remove it
+# when an upgrade or replacement lands.
+[advisories]
+ignore = [
+    # astral-tl (the HTML parser, imported as `tl`) was deprecated by Astral on 2026-10-05;
+    # they recommend astral-html. Unmaintained, no vulnerability reported. Replacing the
+    # parser is its own change (html.rs, the html fuzz target and its vectors).
+    { id = "RUSTSEC-2026-0444", reason = "unmaintained HTML parser; migration to astral-html pending" },
+    # ttf-parser: unmaintained, through winit's sctk-adwaita (ab_glyph) and resvg's fontdb.
+    # No vulnerability reported; no upgrade exists.
+    { id = "RUSTSEC-2026-0192", reason = "unmaintained, transitive via winit and fontdb; no upgrade" },
+]

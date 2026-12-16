@@ -8,6 +8,11 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 
 ## [Unreleased]
 
+### Security
+
+- `serde_json` 1.0.157 at least: older versions overflow the stack parsing a `Value`
+  from untrusted input (RUSTSEC-2026-0650).
+
 ### Changed
 
 - **Breaking:** Fluent resources are parsed and formatted by bevy_markup
