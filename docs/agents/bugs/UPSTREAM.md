@@ -150,8 +150,11 @@ CI clippy command and workspace tests pass on both.
 - **Problem:** `honggfuzz/linux/bfd.c` compares `bfd_find_nearest_line`'s
   result with `TRUE`; current binutils' `bfd.h` no longer defines it (it
   uses C `bool`), so the build fails.
-- **Local fix:** `honggfuzz/vendor/honggfuzz/honggfuzz/linux/bfd.c`: `== TRUE`
-  → `== true` (two lines, 170 and 176).
+- **Local fix:** `-DTRUE=true -DFALSE=false` in the `CFLAGS` that
+  `scripts/fuzz-honggfuzz.sh` and `scripts/fuzz-setup.sh` export (the
+  Makefile reads `CFLAGS ?=`). Until 2026-12-16 the crate was vendored
+  (38 MB) with `== TRUE` → `== true` in `linux/bfd.c` (lines 170 and 176),
+  its only change.
 - **Upstream:** check whether google/honggfuzz already fixed `bfd.c`. If so,
   honggfuzz-rs only needs to update its bundled copy; else PR to
   google/honggfuzz first.

@@ -27,6 +27,10 @@ install() {
 
 case "$driver" in
     honggfuzz)
+        # = scripts/fuzz-honggfuzz.sh: these CFLAGS build the bundled C
+        # source against current binutils (UPSTREAM U3), for cargo-hfuzz's
+        # own honggfuzz binary too.
+        export CFLAGS="${CFLAGS:--O3 -funroll-loops} -DTRUE=true -DFALSE=false"
         install cargo-hfuzz honggfuzz 0.5.62
         # = scripts/fuzz-honggfuzz.sh (its RUSTFLAGS too: UPSTREAM U58)
         cd testing/fuzz/honggfuzz

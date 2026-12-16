@@ -624,7 +624,6 @@ fuzz/
   corpus/, artifacts/, coverage/  gitignored (corpus/ = working corpus; CI carries it over nightly)
 honggfuzz/
   targets/           the same four harnesses driven by honggfuzz (`cargo +nightly hfuzz run <t>`)
-  vendor/honggfuzz/  vendored honggfuzz crate (patched bfd.c for current binutils)
 fuzzcheck/
   tests/             the same four harnesses as fuzzcheck `#[test]`s (`svg` keeps its
                      corpus as raw bytes, `ByteSerializer`, so the seeds can join it)
@@ -813,9 +812,12 @@ examples/assets/   the examples' content (AssetPlugin file_path; no fonts: syste
   entry Junk). On a fluent-syntax bump (the oracle), re-run
   `ftl::parser::tests`: a difference is either upstream's change to adopt
   or a fix to keep.
-- `vendor/honggfuzz` is a patched fork of the honggfuzz crate used only by
-  `honggfuzz/` targets: its bundled C source fails against current binutils
-  (`bfd.h` no longer defines `TRUE`).
+- honggfuzz is not vendored: its bundled C source fails against current
+  binutils (`bfd.h` no longer defines `TRUE`, UPSTREAM U3), and
+  `scripts/fuzz-honggfuzz.sh` / `scripts/fuzz-setup.sh` export
+  `CFLAGS=… -DTRUE=true -DFALSE=false` instead (its Makefile reads
+  `CFLAGS ?=`). The crate is pinned to the installed `cargo-hfuzz`
+  (`=0.5.62`): a newer library refuses to build against it.
 - Demo typography: system fonts (Bevy `system_font_discovery`, a
   dev-dependency feature) — headers `sans-serif` (red), body `serif`
   (off-white), code/debug `monospace`. CSS themes use the generic keywords;

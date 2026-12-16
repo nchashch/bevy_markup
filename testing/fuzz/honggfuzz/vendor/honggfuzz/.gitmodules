@@ -1,3 +1,0 @@
-[submodule "honggfuzz"]
-	path = honggfuzz
-	url = https://github.com/google/honggfuzz

@@ -398,7 +398,7 @@ immediately paid for themselves; bug_0006–0007: the Fluent oracle; bug_0008–
 - rustc stable `1.98.1 (48a229cea 2026-09-01)` (library, tests)
 - rustc nightly `1.100.0-nightly (4aa1fbcf4 2026-09-08)` (fuzz drivers)
 - cargo-fuzz `0.13.2` (libFuzzer + AddressSanitizer)
-- honggfuzz-rs `0.5.62` (vendored native honggfuzz, patched `bfd.c`)
+- honggfuzz-rs `0.5.62` (bundled native honggfuzz; `bfd.c` built with `-DTRUE=true`, UPSTREAM U3)
 
 ### Dependency versions under test
 

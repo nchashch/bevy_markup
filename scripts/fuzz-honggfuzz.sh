@@ -19,6 +19,12 @@ toolchain=${BEVY_MARKUP_NIGHTLY:-nightly}
 
 root=$(pwd)
 cd testing/fuzz/honggfuzz
+# The bundled honggfuzz C source (linux/bfd.c) compares against `TRUE`,
+# which binutils' bfd.h stopped defining in 2.39 (UPSTREAM U3). Its
+# Makefile takes CFLAGS from the environment (`CFLAGS ?=`), so the define
+# stands in for patching (and vendoring) the crate; `-mtune=native` is
+# dropped from its defaults on the way.
+export CFLAGS="${CFLAGS:--O3 -funroll-loops} -DTRUE=true -DFALSE=false"
 export HFUZZ_BUILD_ARGS='--config target.x86_64-unknown-linux-gnu.linker="cc"'
 # cargo-hfuzz builds with `-C target-cpu=native` (UPSTREAM U58): a
 # build cached on a runner with AVX-512 died with SIGILL on every input

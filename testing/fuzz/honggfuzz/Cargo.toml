@@ -5,7 +5,11 @@ publish = false
 edition = "2024"
 
 [dependencies]
-honggfuzz = "0.5"
+# = the cargo-hfuzz that scripts/fuzz-setup.sh installs: the two must match exactly.
+# Not vendored: the bundled C source's one incompatibility with current binutils
+# (`TRUE` in linux/bfd.c, UPSTREAM U3) is defined away by the CFLAGS that
+# scripts/fuzz-honggfuzz.sh and scripts/fuzz-setup.sh export.
+honggfuzz = "=0.5.62"
 bevy_markup = { path = "../../..", features = ["fuzzing"] }
 
 [[bin]]
@@ -43,7 +47,3 @@ test = false
 doc = false
 bench = false
 
-# Vendored (path) so the bundled C source can be patched for current
-# binutils: bfd.h no longer defines TRUE/FALSE (see linux/bfd.c).
-[patch.crates-io]
-honggfuzz = { path = "vendor/honggfuzz" }
