@@ -193,6 +193,8 @@ pub(super) struct TextInputSpec {
     pub(super) initial: String,
     pub(super) font: TextFont,
     pub(super) color: Color,
+    /// The text cursor's color: `caret-color`, by default the text color.
+    pub(super) caret: Color,
     /// The form identity: submissions collect the value under this name.
     pub(super) name: Option<String>,
     /// The `maxlength` attribute: the widget ignores edits past it (its
@@ -217,6 +219,16 @@ impl TextInputSpec {
         text.allow_newlines = self.multiline;
         text.visible_lines = Some(self.rows);
         text
+    }
+
+    /// The cursor and selection look. Bevy draws a field's cursor and
+    /// selection only when it has a `TextCursorStyle`, and nothing adds
+    /// one by default; Bevy's own default cursor color is a dark slate.
+    pub(super) fn cursor_style(&self) -> bevy::text::TextCursorStyle {
+        bevy::text::TextCursorStyle {
+            color: self.caret,
+            ..default()
+        }
     }
 }
 
@@ -1070,6 +1082,7 @@ fn collect_node(
             };
             let font = ctx.styler.text_font(&style);
             let color = faded(style.color, style.opacity);
+            let caret = faded(style.caret_color.unwrap_or(style.color), style.opacity);
             items.push(Item::TextInput {
                 meta: Box::new(ElementMeta {
                     element,
@@ -1090,6 +1103,7 @@ fn collect_node(
                     },
                     font,
                     color,
+                    caret,
                     name: attr("name"),
                     max_characters: tag
                         .attributes()

@@ -2611,7 +2611,7 @@ first &amp; only</textarea>
 
     // Typing: characters and Enter, through the widget's keyboard handling.
     let window = window_of(&mut ui);
-    let mut press = |ui: &mut TestUi, code: KeyCode, key: Key, text: Option<&str>| {
+    let press = |ui: &mut TestUi, code: KeyCode, key: Key, text: Option<&str>| {
         ui.world_mut()
             .resource_mut::<Messages<KeyboardInput>>()
             .write(KeyboardInput {
@@ -2665,4 +2665,47 @@ first &amp; only</textarea>
         Some(expected_note.as_str())
     );
     assert_eq!(submits[0].payload["line"].as_str(), Some("one"));
+}
+
+/// A text field draws its cursor: Bevy draws one only for an entity with a
+/// `TextCursorStyle`, which nothing added (a field showed no cursor at
+/// all). Its color is `caret-color`, inherited, `auto` (the default) being
+/// the text color, as in CSS.
+#[cfg(feature = "text-input")]
+#[test]
+fn text_fields_draw_a_cursor_in_caret_color() {
+    let page = r#"<div class="app">
+  <input type="text" id="plain" value="a">
+  <textarea id="gold">b</textarea>
+  <div class="inherits"><input type="text" id="inherited" value="c"></div>
+  <div class="inherits"><input type="text" id="auto" value="d"></div>
+</div>"#;
+    let mut ui = page_ui(
+        "signals-caret",
+        page,
+        "html { color: #00ff00 } input, textarea { width: 200px } \
+         #gold { caret-color: #ff0000 } .inherits { caret-color: #0000ff } \
+         #auto { caret-color: auto; color: #ffffff }",
+        TemplateContext::new(),
+    );
+    ui.settle();
+    ui.update(1);
+    let world = ui.world_mut();
+    let mut elements = world.query::<(&HtmlElement, &bevy::text::TextCursorStyle)>();
+    let mut caret = |id: &str| {
+        elements
+            .iter(world)
+            .find(|(element, _)| element.id.as_deref() == Some(id))
+            .map(|(_, style)| style.color)
+            .unwrap_or_else(|| panic!("{id} has no TextCursorStyle"))
+    };
+    use bevy::color::Color;
+    assert_eq!(caret("plain"), Color::srgb(0.0, 1.0, 0.0), "the text color");
+    assert_eq!(caret("gold"), Color::srgb(1.0, 0.0, 0.0));
+    assert_eq!(caret("inherited"), Color::srgb(0.0, 0.0, 1.0), "inherited");
+    assert_eq!(
+        caret("auto"),
+        Color::srgb(1.0, 1.0, 1.0),
+        "auto: its own text color"
+    );
 }

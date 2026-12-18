@@ -58,6 +58,8 @@ pub(crate) struct Style {
     /// `white-space` (ADR 0028), inherited; `None` = nothing on the chain
     /// declared it (the `pre` tag's UA default applies at the block).
     pub(crate) white_space: Option<WhiteSpaceSpec>,
+    /// `caret-color`, inherited; `None` = `auto` (the text color).
+    pub(crate) caret_color: Option<Color>,
 }
 
 impl Default for Style {
@@ -76,6 +78,7 @@ impl Default for Style {
             list_style: None,
             text_transform: TextTransformSpec::None,
             white_space: None,
+            caret_color: None,
         }
     }
 }
@@ -352,6 +355,7 @@ impl Styler<'_> {
             list_style: declared.list_style.or(inherited.list_style),
             text_transform: declared.text_transform.unwrap_or(inherited.text_transform),
             white_space: declared.white_space.or(inherited.white_space),
+            caret_color: declared.caret_color.unwrap_or(inherited.caret_color),
         }
     }
 

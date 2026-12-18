@@ -2309,7 +2309,13 @@ Known limits (each skipped/ignored value is logged at `debug`):
   start tag dropped; child tags are not kept — a template's `{{ }}` output is
   escaped, so it arrives as text), soft-wrapped at the field's width (the
   widget's default `LineBreak`); Bevy's editor gives it the cursor,
-  selection, Up/Down/Home/End and the clipboard.
+  selection, Up/Down/Home/End and the clipboard. Every field carries a
+  `TextCursorStyle` (`TextInputSpec::cursor_style`): Bevy's renderer draws
+  the cursor and the selection only for an entity with one, and nothing
+  adds it by default — without it a field showed no cursor at all. Its
+  color is `caret-color` (inherited; `auto`/`currentColor`, the default, is
+  the field's text color — Bevy's own default is a dark slate); the
+  selection colors are Bevy's defaults (no `::selection`).
   Declaratively
   (always): `data-on-<trigger>`/`data-with` emit
   [`ElementSignal`] messages (`signals.rs`; click/auxclick/press/release via

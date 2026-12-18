@@ -202,6 +202,7 @@ fn spawn_attached(commands: &mut Commands, parent: Entity, spec: &NodeSpec) -> E
             InputValue(input.initial.clone()),
             input.font.clone(),
             TextColor(input.color),
+            input.cursor_style(),
             TextInput,
         ));
         if let Some(name) = &input.name {
@@ -796,6 +797,7 @@ fn update_spec<'a>(
         if let Some(input) = &queued.text_input {
             put_ref(&mut entity, Some(&input.font));
             put(&mut entity, Some(TextColor(input.color)));
+            put(&mut entity, Some(input.cursor_style()));
             let stored = entity.get::<InputValue>().map(|value| value.0.as_str());
             if stored != Some(input.initial.as_str()) {
                 entity.insert((input.editable_text(), InputValue(input.initial.clone())));

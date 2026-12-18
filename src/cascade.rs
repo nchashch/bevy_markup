@@ -728,6 +728,9 @@ pub(crate) struct ElementStyle {
     pub text_transform: Option<TextTransformSpec>,
     /// `white-space` (inherited, ADR 0028).
     pub white_space: Option<WhiteSpaceSpec>,
+    /// `caret-color` (inherited): `Some(None)` = `auto`/`currentColor`
+    /// declared, the text color.
+    pub caret_color: Option<Option<Color>>,
     /// `background-image` (ADR 0028).
     pub background_image: Option<BackgroundImageDecl>,
     /// `outline` (shorthand and longhands, `outline-offset`).
@@ -2378,6 +2381,7 @@ fn calc_props(name: &str) -> &'static [CalcProp] {
 fn apply_keyword(style: &mut ElementStyle, name: &str) {
     match name {
         "color" => style.color = None,
+        "caret-color" => style.caret_color = None,
         "background" => {
             style.background = None;
             style.background_image = None;
@@ -2567,6 +2571,7 @@ fn apply(style: &mut ElementStyle, declaration: &Decl) {
         Decl::TextDecorationColor(color) => {
             style.text_decoration.get_or_insert_default().color = *color;
         }
+        Decl::CaretColor(color) => style.caret_color = Some(*color),
         Decl::FontFamily(list) => {
             if !list.is_empty() {
                 style.font_family = Some(list.clone());

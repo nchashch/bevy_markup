@@ -19,6 +19,7 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
   `EditableText` — Enter inserts a newline, `rows` sets the height (default
   2), long lines wrap, the text content is the initial value, and a form
   submits it under its `name`.
+- `caret-color` (inherited; `auto` = the text color) for text fields.
 
 ### Security
 
@@ -81,6 +82,9 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 
 ### Fixed
 
+- Text fields showed no cursor and no selection: Bevy draws them only for a
+  field with a `TextCursorStyle`, which none had. Every field now has one, the
+  cursor in `caret-color`.
 - Checking an SVG's references took time quadratic in an attribute made of
   many unterminated `url(` fragments (bug_0269).
 - The SVG render-cost estimate charged strokes at most a device pixel

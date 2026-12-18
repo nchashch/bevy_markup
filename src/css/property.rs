@@ -101,6 +101,8 @@ pub(crate) enum Decl {
         line_through: bool,
     },
     TextDecorationColor(Option<Color>),
+    /// `caret-color`: `None` = `auto`/`currentColor` (the text color).
+    CaretColor(Option<Color>),
     TextAlign(Option<TextAlignSpec>),
     LineHeight(Option<LineHeightSpec>),
     LetterSpacing(Option<LetterSpacingSpec>),
@@ -285,6 +287,16 @@ fn value<'i>(name: &str, input: &mut Parser<'i, '_>) -> Parsed<'i, Option<Decl>>
             }
         }
         "text-decoration-color" => Decl::TextDecorationColor(parse_color(input)?.fixed()),
+        "caret-color" => Decl::CaretColor(
+            if input
+                .try_parse(|input| input.expect_ident_matching("auto"))
+                .is_ok()
+            {
+                None
+            } else {
+                parse_color(input)?.fixed()
+            },
+        ),
         "text-align" => Decl::TextAlign(text_align(input)?),
         "line-height" => Decl::LineHeight(line_height(input)?),
         "letter-spacing" => Decl::LetterSpacing(letter_spacing(input)?),
