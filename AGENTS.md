@@ -31,6 +31,7 @@ never reach library users. A missing feature shows up in `cargo check --lib`.
 |---|---|---|
 | `BevyMarkupPlugin` | Plugin | loaders, resources, systems |
 | `HtmlUiSystems::{Render, Localize, Build}` | SystemSet | chained in `PostUpdate`, before `UiSystems::Prepare` |
+| `HtmlSignalSystems` | SystemSet | `PreUpdate`, after `PickingSystems::Last`: by its end every `ElementSignal` from this frame's pointer input is written (the picking observers run inside picking; `hover_signals` is in the set) — order a filter `.after` it to act before any `Update` reader. Activations (`HtmlFocus::activate`, `ActivateElement`) emit when the app triggers them |
 | `HtmlUi(Handle<HtmlTemplate>)` | Component | the UI; requires `Node`, `TemplateContext`, `RenderedHtml`, `LocalizedText` |
 | `TemplateContext(BTreeMap<String, TemplateValue>)` | Component | template variables; `insert`/`with(k, &v)` (any `Serialize`), `get` (a `TemplateValue`: `as_str`, `as_i64`, `is_true`), `remove`, `from_serialize`; mutate → re-render (rebuild only if the HTML changed) |
 | `HtmlTemplateLimits { max_steps, max_output_bytes, max_depth }` | Resource | ADR 0053: per-render bounds (default 250,000 steps / 16 MiB / depth 32); a render past any limit fails like a template error; read when a template loads |
@@ -181,7 +182,8 @@ testing/
                    `transitions.rs`, `layout_passes.rs`, `window.rs`, `skeleton.rs`,
                    `text.rs`, `collect.rs`, `spec.rs`, `diff.rs`); `HtmlUiBuilt` trigger
   rebuild.rs       (internal) pure rebuild decision: Frame (load phases + change signals) → Build/Skip/Wait
-  signals.rs       `data-on-*`/`data-with` → ElementSignal messages (picking observers, hover tracking)
+  signals.rs       `data-on-*`/`data-with` → ElementSignal messages (picking observers, hover tracking:
+                   `hover_signals`, PreUpdate in `HtmlSignalSystems`)
                    + `pick_inline_boxes` (PreUpdate, after `PickingSystems::Backend`, before
                    `Hover`): an inline image inside a link is picked from the UI backend's hit
                    on its text block — Bevy never hit-tests `TextLayoutInfo::inline_boxes`,

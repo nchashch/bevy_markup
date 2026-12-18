@@ -8,12 +8,25 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `HtmlSignalSystems`, a public system set in `PreUpdate` after Bevy's
+  picking: by its end every `ElementSignal` from the frame's pointer input
+  (clicks, presses, releases, submits, enter/leave) is written, so a system
+  ordered after it can filter or rename signals before any `Update` reader
+  sees them.
+
 ### Security
 
 - `serde_json` 1.0.157 at least: older versions overflow the stack parsing a `Value`
   from untrusted input (RUSTSEC-2026-0650).
 
 ### Changed
+
+- `enter`/`leave` signals are emitted in `PreUpdate` (in
+  `HtmlSignalSystems`) instead of `Update`. `Update` readers still see them
+  the same frame; a `PreUpdate` reader not ordered after the set may now see
+  them a frame earlier or the same frame.
 
 - `bevy_mcp_harness` is a dev-dependency instead of an optional dependency;
   the `dev-tools` feature now only switches the examples' harness code on.

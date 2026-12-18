@@ -315,7 +315,7 @@ pub mod prelude {
     pub use crate::template::{HtmlTemplate, HtmlTemplateLimits};
     pub use crate::tooltips::{HtmlTooltip, HtmlTooltips};
     pub use crate::tpl::TemplateValue;
-    pub use crate::{BevyMarkupPlugin, HtmlUiSystems};
+    pub use crate::{BevyMarkupPlugin, HtmlSignalSystems, HtmlUiSystems};
 }
 
 /// Adds the asset loaders (`.html`/`.md`, `.css`, `*.slice.ron`, `*.ftl.ron`,
@@ -341,6 +341,23 @@ pub enum HtmlUiSystems {
     /// place ([`html::HtmlUiRestyled`]).
     Build,
 }
+
+/// Where the [`ElementSignal`](signals::ElementSignal)s from pointer input are
+/// written: in `PreUpdate`, after Bevy's picking (`PickingSystems::Last`).
+/// By the end of this set every signal this frame's pointer input produced
+/// is in the buffer — `click`, `auxclick`, `press`, `release` and `submit`
+/// (the picking observers, which run inside picking) and `enter`/`leave`
+/// (`hover_signals`, in the set).
+///
+/// A system ordered `.after(HtmlSignalSystems)` in `PreUpdate` sees them
+/// before any `Update` reader does: the place to filter, rename or log
+/// signals, or to keep a UI's signals away from the rest of the app.
+///
+/// Activations are the exception: [`HtmlFocus::activate`](focus::HtmlFocus::activate)
+/// and [`ActivateElement`](focus::ActivateElement) emit when the app
+/// triggers them, in whichever schedule its own input handling runs.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HtmlSignalSystems;
 
 /// Registers the asset type `A` unless something already did. Bevy's
 /// `init_asset` isn't idempotent: it inserts a new, empty `Assets<A>` with a
@@ -499,13 +516,17 @@ impl Plugin for BevyMarkupPlugin {
                 .init_resource::<bevy::ui::UiScale>();
         }
         app.add_message::<signals::ElementSignal>()
+            .configure_sets(
+                PreUpdate,
+                HtmlSignalSystems.after(bevy::picking::PickingSystems::Last),
+            )
+            // In `PreUpdate`, after picking's hover map: an `Update` reader
+            // sees `enter`/`leave` the same frame, after any filter ordered
+            // after the set.
+            .add_systems(PreUpdate, signals::hover_signals.in_set(HtmlSignalSystems))
             .add_systems(
                 Update,
-                (
-                    signals::hover_signals,
-                    signals::update_pseudo_states,
-                    tooltips::show_tooltips,
-                ),
+                (signals::update_pseudo_states, tooltips::show_tooltips),
             )
             .configure_sets(
                 PostUpdate,

@@ -149,6 +149,62 @@ fn click_fires_press_release_and_click_with_payload_position_and_element() {
     ));
 }
 
+/// `HtmlSignalSystems` is where pointer signals are written: a `PreUpdate`
+/// system ordered after it sees every one of them — enter, press, click,
+/// release, submit — before an `Update` reader does, so it can rename them
+/// (an overlay keeping its signals from the app's readers).
+#[test]
+fn a_filter_after_the_signal_set_runs_before_update_readers() {
+    #[derive(Resource, Default)]
+    struct Seen(Vec<String>);
+
+    fn rename(mut signals: bevy::ecs::message::MessageMutator<ElementSignal>) {
+        for signal in signals.read() {
+            signal.name = format!("filtered:{}", signal.name).into();
+        }
+    }
+    fn read(mut signals: MessageReader<ElementSignal>, mut seen: ResMut<Seen>) {
+        seen.0
+            .extend(signals.read().map(|signal| signal.name.to_string()));
+    }
+
+    let page = r#"<div id="btn" data-on-enter="in" data-on-press="down" data-on-click="buy"
+                       data-on-release="up"><p>Buy</p></div>
+<form data-on-submit="send"><button type="submit" id="go">Send</button></form>"#;
+    let mut ui = page_ui(
+        "signals-filter",
+        page,
+        "button { height: 24px; width: 100px }",
+        TemplateContext::new(),
+    );
+    ui.app_mut()
+        .init_resource::<Seen>()
+        .add_systems(PreUpdate, rename.after(HtmlSignalSystems))
+        .add_systems(Update, read);
+    ui.settle();
+    ui.update(1);
+    let root = ui.root();
+    let (_, btn) = center(ui.world_mut(), root, "btn");
+    let (_, go) = center(ui.world_mut(), root, "go");
+    ui.world_mut().resource_mut::<Seen>().0.clear();
+
+    ui.move_pointer(btn).press_pointer().release_pointer();
+    ui.click_at(go);
+    ui.update(1);
+
+    let seen = std::mem::take(&mut ui.world_mut().resource_mut::<Seen>().0);
+    for name in ["in", "down", "buy", "up", "send"] {
+        assert!(
+            seen.contains(&format!("filtered:{name}")),
+            "{name} reached Update renamed: {seen:?}"
+        );
+    }
+    assert!(
+        seen.iter().all(|name| name.starts_with("filtered:")),
+        "no signal reached Update before the filter: {seen:?}"
+    );
+}
+
 /// `on_html_click` runs its system for the name's clicks (pointer and
 /// activation) only; `on_html_signal` for every trigger; each signal once.
 #[test]
