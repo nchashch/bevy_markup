@@ -2523,3 +2523,146 @@ fn a_submit_button_suppresses_only_ancestor_clicks() {
     assert!(names.contains(&"send".to_owned()), "{names:?}");
     assert!(!names.contains(&"outer-click".to_owned()), "{names:?}");
 }
+
+/// `<textarea>` (the `text-input` feature): the same widget as a text
+/// input, multi-line. The text content is the initial value (HTML drops the
+/// newline right after the start tag), `rows` the height in lines, Enter
+/// inserts a newline (in an `<input>` it doesn't), long lines soft-wrap at
+/// the field's width, and a form submits the value under its `name`.
+#[cfg(feature = "text-input")]
+#[test]
+fn textarea_is_a_multiline_field() {
+    let long = "word ".repeat(30);
+    let page = format!(
+        r#"<div class="app">
+  <form id="f" data-on-submit="send">
+    <textarea name="note" id="note" rows="4">
+first &amp; only</textarea>
+    <input type="text" name="line" id="line" value="one">
+    <textarea id="long">{long}</textarea>
+    <button type="submit" id="go">Send</button>
+  </form>
+</div>"#
+    );
+    let mut ui = page_ui(
+        "signals-textarea",
+        &page,
+        "textarea, input { width: 200px } button { height: 24px; width: 100px }",
+        TemplateContext::new(),
+    );
+    ui.settle();
+    ui.update(1);
+    let by_id = |ui: &mut TestUi, id: &str| {
+        let world = ui.world_mut();
+        let mut elements = world.query::<(Entity, &HtmlElement)>();
+        elements
+            .iter(world)
+            .find(|(_, element)| element.id.as_deref() == Some(id))
+            .map(|(entity, _)| entity)
+            .unwrap_or_else(|| panic!("{id}"))
+    };
+    let (note, line, long_field, go) = (
+        by_id(&mut ui, "note"),
+        by_id(&mut ui, "line"),
+        by_id(&mut ui, "long"),
+        by_id(&mut ui, "go"),
+    );
+    let text_of = |ui: &mut TestUi, entity: Entity| {
+        ui.world_mut()
+            .get::<bevy::text::EditableText>(entity)
+            .expect("an editable field")
+            .value()
+            .to_string()
+    };
+    {
+        let world = ui.world_mut();
+        let area = world.get::<bevy::text::EditableText>(note).unwrap();
+        assert!(area.allow_newlines);
+        assert_eq!(area.visible_lines, Some(4.0));
+        let input = world.get::<bevy::text::EditableText>(line).unwrap();
+        assert!(!input.allow_newlines);
+        assert_eq!(input.visible_lines, Some(1.0));
+        // HTML's default is two rows.
+        let default_rows = world.get::<bevy::text::EditableText>(long_field).unwrap();
+        assert_eq!(default_rows.visible_lines, Some(2.0));
+    }
+    assert_eq!(text_of(&mut ui, note), "first & only");
+    let (note_rect, line_rect) = {
+        let world = ui.world_mut();
+        (
+            node_rect(world, note).expect("laid out"),
+            node_rect(world, line).expect("laid out"),
+        )
+    };
+    assert!(
+        note_rect.height() > 3.0 * line_rect.height(),
+        "four rows against one: {note_rect:?} {line_rect:?}"
+    );
+    // A line longer than the field wraps onto more lines.
+    let lines = ui
+        .world_mut()
+        .get::<bevy::text::TextLayoutInfo>(long_field)
+        .expect("laid out text")
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.line_index)
+        .max();
+    assert!(lines >= Some(2), "a 150-character line in 200px: {lines:?}");
+
+    // Typing: characters and Enter, through the widget's keyboard handling.
+    let window = window_of(&mut ui);
+    let mut press = |ui: &mut TestUi, code: KeyCode, key: Key, text: Option<&str>| {
+        ui.world_mut()
+            .resource_mut::<Messages<KeyboardInput>>()
+            .write(KeyboardInput {
+                key_code: code,
+                logical_key: key,
+                state: ButtonState::Pressed,
+                text: text.map(Into::into),
+                repeat: false,
+                window,
+            });
+        ui.update(2);
+    };
+    ui.click_at(Vec2::new(note_rect.max.x - 4.0, note_rect.max.y - 4.0));
+    ui.take_signals();
+    press(&mut ui, KeyCode::End, Key::End, None);
+    press(&mut ui, KeyCode::Enter, Key::Enter, None);
+    press(
+        &mut ui,
+        KeyCode::KeyB,
+        Key::Character("b".into()),
+        Some("b"),
+    );
+    assert_eq!(text_of(&mut ui, note), "first & only\nb");
+    // Up moves the cursor onto the line above (End: to its end).
+    press(&mut ui, KeyCode::ArrowUp, Key::ArrowUp, None);
+    press(&mut ui, KeyCode::End, Key::End, None);
+    press(
+        &mut ui,
+        KeyCode::KeyA,
+        Key::Character("a".into()),
+        Some("a"),
+    );
+    assert_eq!(text_of(&mut ui, note), "first & onlya\nb");
+    // In an `<input>`, Enter is not text.
+    ui.click_at(line_rect.center());
+    ui.take_signals();
+    press(&mut ui, KeyCode::Enter, Key::Enter, None);
+    assert_eq!(text_of(&mut ui, line), "one");
+
+    let expected_note = text_of(&mut ui, note);
+    let at = node_rect(ui.world_mut(), go).expect("laid out").center();
+    ui.click_at(at);
+    let submits: Vec<ElementSignal> = ui
+        .take_signals()
+        .into_iter()
+        .filter(|signal| signal.trigger == SignalTrigger::Submit)
+        .collect();
+    assert_eq!(submits.len(), 1);
+    assert_eq!(
+        submits[0].payload["note"].as_str(),
+        Some(expected_note.as_str())
+    );
+    assert_eq!(submits[0].payload["line"].as_str(), Some("one"));
+}

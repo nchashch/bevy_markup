@@ -222,7 +222,8 @@
 //!
 //! - `system_fonts`: fall back to installed system fonts per script (e.g. CJK)
 //!   when the chosen font lacks glyphs.
-//! - `text-input`: `<input type="text">` maps to Bevy's editable-text widget
+//! - `text-input`: `<input type="text">` and `<textarea>` (multi-line) map
+//!   to Bevy's editable-text widget
 //!   ([`EditableText`](bevy::text::EditableText) + `TextInput`); the widget
 //!   crate isn't part of the crate's minimal `ui_api` bevy features, so it's
 //!   opt-in.

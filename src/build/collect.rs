@@ -17,6 +17,8 @@ use crate::focus::{self, Focusable};
 use crate::html::HtmlElement;
 use crate::signals::{self, SignalBinding};
 use crate::template::decode_attribute;
+#[cfg(feature = "text-input")]
+use crate::template::decode_text;
 
 use super::skeleton::SkeletonPass;
 use super::spec::{NodeSpec, item_shell_reactive};
@@ -196,6 +198,45 @@ pub(super) struct TextInputSpec {
     /// The `maxlength` attribute: the widget ignores edits past it (its
     /// own `set_text` still writes longer text — the app's value wins).
     pub(super) max_characters: Option<usize>,
+    /// A `<textarea>`: Enter inserts a newline (Bevy's `allow_newlines`) and
+    /// long lines soft-wrap at the field's width; an `<input>` is one line.
+    pub(super) multiline: bool,
+    /// The field's height in lines when CSS leaves it `auto`: a textarea's
+    /// `rows` (HTML's default 2, clamped to [`MAX_TEXTAREA_ROWS`]), one for
+    /// an input — Bevy's `visible_lines`.
+    pub(super) rows: f32,
+}
+
+#[cfg(feature = "text-input")]
+impl TextInputSpec {
+    /// The widget's state for this field: the initial text, the cursor at
+    /// its end, and the field's settings.
+    pub(super) fn editable_text(&self) -> bevy::text::EditableText {
+        let mut text = bevy::text::EditableText::new(self.initial.clone());
+        text.max_characters = self.max_characters;
+        text.allow_newlines = self.multiline;
+        text.visible_lines = Some(self.rows);
+        text
+    }
+}
+
+/// The most `rows` a `<textarea>` takes: the attribute is template input
+/// (ADR 0044), and its lines become the field's height.
+#[cfg(feature = "text-input")]
+pub(super) const MAX_TEXTAREA_ROWS: f32 = 500.0;
+
+/// A `<textarea>`'s initial value: its text content, character references
+/// decoded, with the newline right after the start tag dropped (HTML's
+/// rule, so `<textarea>\nText</textarea>` starts with "Text").
+#[cfg(feature = "text-input")]
+fn textarea_text(tag: &tl::HTMLTag, parser: &tl::Parser) -> String {
+    let raw = tag.inner_text(parser);
+    let text = decode_text(raw.as_ref());
+    let text = text
+        .strip_prefix("\r\n")
+        .or_else(|| text.strip_prefix('\n'))
+        .unwrap_or(&text);
+    text.to_owned()
 }
 
 /// A node to spawn: a text block, a container of further items, a widget, a
@@ -227,7 +268,7 @@ pub(super) enum Item {
         meta: Box<ElementMeta>,
         children: Vec<Item>,
     },
-    /// A `<input type="text">` (the `text-input` feature).
+    /// A `<input type="text">` or a `<textarea>` (the `text-input` feature).
     #[cfg(feature = "text-input")]
     TextInput {
         meta: Box<ElementMeta>,
@@ -1014,10 +1055,12 @@ fn collect_node(
         boxed.fade(style.opacity);
 
         #[cfg(feature = "text-input")]
-        if element.tag == "input" && input_is_text(tag) {
+        if (element.tag == "input" && input_is_text(tag)) || element.tag == "textarea" {
             // An editable text field (ADR 0016): a block with the widget's
-            // components; its content is the field's state, not walked markup.
-            // HTML inputs are focusable unless `tabindex="-1"`.
+            // components; its content is the field's state, not walked markup
+            // (a textarea's text is its initial value). HTML inputs are
+            // focusable unless `tabindex="-1"`.
+            let multiline = element.tag == "textarea";
             focus = focus::focusable(tag, &signals, true);
             let attr = |key: &str| {
                 tag.attributes()
@@ -1040,7 +1083,11 @@ fn collect_node(
                     keyed: ctx.window.is_some(),
                 }),
                 value: TextInputSpec {
-                    initial: attr("value").unwrap_or_default(),
+                    initial: if multiline {
+                        textarea_text(tag, ctx.parser)
+                    } else {
+                        attr("value").unwrap_or_default()
+                    },
                     font,
                     color,
                     name: attr("name"),
@@ -1049,6 +1096,15 @@ fn collect_node(
                         .get("maxlength")
                         .flatten()
                         .and_then(|max| max.as_utf8_str().parse().ok()),
+                    multiline,
+                    rows: if multiline {
+                        attr("rows")
+                            .and_then(|rows| rows.trim().parse::<f32>().ok())
+                            .filter(|rows| rows.is_finite() && *rows >= 1.0)
+                            .map_or(2.0, |rows| rows.floor().min(MAX_TEXTAREA_ROWS))
+                    } else {
+                        1.0
+                    },
                 },
             });
             continue;

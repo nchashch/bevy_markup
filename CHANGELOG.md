@@ -15,6 +15,10 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
   (clicks, presses, releases, submits, enter/leave) is written, so a system
   ordered after it can filter or rename signals before any `Update` reader
   sees them.
+- `<textarea>` (feature `text-input`): a multi-line text field on Bevy's
+  `EditableText` — Enter inserts a newline, `rows` sets the height (default
+  2), long lines wrap, the text content is the initial value, and a form
+  submits it under its `name`.
 
 ### Security
 

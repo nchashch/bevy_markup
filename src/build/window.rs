@@ -595,6 +595,7 @@ fn is_walked_through(ctx: &Ctx, handle: tl::NodeHandle) -> bool {
                 | "pre"
                 | "button"
                 | "input"
+                | "textarea"
                 | "img"
                 | "head"
                 | "script"

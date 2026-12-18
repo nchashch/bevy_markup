@@ -196,8 +196,7 @@ fn spawn_attached(commands: &mut Commands, parent: Entity, spec: &NodeSpec) -> E
     }
     #[cfg(feature = "text-input")]
     if let Some(input) = &spec.text_input {
-        let mut text = EditableText::new(input.initial.clone());
-        text.max_characters = input.max_characters;
+        let text = input.editable_text();
         entity.insert((
             text,
             InputValue(input.initial.clone()),
@@ -799,14 +798,14 @@ fn update_spec<'a>(
             put(&mut entity, Some(TextColor(input.color)));
             let stored = entity.get::<InputValue>().map(|value| value.0.as_str());
             if stored != Some(input.initial.as_str()) {
-                let mut text = EditableText::new(input.initial.clone());
-                text.max_characters = input.max_characters;
-                entity.insert((text, InputValue(input.initial.clone())));
-            } else if entity.get::<EditableText>().map(|text| text.max_characters)
-                != Some(input.max_characters)
-            {
-                if let Some(mut text) = entity.get_mut::<EditableText>() {
+                entity.insert((input.editable_text(), InputValue(input.initial.clone())));
+            } else if let Some(mut text) = entity.get_mut::<EditableText>() {
+                // The settings follow the markup in place: the typed text stays.
+                let settings = (input.max_characters, input.multiline, Some(input.rows));
+                if (text.max_characters, text.allow_newlines, text.visible_lines) != settings {
                     text.max_characters = input.max_characters;
+                    text.allow_newlines = input.multiline;
+                    text.visible_lines = Some(input.rows);
                 }
             }
             put(

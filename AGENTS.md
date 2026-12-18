@@ -57,7 +57,7 @@ never reach library users. A missing feature shows up in `cargo check --lib`.
 | `HtmlTooltips { template, gap }`, `HtmlTooltip { element }` | Resource, Component | `data-tooltip="key"` (+ `data-tooltip-args` JSON, `data-tooltip-placement` right/left/above/below): while a pointer hovers the element or a descendant (nearest wins), an `HtmlUi` of `template` with `key`/`args`/`placement` is anchored beside it (the nearest ancestor that has a node — a link span carries the tooltip but no box); refreshed by updates, despawned on leave |
 | `ElementSignal`, `ElementSignals`, `SignalBinding`, `SignalTrigger`, `SignalSource`, `ActivationInput` | Message, Component, enums | `data-on-<trigger>`/`data-with` hooks: buffered interaction signals (click = primary button or activation, auxclick = other buttons, press/release = any button, enter/leave — a pointer that vanishes (touch end: Bevy despawns it and drops it from the hover map) emits every entered element's leave —, submit = the form's `<button type="submit">` (or a `type`-less `<button>`) clicked or activated — it counts as bound for `click`, so a bound ancestor's click doesn't fire, and the activation is the submit's source — payload `{name: value}` of its named inputs); `source`: `Pointer { pointer, button, position, count }` / `Hover { pointer }` / `Activation(input)`; deepest bound element wins |
 | `PseudoState { hovered, active, focused, focus_visible }` | Component | `:hover`/`:active` (from picking) and `:focus`/`:focus-visible` (from `InputFocus`/`InputFocusVisible`) per element; a change restyles in place; apps may set it |
-| `Focusable { autofocus, tab_index }` | Component | on focusable elements (`data-on-click`, `<button>`, text `<input>` or `tabindex >= 0`; a negative `tabindex` opts out); `focus.rs` `sync_navigation` gives the ones in scope Bevy's `TabIndex` (`bevy_tab_index()`: 0 → `i32::MAX` so positive values come first, as in HTML; none under `display: none`) and each focus-taking root a `TabGroup` (modal on the active `HtmlModal` only) |
+| `Focusable { autofocus, tab_index }` | Component | on focusable elements (`data-on-click`, `<button>`, text `<input>`, `<textarea>` or `tabindex >= 0`; a negative `tabindex` opts out); `focus.rs` `sync_navigation` gives the ones in scope Bevy's `TabIndex` (`bevy_tab_index()`: 0 → `i32::MAX` so positive values come first, as in HTML; none under `display: none`) and each focus-taking root a `TabGroup` (modal on the active `HtmlModal` only) |
 | `HtmlFocus` | SystemParam | `navigate(CompassOctant)` (shows focus; `FocusEdge` at an edge), `activate(ActivationInput)` (the input the app saw: `Key`, `GamepadButton`, `Synthetic` for harnesses, `Other`), `focused()` — the app binds its own input |
 | `HtmlModal`, `HtmlNoFocus` | Component | on an `HtmlUi` root: confine focus to it while visible / never take focus |
 | `FocusEdge { entity, direction }`, `ActivateElement { entity }` | EntityEvent | no neighbour in that direction / emit the element's click signals |
@@ -2291,8 +2291,7 @@ Known limits (each skipped/ignored value is logged at `debug`):
   supported (Bevy reserves the space but doesn't place content in it).
 - **Interactivity:** no `position: sticky` (bevy has no sticky position;
   a layout-time scroll-aware component would be a new feature with its
-  own ADR), no `<textarea>` (bevy's `TextInput` widget is single-line
-  only), no built-in `<input type="checkbox">`/`<input type="radio">`
+  own ADR), no built-in `<input type="checkbox">`/`<input type="radio">`
   widgets (bevy has no checkbox; build one with the custom-elements
   mechanism — `is="checkbox"` + a click handler). Text input behind the
   `text-input` feature
@@ -2302,7 +2301,15 @@ Known limits (each skipped/ignored value is logged at `debug`):
   re-render sets the text only when the `value` attribute changes; the
   input's grid placement (named lines included) and styling are kept on
   updates like any element's; `maxlength` maps to `max_characters`
-  (ADR 0023), `placeholder` isn't read).
+  (ADR 0023), `placeholder` isn't read). `<textarea>` is the same field,
+  multi-line: `allow_newlines` (Enter inserts a newline; in an `<input>` it
+  propagates, for submit actions), `visible_lines` from `rows` (HTML's
+  default 2; at most `MAX_TEXTAREA_ROWS`, 500), the text content as the
+  initial value (character references decoded, the newline right after the
+  start tag dropped; child tags are not kept — a template's `{{ }}` output is
+  escaped, so it arrives as text), soft-wrapped at the field's width (the
+  widget's default `LineBreak`); Bevy's editor gives it the cursor,
+  selection, Up/Down/Home/End and the clipboard.
   Declaratively
   (always): `data-on-<trigger>`/`data-with` emit
   [`ElementSignal`] messages (`signals.rs`; click/auxclick/press/release via
