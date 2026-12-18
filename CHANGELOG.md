@@ -15,6 +15,11 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 
 ### Changed
 
+- `bevy_mcp_harness` is a dev-dependency instead of an optional dependency;
+  the `dev-tools` feature now only switches the examples' harness code on.
+  Enabling `dev-tools` on bevy_markup in your own app no longer pulls in the
+  harness (it never served anything there: it is the examples' QA surface).
+
 - **Breaking:** Fluent resources are parsed and formatted by bevy_markup
   itself (ADR 0054); fluent-rs (`fluent`, `fluent-bundle`,
   `fluent-syntax`) is no longer a dependency, and the `ftl_check` module

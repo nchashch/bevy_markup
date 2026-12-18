@@ -39,8 +39,10 @@ fuzzing = ["dep:wgpu-types", "svg"]
 # Dev/QA only: serves the examples over localhost BRP + MCP
 # (bevy_mcp_harness), so an agent can playtest them — `game/screenshot`
 # (the examples' README screenshots), `game/ui`, input mocks. Never enabled
-# in a shipped build.
-dev-tools = ["dep:bevy_mcp_harness"]
+# in a shipped build. Only switches the examples' harness code on: the
+# harness itself is a dev-dependency (below), never a dependency of the
+# library, so bevy_mcp_harness can depend on bevy_markup without a cycle.
+dev-tools = []
 # `<input type="text">` maps to Bevy 0.20's editable-text widget
 # (`EditableText` + `TextInput`); the widget crate isn't part of the
 # crate's minimal `ui_api` bevy features, so it's opt-in.
@@ -143,14 +145,16 @@ simplecss = { version = "0.2.2", optional = true }
 # are the ones usvg builds. The same version usvg resolves (one copy in
 # Cargo.lock; `svg::tests::usvg_and_the_depth_check_share_…` checks it).
 svgtypes = { version = "0.16.2", optional = true }
-# Only for the `dev-tools` feature: the examples' QA tool surface — localhost
-# BRP + MCP (bevy_mcp_harness) so an agent can playtest the examples:
-# `game/screenshot` (the examples' README screenshots), `game/ui`, input
-# mocks. Inert unless enabled; the library itself never touches it. Same
-# author as bevy_markup; bevy 0.20 only.
-bevy_mcp_harness = { version = "0.4.0", optional = true }
 
 [dev-dependencies]
+# The examples' QA tool surface, used only under the `dev-tools` feature:
+# localhost BRP + MCP so an agent can playtest the examples —
+# `game/screenshot` (the examples' README screenshots), `game/ui`, input
+# mocks. A dev-dependency, not an optional one, because bevy_mcp_harness is
+# to depend on bevy_markup: dev-dependencies don't reach dependents, so
+# there is no cycle (cargo can't make a dev-dependency optional, hence it is
+# always built for examples and tests). Same author; bevy 0.20 only.
+bevy_mcp_harness = "0.4.0"
 # fluent-syntax and fluent-bundle as the parser's and the formatter's
 # differential oracles (ADR 0054), and the content lint's pseudo-locale
 # check.

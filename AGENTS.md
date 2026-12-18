@@ -66,7 +66,8 @@ Re-exported crates (their types appear in the API): `tl` (the
 `system_font_discovery`), `text-input` (the editable-text widget),
 `hot-reload` (the file watcher), `svg` (`.svg` images via usvg/resvg,
 ADR 0038, in the icon subset of ADR 0051; `fuzzing` implies it), `fuzzing` (the fuzz harness),
-`dev-tools` (the examples' QA surface), and `hotpath` / `hotpath-alloc` /
+`dev-tools` (the examples' QA surface; `bevy_mcp_harness` is a dev-dependency,
+not an optional one, so the harness can depend on bevy_markup without a cycle), and `hotpath` / `hotpath-alloc` /
 `hotpath-prometheus` / `hotpath-cloud` (hotpath profiling: `#[hotpath::measure]`
 on the pipeline systems and hot internals, `#[hotpath::main]` on every
 example's `main`, all as `cfg_attr(feature = "hotpath", …)`: without a

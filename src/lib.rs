@@ -237,7 +237,8 @@
 //! - `fuzzing`: exposes `bevy_markup::fuzz` (`#[doc(hidden)]`, not covered by
 //!   semver): internal glue for the fuzz targets in `testing/fuzz/`.
 //! - `dev-tools`: QA only — serves the examples over localhost BRP + MCP so
-//!   agents can playtest them. Never enabled in a shipped build.
+//!   agents can playtest them. It adds nothing to the library: the harness
+//!   is a dev-dependency. Never enabled in a shipped build.
 //! - `hotpath`, `hotpath-alloc`, `hotpath-prometheus`, `hotpath-cloud`:
 //!   [hotpath](https://hotpath.rs) profiling of the pipeline's systems
 //!   (render, localize, build, cascade lookups, signals, …). Enable `hotpath`
