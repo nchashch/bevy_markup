@@ -2709,3 +2709,61 @@ fn text_fields_draw_a_cursor_in_caret_color() {
         "auto: its own text color"
     );
 }
+
+/// Esc leaves a text field, and focus stays off it: Bevy's widget clears
+/// `InputFocus` on Esc, and the focus repair used to put it back on the
+/// remembered field the same frame. A click focuses the field again.
+#[cfg(feature = "text-input")]
+#[test]
+fn escape_blurs_a_text_field() {
+    let page = r#"<div class="app">
+  <button id="first" data-on-click="b">First</button>
+  <textarea id="note"></textarea>
+</div>"#;
+    let mut ui = page_ui(
+        "signals-escape",
+        page,
+        "textarea { width: 200px } button { width: 100px; height: 24px }",
+        TemplateContext::new(),
+    );
+    ui.settle();
+    ui.update(1);
+    let note = {
+        let world = ui.world_mut();
+        let mut elements = world.query::<(Entity, &HtmlElement)>();
+        elements
+            .iter(world)
+            .find(|(_, element)| element.id.as_deref() == Some("note"))
+            .map(|(entity, _)| entity)
+            .expect("note")
+    };
+    let focused = |ui: &mut TestUi| {
+        ui.world_mut()
+            .resource::<bevy::input_focus::InputFocus>()
+            .get()
+    };
+    let rect = node_rect(ui.world_mut(), note).expect("laid out");
+    ui.click_at(rect.center());
+    ui.update(2);
+    assert_eq!(focused(&mut ui), Some(note), "the click focuses the field");
+    let window = window_of(&mut ui);
+    ui.world_mut()
+        .resource_mut::<Messages<KeyboardInput>>()
+        .write(KeyboardInput {
+            key_code: KeyCode::Escape,
+            logical_key: Key::Escape,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window,
+        });
+    ui.update(5);
+    assert_eq!(
+        focused(&mut ui),
+        None,
+        "Esc left the field, and nothing took focus"
+    );
+    ui.click_at(rect.center());
+    ui.update(2);
+    assert_eq!(focused(&mut ui), Some(note), "a click focuses it again");
+}

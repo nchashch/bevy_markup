@@ -18,7 +18,11 @@
 //! - **Autofocus**: when focus isn't on a focusable element in scope (nothing
 //!   focused yet, the focused element was despawned, a modal opened), focus
 //!   moves to the element with the `autofocus` attribute, else the first
-//!   focusable element in scope.
+//!   focusable element in scope. A blur is kept: focus cleared while the
+//!   element it left is still focusable and in scope, with no modal opened
+//!   since (Esc in a text field — Bevy's widget clears the focus — or the
+//!   app's own [`InputFocus::clear`]), stays cleared until something is
+//!   focused again.
 //! - **Updates keep focus**: content updates keep matching elements (and
 //!   focus on them) in place; when the focused element is replaced, focus
 //!   returns to the element with the same `id` in the same `HtmlUi` (give
@@ -403,11 +407,15 @@ fn html_root(
         .find(|&ancestor| roots.contains(ancestor))
 }
 
-/// The last focused element by root and `id`, to restore after a rebuild.
+/// The last focused element by root and `id`, to restore after a rebuild;
+/// the entity itself and the modal open then, to tell a blur (focus
+/// cleared, the element still there) from lost focus.
 #[derive(Resource, Default)]
 struct FocusMemory {
     root: Option<Entity>,
     id: Option<String>,
+    entity: Option<Entity>,
+    modal: Option<Entity>,
 }
 
 /// Runs before this frame's rebuilds can despawn the focused element.
@@ -416,6 +424,7 @@ fn remember_focus(
     elements: Query<&HtmlElement, With<Focusable>>,
     parents: Query<&ChildOf>,
     roots: Query<(), With<HtmlUi>>,
+    scope: FocusScope,
     mut memory: ResMut<FocusMemory>,
 ) {
     let Some(entity) = focus.get() else {
@@ -426,6 +435,8 @@ fn remember_focus(
     };
     memory.root = html_root(entity, &parents, &roots);
     memory.id = element.id.clone();
+    memory.entity = Some(entity);
+    memory.modal = scope.active_modal();
 }
 
 /// Keeps `PseudoState`'s focus bits in step with `InputFocus` /
@@ -561,6 +572,20 @@ fn repair_focus(
             || (scope.nodes.contains(entity) && !markup.contains(entity))
             || (targets.contains(entity) && scope.in_modal_scope(entity, modal))
     }) {
+        return;
+    }
+    // A blur: focus was cleared (Esc in a text field — Bevy's widget does
+    // that — or the app's `InputFocus::clear`) while the element it left is
+    // still there, focusable and in scope, and no modal opened since. Putting
+    // focus back undid every blur the same frame: Esc never left a field.
+    // Lost focus (the element despawned or made unfocusable, a modal opened)
+    // is still repaired below.
+    if current.is_none()
+        && memory
+            .entity
+            .is_some_and(|entity| navigable.contains(entity) && scope.in_modal_scope(entity, modal))
+        && memory.modal == modal
+    {
         return;
     }
     let remembered = memory.id.as_deref().and_then(|id| {

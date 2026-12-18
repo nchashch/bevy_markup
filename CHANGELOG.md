@@ -82,6 +82,9 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 
 ### Fixed
 
+- Esc in a text field didn't leave it: Bevy's widget cleared the focus and the
+  focus repair put it back on the same field the same frame. A blur (focus
+  cleared while its element is still focusable, no new modal) is now kept.
 - Text fields showed no cursor and no selection: Bevy draws them only for a
   field with a `TextCursorStyle`, which none had. Every field now has one, the
   cursor in `caret-color`.

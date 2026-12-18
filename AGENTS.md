@@ -214,7 +214,9 @@ testing/
   custom_elements.rs  `is="…"` + `data-*` dataset → app-defined systems run on spawn
                    (define_html_element, ElementConnected; CustomElements registry)
   focus.rs         Focusable/HtmlFocus/HtmlModal/HtmlNoFocus: focus scope sync, repair (id restore,
-                   autofocus, else the first focusable in document order), despawn-safe focus
+                   autofocus, else the first focusable in document order; a blur — focus
+                   cleared while its element is still focusable, no new modal, e.g. Esc in a
+                   text field — is left alone), despawn-safe focus
                    states (a signal handler that despawns the UI the same frame a focus state
                    changes can't panic — `try_insert`; `(remember_focus, update_focus_states)`
                    run after `dispatch_signals`, so a handler-driven focus move styles the same
@@ -1612,7 +1614,8 @@ known gaps:
     propagates `InheritedVisibility` itself, which Bevy's navigator needs);
     `html_focus_tabs_in_html_order` (Tab order with positive/zero/negative
     `tabindex`, `<button>`, `display: none`, wrapping, modal confinement,
-    removal on rebuild, `<button autofocus>`).
+    removal on rebuild, `<button autofocus>`); `escape_blurs_a_text_field`
+    (signals, `text-input`: Esc leaves the field and repair leaves it so).
   - [x] Positioning: vector `layout_position` (`absolute` by `top`/`left` and
     by `right: %`/`bottom`, `relative` offset, `static` ignoring insets, plus
     `z-index`/`border-radius`/`border-color` that must not move anything)
