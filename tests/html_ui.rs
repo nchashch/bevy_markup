@@ -13984,3 +13984,43 @@ html-ui
         );
     }
 }
+
+/// A replacement editor needs the existing CSS even when the style did not change.
+#[cfg(feature = "text-input")]
+#[test]
+fn bound_value_keeps_rendered_glyphs() {
+    let mut ui = TestUi::with_layout(
+        "bound-field",
+        &[
+            ("page.html", r#"<input type="text" value="{{ v }}">"#),
+            ("style.css", "input { width: 320px; font-size: 26px; }"),
+        ],
+        UVec2::new(540, 180),
+    )
+    .stylesheet("style.css")
+    .spawn(
+        "page.html",
+        TemplateContext::new().with("v", "Orchard"),
+        Node::default(),
+    );
+    ui.update(30);
+    let root = ui.root();
+    let world = ui.world_mut();
+    let field = world
+        .query_filtered::<Entity, With<bevy::ui_widgets::TextInput>>()
+        .single(world)
+        .unwrap();
+    for value in ["Orchard", "Meadow", "Elm", "Wildflowers"] {
+        ui.world_mut()
+            .get_mut::<TemplateContext>(root)
+            .unwrap()
+            .insert("v", value);
+        ui.update(10);
+        let layout = ui
+            .world_mut()
+            .get::<bevy::text::TextLayoutInfo>(field)
+            .unwrap();
+        assert_eq!(layout.glyphs.len(), value.len(), "{value}");
+        assert!(layout.size.y >= 26., "{value}: {:?}", layout.size);
+    }
+}

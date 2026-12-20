@@ -74,6 +74,7 @@ the issue may already be fixed or reported.
 | U60 | minijinja 3.1.0 | `format` panics on an integer `%f` with precision over 65535 | panic from a template | `checked_format`; patched MiniJinja | reported (email; issue to open) |
 | U62 | minijinja 3.1.0 | Deep walks of containers (printing, `~`, `in`, `==`) and constant folding aren't bounded by fuel ([bug_0253](bug_0253.md)) | stall or out-of-memory at template load or render | printing and text filters checked (`streaming_formatter`); patched MiniJinja (the rest) | found 2026-11-26; issue to open |
 | U64 | minijinja 3.1.0 | `tojson` takes any `usize` indent and writes `indent × depth` spaces per item before any limit ([bug_0256](bug_0256.md)) | stall or out-of-memory from a 93-byte template | `checked_tojson` counts the indent (`fits_printed`); patched MiniJinja | found 2026-11-28; issue to open |
+| U67 | Bevy 0.20.1 | Text measurement uses a zero minimum as height | Invisible labels | Leave minimum unset | unreported |
 
 Both are fixed in the fork [nchashch/fluent-rs](https://github.com/nchashch/fluent-rs):
 branch `fix/fuzzing-bugs` (on upstream `main`, 0.12; for the PR) and branch
@@ -1691,3 +1692,12 @@ affected (goroutine stacks grow; 2,000,000-link chains compile in 0.3 s).
   receives `state` in `from_state_and_value_mut`), and charge
   `deep_item_count` of compared items in `min_max`/`sort`/`unique`
   before comparing.
+
+## U67 — Bevy UI resolves a zero minimum as a text label's height
+
+Unreported, 2026-12-20. [Reproduction](bug_0279.md). In bevy_ui 0.20.1,
+measurement.rs resolve_axis falls back to preferred.or(min) when there is
+no known size. In widget/text.rs TextMeasure::measure takes height.effective
+in place of measuring the text's intrinsic height. A zero minimum therefore
+becomes zero height. Leave min-height unset on the text itself. The native
+and markup comparison is in examples/field-layout.

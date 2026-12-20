@@ -33,6 +33,7 @@ which gilrs bundles.
 
 | | Example |
 |---|---|
+| <img src="screenshots/field-layout.png" width="240"> | [`field-layout`](field-layout/) — `cargo run --example field-layout --features text-input`<br><br>Compare native and markup flex labels and replace a bound field value. |
 | <img src="screenshots/inputs.png" width="240"> | [`inputs`](inputs/) — `cargo run --example inputs --features text-input`<br><br>Text fields: `<input type="text">` renders Bevy's editable-text widget; the app reads the fields' `EditableText` into the context, so a preview follows every keystroke, and reset buttons write fields back. Without the feature the fields don't render. |
 | <img src="screenshots/forms.png" width="240"> | [`forms`](forms/) — `cargo run --example forms --features text-input`<br><br>Form submission: clicking a `<button type="submit">` emits the form's `Submit` signal with a JSON object of the named fields' live values; the template swaps the form for a receipt panel (plus a non-submitting `type="button"`). |
 | <img src="screenshots/links.png" width="240"> | [`links`](links/) — `cargo run --example links`<br><br>`<a href>` links: clicks (and keyboard activation) emit the `open` signal with the href, recorded in a status line; ← → ↑ ↓ / LB RB cycle the links and the Language button, with `:focus-visible` styling. |

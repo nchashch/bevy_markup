@@ -127,7 +127,7 @@ fn handle_signals(
     root: Query<Entity, With<HtmlUi>>,
     elements: HtmlElements,
     mut signals: MessageReader<ElementSignal>,
-    mut commands: Commands,
+    mut fields: Query<&mut EditableText>,
 ) {
     let Ok(root) = root.single() else {
         return;
@@ -141,10 +141,13 @@ fn handle_signals(
             "reset-title" => ("title", "Cartographer"),
             _ => continue,
         };
-        if let Some(field) = elements.by_id(root, initial.0) {
-            commands
-                .entity(field)
-                .insert(EditableText::new(initial.1.to_string()));
+        if let Some(field) = elements.by_id(root, initial.0)
+            && let Ok(mut text) = fields.get_mut(field)
+        {
+            text.pending_edits.clear();
+            text.pending_paste = None;
+            text.editor.set_text(initial.1);
+            text.queue_edit(bevy::text::TextEdit::TextEnd(false));
         }
     }
 }

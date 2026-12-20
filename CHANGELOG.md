@@ -82,6 +82,7 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 
 ### Fixed
 
+- Changing the bound value of a text input or textarea now preserves its font and refreshes the displayed text, including when the replacement is shorter.
 - Esc in a text field didn't leave it: Bevy's widget cleared the focus and the
   focus repair put it back on the same field the same frame. A blur (focus
   cleared while its element is still focusable, no new modal) is now kept.

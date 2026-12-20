@@ -420,11 +420,12 @@ examples/
                    inside the Markdown, the prose is Fluent values in
                    Markdown (`markdown: true`); Q / E + bumpers switch
                    pages, Language button, Space / Y
+  field-layout/    native/markup flex parity and bound editor regression (bug_0278, U67)
   inputs/          text input fields (ADR 0016, `--features text-input`):
                    name/title fields (first `autofocus`), the app reads the
                    fields' `EditableText` into the context so a preview
-                   paragraph follows every keystroke, reset buttons write a
-                   fresh `EditableText` (by id via `HtmlElements`); arrows
+                   paragraph follows every keystroke. Reset buttons update
+                   the existing editor (by id via `HtmlElements`); arrows
                    / D-pad move between fields, ← → move the caret while a
                    field holds focus (shared input.rs is input-aware);
                    Space / Y = language
@@ -662,6 +663,7 @@ examples/assets/   the examples' content (AssetPlugin file_path; no fonts: syste
                    locales/{en-US,de} (`markdown: true` — journal + notes values)
   markdown/        reader.md (+ release.md, tutorial.md), style.css,
                    locales/{en-US,de} (`markdown: true` — the documents)
+  field-layout/    native/markup flex parity and bound editor regression (bug_0278, U67)
   inputs/          profile.html, style.css (input + focus ring), locales/{en-US,de}
   links/           report.html, style.css (a:hover/:focus-visible), locales/{en-US,de}
   forms/           signup.html, style.css, locales/{en-US,de}
@@ -1093,6 +1095,8 @@ examples/assets/   the examples' content (AssetPlugin file_path; no fonts: syste
   message. Every visible string in `l10n.html` and the demo shell has a key.
 
 ## Gotchas (verified)
+
+- On Bevy 0.20.1, `min-height: 0` on an auto-height text label can collapse it to zero (U67). Leave the minimum unset. Replace bound text in the existing editor to preserve styles and layout generation (bug_0278).
 
 - **`RemSize` is global — HtmlUis with different root font-sizes fight.**
   The build syncs Bevy's `RemSize` resource to each UI's `html` rule

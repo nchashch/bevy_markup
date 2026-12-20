@@ -798,10 +798,18 @@ fn update_spec<'a>(
             put_ref(&mut entity, Some(&input.font));
             put(&mut entity, Some(TextColor(input.color)));
             put(&mut entity, Some(input.cursor_style()));
-            let stored = entity.get::<InputValue>().map(|value| value.0.as_str());
-            if stored != Some(input.initial.as_str()) {
-                entity.insert((input.editable_text(), InputValue(input.initial.clone())));
-            } else if let Some(mut text) = entity.get_mut::<EditableText>() {
+            let changed = entity
+                .get::<InputValue>()
+                .is_none_or(|v| v.0 != input.initial);
+            if let Some(mut text) = entity.get_mut::<EditableText>() {
+                if changed {
+                    // Keep Parley's styles and layout generation. A new editor loses
+                    // both when Bevy sees no change to TextFont (bug_0278).
+                    text.pending_edits.clear();
+                    text.pending_paste = None;
+                    text.editor.set_text(&input.initial);
+                    text.queue_edit(bevy::text::TextEdit::TextEnd(false));
+                }
                 // The settings follow the markup in place: the typed text stays.
                 let settings = (input.max_characters, input.multiline, Some(input.rows));
                 if (text.max_characters, text.allow_newlines, text.visible_lines) != settings {
@@ -809,6 +817,11 @@ fn update_spec<'a>(
                     text.allow_newlines = input.multiline;
                     text.visible_lines = Some(input.rows);
                 }
+            } else {
+                entity.insert(input.editable_text());
+            }
+            if changed {
+                entity.insert(InputValue(input.initial.clone()));
             }
             put(
                 &mut entity,

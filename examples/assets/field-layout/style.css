@@ -1,0 +1,11 @@
+html { font-size: 22px; color: white; gap: 18px; }
+.row { flex-direction: row; align-items: center; gap: 12px; }
+.dot { width: 16px; height: 16px; background-color: #6fdbc4; }
+.fill { flex-grow: 1; flex-shrink: 1; flex-basis: 0; min-width: 0; min-height: 0; }
+input { width: 440px; padding: 10px; font-size: 26px; background-color: #f2f7fd; color: #16364a; }
+#replace { padding: 10px; background-color: #17624f; }
+#replace:hover { background-color: #207963; }
+.grow { flex-grow: 1; flex-shrink: 1; min-width: 0; min-height: 0; }
+.minimum { min-height: 28px; }
+.only-grow { flex-grow: 1; }
+.only-min { min-height: 0; }

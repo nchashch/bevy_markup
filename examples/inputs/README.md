@@ -37,7 +37,7 @@ two reset buttons.
   the `TemplateContext`; the preview re-renders on every change. A
   re-render sets a field's text only when the template's `value` attribute
   changes, so typing survives it.
-- **Writing fields** — the reset buttons put a fresh `EditableText` on the
+- **Writing fields** — the reset buttons update the existing editor on the
   field entity (via their `data-on-click` signals), and the widget renders
   it.
 - **Input-aware navigation** — `examples/shared/input.rs` knows fields:
