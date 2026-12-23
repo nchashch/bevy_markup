@@ -8,6 +8,21 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-24
+
+**Upgrading from 0.9** (details in the entries below):
+
+- **Fluent without fluent-rs:** `bevy_markup::fluent`, `bevy_markup::ftl_check`
+  and `LocaleBundle`'s `Deref` to a fluent bundle are gone; depend on
+  `fluent` yourself if your app used its types. Translations render the same.
+- **Templates:** a `{% block %}` name defined twice in one template now fails
+  the load with a syntax error; rename the second block.
+- **SVG:** a document with a `style` attribute over 2048 bytes, an `id` over
+  1024 bytes, a `<style>` element or DTD entities expanding past 4 MiB is
+  refused; move long declarations into presentation attributes.
+- **Signals:** `enter`/`leave` are written in `PreUpdate` (`HtmlSignalSystems`);
+  order a `PreUpdate` reader `.after(HtmlSignalSystems)`.
+
 ### Added
 
 - `HtmlSignalSystems`, a public system set in `PreUpdate` after Bevy's
@@ -1382,7 +1397,8 @@ and that update in place every frame.
   into native Bevy UI entities. Stylesheets, translations and fonts can be
   switched at runtime.
 
-[Unreleased]: https://github.com/noeticbasho/bevy_markup/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/noeticbasho/bevy_markup/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/noeticbasho/bevy_markup/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/noeticbasho/bevy_markup/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/noeticbasho/bevy_markup/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/noeticbasho/bevy_markup/compare/v0.6.0...v0.7.0

@@ -5,7 +5,7 @@ _Generated: 2026-10-28, refreshed 2026-10-29 (source `dffb748`, release 0.8.0) �
 Derived pages cite their sources with `@path` mentions; provenance records are in `.aiwg/research/provenance/records/`. Authoritative: `AGENTS.md`, `docs/agents/adr/`, `docs/agents/bugs/`, `docs/agents/reviews/`, `docs/agents/skills/`.
 
 ## Intake (3)
-- [Project intake](intake/project-intake.md) — HTML/Markdown templates + CSS + Fluent → Bevy UI library (own template engine, Fluent and CSS parsers); 0.8.0 on crates.io (2026-10-29); UI layer of prototype_19 and vtuber
+- [Project intake](intake/project-intake.md) — HTML/Markdown templates + CSS + Fluent → Bevy UI library (own template engine, Fluent and CSS parsers); 0.10.0 released 2026-12-24; UI layer of prototype_19 and vtuber
 - [Solution profile](intake/solution-profile.md) — published 0.x library; very strong verification, nightly green again since 2026-10-29
 - [Option matrix](intake/option-matrix.md) — priorities: web fidelity, robustness, small surface, update performance; tl kept over html5ever, overlays not Popover children
 

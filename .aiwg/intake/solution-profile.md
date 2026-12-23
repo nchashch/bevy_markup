@@ -15,7 +15,7 @@
 | Reliability | High | 179 of 181 filed bugs fixed with regression tests (the other two: one won't-fix, one withdrawn); pure update state machine; schedule-order shuffling in every test run |
 | Testing & quality | Very high | oracles, golden images, property/model tests, fuzzing, mutants, coverage (88–98 % by layer) |
 | Process rigor | High | 37 ADRs (0034 and 0036 accepted after measured trials; 0035 and 0037 rejected on measured evidence), bug reports, six review sessions, changelog convention, CI on every push |
-| Operations | Medium | nightly green again since 2026-10-29 (red 2026-10-14 to 2026-10-28); 0.8.0 released 2026-10-29 (the consumers still on 0.7.0 and 0.4.0) |
+| Operations | Medium | nightly green again since 2026-10-29 (red 2026-10-14 to 2026-10-28); 0.10.0 released 2026-12-24 with CI and the Nightly green (0.9.0 2026-12-01, 0.8.0 2026-10-29) |
 
 ## Recommended Profile Adjustments
 
