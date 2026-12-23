@@ -663,7 +663,7 @@ examples/assets/   the examples' content (AssetPlugin file_path; no fonts: syste
                    locales/{en-US,de} (`markdown: true` — journal + notes values)
   markdown/        reader.md (+ release.md, tutorial.md), style.css,
                    locales/{en-US,de} (`markdown: true` — the documents)
-  field-layout/    native/markup flex parity and bound editor regression (bug_0278, U67)
+  field-layout/    page.html, style.css, locales/en-US (the labels check.py finds by text)
   inputs/          profile.html, style.css (input + focus ring), locales/{en-US,de}
   links/           report.html, style.css (a:hover/:focus-visible), locales/{en-US,de}
   forms/           signup.html, style.css, locales/{en-US,de}
@@ -811,14 +811,13 @@ examples/assets/   the examples' content (AssetPlugin file_path; no fonts: syste
   (uncached). `opacity` multiplies down the tree in the computed `Style`
   (the `<html>` element reuses the root style, or its opacity would square)
   and fades text/span colors at spec time and box colors in `collect_node`.
-- MiniJinja is patched (ADR 0052): the root manifest and the four fuzz
-  workspaces' (`fuzz`, `honggfuzz`, `fuzzcheck`, `test-fuzz`) point
-  `[patch.crates-io] minijinja` at the fork's `bevy_markup/3.1.0` branch
-  (3.1.0 + the fixes for UPSTREAM U56, U57, U59, U60, U62, U64). Crates using
-  bevy_markup don't get the patch, so the local guards stay
-  (`checked_format`, the fueled filters, the tag limit, the formatter's item
-  count). Drop the patch with the MiniJinja release that has the fixes;
-  keep the five manifests in step.
+- Templates are rendered by bevy_markup's own engine (`src/tpl/`, ADR 0053,
+  superseding ADR 0049's MiniJinja and ADR 0052's patch): MiniJinja is no
+  longer a dependency, so UPSTREAM U56–U66 don't reach bevy_markup. The
+  grammar has no `set`, `~`, `*` repetition or collection-building
+  expressions, so the amplification attacks of bug_0253/0258/0265 can't be
+  written (`amplification_payloads_rejected_at_compile_time`); a block name
+  defined twice is a syntax error (bug_0280).
 - Fluent is parsed and formatted by bevy_markup (`src/ftl/`, ADR 0054);
   `fluent` 0.17 and `fluent-syntax` 0.12 are dev-dependencies only (the
   differential oracles and the content lint). The parser keeps what ADR
@@ -835,7 +834,10 @@ examples/assets/   the examples' content (AssetPlugin file_path; no fonts: syste
   `scripts/fuzz-honggfuzz.sh` / `scripts/fuzz-setup.sh` export
   `CFLAGS=… -DTRUE=true -DFALSE=false` instead (its Makefile reads
   `CFLAGS ?=`). The crate is pinned to the installed `cargo-hfuzz`
-  (`=0.5.62`): a newer library refuses to build against it.
+  (`=0.5.62`): a newer library refuses to build against it. Both scripts
+  `cargo clean -p honggfuzz` when `hfuzz_target/honggfuzz` is missing: its
+  build script copies the fuzzer there only when the crate rebuilds, and a
+  restored build cache has it pruned (UPSTREAM U68).
 - Demo typography: system fonts (Bevy `system_font_discovery`, a
   dev-dependency feature) — headers `sans-serif` (red), body `serif`
   (off-white), code/debug `monospace`. CSS themes use the generic keywords;
@@ -846,15 +848,15 @@ examples/assets/   the examples' content (AssetPlugin file_path; no fonts: syste
 ## Pipeline
 
 ```
-.html/.md (MiniJinja) --render(TemplateContext)--> HTML --tl--> DOM  [Render]
+.html/.md (tpl)      --render(TemplateContext)--> HTML --tl--> DOM  [Render]
     --data-l10n-id × ActiveLocale--> LocalizedText                     [Localize]
     --CSS (HtmlStylesheet | DefaultStylesheet) × FontFamilies--> UI    [Build] → HtmlUiBuilt
 ```
 
 - Templates: compiled at load (syntax errors fail the load); name = asset path,
-  so `.html` gets HTML autoescaping (`new_environment`'s callback covers
-  `.html`/`.htm`/`.xml`/`.md`/`.markdown`). Every render runs on fuel
-  (`HtmlTemplateLimits`, ADR 0049): an expensive or hostile template fails
+  so `.html` gets HTML autoescaping (`template::is_markup_extension`:
+  `.html`/`.htm`/`.md`/`.markdown`). Every render is bounded
+  (`HtmlTemplateLimits`: steps, output bytes, depth; ADR 0053): an expensive or hostile template fails
   that render (`RenderedHtml::Failed`) instead of stalling the app. Plain HTML renders to itself; Markdown
   (`src/md.rs::to_html`/`to_html_template`, pulldown-cmark: CommonMark + tables, strikethrough,
   task lists, footnotes; raw HTML passes through unclassed; every element
@@ -1180,11 +1182,9 @@ examples/assets/   the examples' content (AssetPlugin file_path; no fonts: syste
   render-then-parse. `tl` keeps character references as written (decode
   with `decode_text` for text, `decode_attribute` for attribute values:
   the spec's two rules, via `htmlize`) and drops `<!DOCTYPE>`.
-- MiniJinja (ADR 0049): custom filters are registered in
-  `template::new_environment`, which builds every environment (the loader,
-  the fuzz harness, the tests' `test_render`): autoescaping, the `json`
-  filter and the up-front-charging wrappers. Without the filter a map
-  prints as a template literal, not JSON, and a Rust `Debug`-style escape
+- Templates (ADR 0053): `| json` and `json(k=v)` are the engine's own JSON
+  writer (`tpl/eval.rs` `write_json`; HTML-escaped on top in markup
+  templates). Without it a map wouldn't print as JSON, and a Rust `Debug`-style escape
   (`\u{200d}`) once lost an emoji name its translation (bug_0128), so argument
   attributes (`data-l10n-args`, `data-with`, `data-tooltip-args`) are
   printed with `| json` and parsed as plain JSON

@@ -1,0 +1,6 @@
+(
+    locale: "en-US",
+    resources: [
+        "field-layout.ftl",
+    ],
+)

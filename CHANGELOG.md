@@ -82,6 +82,16 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 
 ### Fixed
 
+- `text-transform: capitalize` follows CSS Text 3 (and Chrome 159): a word's
+  first letter takes its full titlecase mapping (`ß` → `Ss`, `ﬁ` → `Fi`,
+  `ŉ` → `ʼN`; before, these stayed as written), and a word starting with
+  connector punctuation capitalizes its first letter (`_foo` → `_Foo`).
+- A template with a `{% block %}` nested inside a block of the same name
+  crashed the app (stack overflow) when it rendered (bug_0280). **Breaking:**
+  a block name defined twice in one template, nested or not, now fails the
+  template's load with a syntax error, as in Jinja (before, a second
+  sibling definition silently replaced the first). Block nesting also
+  counts toward `HtmlTemplateLimits::max_depth`.
 - Changing the bound value of a text input or textarea now preserves its font and refreshes the displayed text, including when the replacement is shorter.
 - Esc in a text field didn't leave it: Bevy's widget cleared the focus and the
   focus repair put it back on the same field the same frame. A blur (focus

@@ -16,7 +16,7 @@ This page summarises; `AGENTS.md` (current state) and the ADRs (why) are authori
 
 ## System Overview
 
-A Bevy 0.20 library that turns HTML templates (MiniJinja, or Markdown), CSS and Fluent localization into native Bevy UI entities, with 9-slice frames as CSS `border-image`. Apps spawn an `HtmlUi` with a template and a `TemplateContext`; the library renders, localizes and builds the entity tree, then updates it in place when the context, stylesheet, locale or interaction state changes. Declarative interaction (`data-on-*` signals, `:hover`/`:focus` restyles), focus and directional navigation, tooltips and anchored overlays, forms and text input are built in. It is the UI layer of the studio's games (prototype_19) and apps (vtuber).
+A Bevy 0.20 library that turns HTML templates (bevy_markup's own bounded engine, ADR 0053, or Markdown), CSS and Fluent localization into native Bevy UI entities, with 9-slice frames as CSS `border-image`. Apps spawn an `HtmlUi` with a template and a `TemplateContext`; the library renders, localizes and builds the entity tree, then updates it in place when the context, stylesheet, locale or interaction state changes. Declarative interaction (`data-on-*` signals, `:hover`/`:focus` restyles), focus and directional navigation, tooltips and anchored overlays, forms and text input are built in. It is the UI layer of the studio's games (prototype_19) and apps (vtuber).
 
 ## Problem and Outcomes
 
@@ -28,7 +28,7 @@ A Bevy 0.20 library that turns HTML templates (MiniJinja, or Markdown), CSS and 
 
 | Feature | State | Source |
 |---|---|---|
-| MiniJinja templates rendered on a fuel budget (`HtmlTemplateLimits`, ADR 0049; the crate's `json` filter prints argument attributes), Markdown templates (pulldown-cmark, converted at load) | built | ADR 0001, 0014, 0020; CHANGELOG |
+| Templates rendered by bevy_markup's own engine under step, output and depth limits (`HtmlTemplateLimits`, ADR 0053; `| json` prints argument attributes), Markdown templates (pulldown-cmark, converted at load) | built | ADR 0001, 0014, 0020; CHANGELOG |
 | HTML parsing: `astral-tl` (tag soup, no tree construction); character references decoded by the HTML spec's text and attribute rules (`htmlize`) | built (htmlize since 2026-10-29; a switch to html5ever was measured and rejected) | ADR 0035, 0036 |
 | CSS selectors parsed and matched by bevy_markup's own engine (ADR 0050) within an allowlist: combinators (`+`/`~` next to the subject), `:is()`/`:where()`/`:not()` with lists, structural incl. `:nth-last-*`/`:only-*`, interaction pseudo-classes, `data-*` attributes with every operator | built (engine since 2026-10-28) | ADR 0007, 0028, 0030, 0034, 0048 |
 | Sibling combinators away from the subject, non-`data-*` attributes, `:has()`, `:root` | not supported (restyle invalidation; the element model; engine gaps) | ADR 0034 |
@@ -45,7 +45,7 @@ A Bevy 0.20 library that turns HTML templates (MiniJinja, or Markdown), CSS and 
 
 ## Architecture (Current State)
 
-A `PostUpdate` pipeline in three chained sets (`HtmlUiSystems::{Render, Localize, Build}`) before Bevy's `UiSystems::Prepare`: render the MiniJinja template on its fuel, parse it (`astral-tl`; character references decoded with `htmlize`, ADR 0036), localize with Fluent, cascade the CSS (`lightningcss`; selectors matched by parcel_selectors over the walk's ancestor chain and sibling lists, `src/cascade/selector.rs`, ADR 0034), and reconcile a `NodeSpec` tree with the existing entities. When to update is decided by a pure state machine (`rebuild` module, ADR 0005). Details: @AGENTS.md ("Public API", "Layout", "Pipeline").
+A `PostUpdate` pipeline in three chained sets (`HtmlUiSystems::{Render, Localize, Build}`) before Bevy's `UiSystems::Prepare`: render the template within its limits (`src/tpl/`, ADR 0053), parse it (`astral-tl`; character references decoded with `htmlize`, ADR 0036), localize with Fluent (bevy_markup's own parser and formatter, `src/ftl/`, ADR 0054), cascade the CSS (bevy_markup's own parser on cssparser, `src/css/`, ADR 0048; selectors parsed and matched by bevy_markup over the walk's ancestor chain and sibling lists, `src/cascade/selector.rs`, ADR 0050), and reconcile a `NodeSpec` tree with the existing entities. When to update is decided by a pure state machine (`rebuild` module, ADR 0005). Details: @AGENTS.md ("Public API", "Layout", "Pipeline").
 
 ## Scale and Performance (Current)
 
@@ -53,8 +53,8 @@ Measured with criterion (600 elements): changing content 1.17 ms with subtree re
 
 ## Security and Compliance (Current)
 
-- Template, CSS, Fluent and Markdown input are treated as untrusted: anything reachable from user data that panics is a high-severity bug; fuzzed by cargo-fuzz (`css`, `html`, `ftl`), honggfuzz, fuzzcheck, test-fuzz and arbtest.
-- Two upstream `fluent-syntax` defects (a panic, a stack overflow) are fixed in a fork applied with `[patch.crates-io]`; apps must add the same patch (README). Upstream PRs pending (`UPSTREAM.md` U1, U2).
+- Template, CSS, Fluent and Markdown input are treated as untrusted: anything reachable from user data that panics is a high-severity bug; fuzzed by cargo-fuzz (`html`, `md`, `css`, `ftl`, `svg`), honggfuzz, fuzzcheck, test-fuzz and arbtest.
+- Upstream defects in former dependencies no longer reach users: Fluent is parsed by bevy_markup (ADR 0054; fluent-syntax's U1, U2, U47) and templates rendered by it (ADR 0053; MiniJinja's U56–U66). Open upstream defects and workarounds: `UPSTREAM.md`.
 - The `dev-tools` QA surface (localhost BRP + MCP) is never enabled in a shipped build.
 - MIT OR Apache-2.0.
 
@@ -67,10 +67,9 @@ One developer with AI coding agents (Claude Code, omp with other models); ADRs, 
 | Dependency | Use |
 |---|---|
 | Bevy 0.20 (`default-features = false`, `ui_api` and a few more) | engine, UI, picking |
-| minijinja, astral-tl, cssparser (bevy_markup's own CSS parser on it, ADR 0048), fluent, pulldown-cmark | templates, HTML parsing, CSS, localization, Markdown |
+| astral-tl, cssparser (bevy_markup's own CSS parser on it, ADR 0048), intl_pluralrules + fluent-langneg (bevy_markup's own Fluent, ADR 0054), pulldown-cmark, usvg/resvg (`svg` feature) | HTML parsing, CSS, localization, Markdown, SVG |
 | htmlize 1.1 (`unescape`, phf table) | character references (ADR 0036; replaced a 2,134-line generated table) |
-| fluent-syntax fork (`[patch.crates-io]`) | fixes for U1, U2 |
-| bevy_mcp_harness (`dev-tools`) | agent QA of the examples |
+| bevy_mcp_harness (dev-dependency, `dev-tools` switches the examples' harness on) | agent QA of the examples |
 | GitHub Actions (Ubuntu runner, lavapipe as the canonical renderer) | CI, nightly, mutants |
 | Consumers: prototype_19 (0.4.0), vtuber (0.8.0); current release 0.8.0 | studio users |
 

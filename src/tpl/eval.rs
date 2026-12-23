@@ -614,7 +614,18 @@ impl<'a> Evaluator<'a> {
             }
             Node::Block(name) => {
                 self.step()?;
-                if let Some(&(ov_tpl, ov_body)) = self.block_overrides.get(name.as_str()) {
+                // Blocks resolve by name, so a block reached from its own
+                // body would recurse: the parser refuses the duplicate that
+                // makes one (bug_0280); the depth bounds any other path.
+                if self.depth >= self.limits.max_depth {
+                    return Err(TemplateError::limit(format!(
+                        "block nesting depth exceeds max_depth ({})",
+                        self.limits.max_depth
+                    )));
+                }
+                self.depth += 1;
+                let res = if let Some(&(ov_tpl, ov_body)) = self.block_overrides.get(name.as_str())
+                {
                     self.eval_nodes(ov_tpl, ov_body)
                 } else if let Some(body) = self
                     .set
@@ -625,7 +636,9 @@ impl<'a> Evaluator<'a> {
                     self.eval_nodes(tpl_name, body)
                 } else {
                     Ok(())
-                }
+                };
+                self.depth -= 1;
+                res
             }
             Node::Import { path, alias } => {
                 self.step()?;

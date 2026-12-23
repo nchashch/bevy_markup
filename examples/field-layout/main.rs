@@ -26,6 +26,9 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     commands.insert_resource(DefaultStylesheet::new(
         assets.load("field-layout/style.css"),
     ));
+    commands.insert_resource(ActiveLocale::new(
+        assets.load("field-layout/locales/en-US/main.ftl.ron"),
+    ));
     commands
         .spawn(Node {
             width: px(540),

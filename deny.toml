@@ -10,4 +10,7 @@ ignore = [
     # ttf-parser: unmaintained, through winit's sctk-adwaita (ab_glyph) and resvg's fontdb.
     # No vulnerability reported; no upgrade exists.
     { id = "RUSTSEC-2026-0192", reason = "unmaintained, transitive via winit and fontdb; no upgrade" },
+    # chrono: unmaintained (2026-12), no vulnerability reported. Dev-only: the examples'
+    # harness (bevy_mcp_harness → rmcp → schemars' `chrono04`); never reaches library users.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, dev-only via bevy_mcp_harness/rmcp; no upgrade" },
 ]

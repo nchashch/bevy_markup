@@ -30,6 +30,17 @@ export HFUZZ_BUILD_ARGS='--config target.x86_64-unknown-linux-gnu.linker="cc"'
 # build cached on a runner with AVX-512 died with SIGILL on every input
 # on one without. Our RUSTFLAGS come after its own, so this one wins.
 export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=x86-64"
+# The fuzzer binary, hfuzz_target/honggfuzz, is copied there by the
+# honggfuzz crate's build script, which cargo reruns only when that crate
+# rebuilds. A build cache saved without it (rust-cache deletes the files at
+# the top of a target dir before saving) keeps the crate built and the
+# binary gone, and `hfuzz run` fails with "cannot execute
+# hfuzz_target/honggfuzz" (UPSTREAM U68, Nightly 50781594645): clean the
+# crate so its build script copies the binary again.
+if [ -d hfuzz_target ] && [ ! -x hfuzz_target/honggfuzz ]; then
+    cargo "+$toolchain" clean --release -p honggfuzz \
+        --target-dir hfuzz_target --target x86_64-unknown-linux-gnu
+fi
 # Build first (unbounded: a cold build can exceed the run budget); the
 # timeout then bounds only the run. `timeout` exits 124 when the budget
 # elapses — that is a normal, successful end for a fuzz campaign.

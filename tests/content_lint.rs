@@ -506,6 +506,18 @@ const PAGES: &[Page] = &[
         unlocalized: None,
     },
     Page {
+        template: "field-layout/page.html",
+        contexts: || {
+            vec![
+                json!({"query": "Orchard"}),
+                json!({"query": "Night garden"}),
+            ]
+        },
+        stylesheets: &["field-layout/style.css"],
+        locales: "field-layout/locales",
+        unlocalized: None,
+    },
+    Page {
         template: "quickstart/hello.html",
         contexts: quickstart_contexts,
         stylesheets: &["quickstart/style.css"],

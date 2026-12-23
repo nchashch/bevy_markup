@@ -926,3 +926,73 @@ fn template_value_conversions() {
     assert_eq!(TemplateValue::from(3i32), TemplateValue::Int(3));
     assert_eq!(TemplateValue::from(1.5f32), TemplateValue::Float(1.5));
 }
+
+/// bug_0280: a block nested in a block of its own name rendered itself until
+/// the stack overflowed (cargo-fuzz `md`, Nightly 50267837377). A name
+/// defined twice in one template is a syntax error, nested or not; a parent
+/// and its child still define the same names (overrides).
+#[test]
+fn a_block_name_defined_twice_is_a_syntax_error() {
+    for src in [
+        "{% block a %}x{% block a %}y{% endblock %}{% endblock %}",
+        "{% block a %}x{% endblock %}{% block a %}y{% endblock %}",
+        "{% block a %}{% block b %}{% block a %}{% endblock %}{% endblock %}{% endblock %}",
+    ] {
+        let mut set = TemplateSet::new();
+        assert_eq!(
+            set.add("t.html", src).unwrap_err().kind,
+            TemplateErrorKind::Syntax,
+            "{src}"
+        );
+    }
+    let mut set = TemplateSet::new();
+    set.add(
+        "base.html",
+        "{% block a %}<{% block b %}B{% endblock %}>{% endblock %}",
+    )
+    .unwrap();
+    set.add(
+        "child.html",
+        "{% extends \"base.html\" %}{% block b %}[{% block c %}C{% endblock %}]{% endblock %}",
+    )
+    .unwrap();
+    assert_eq!(
+        set.render(
+            "child.html",
+            &BTreeMap::new(),
+            None,
+            RenderLimits::default(),
+            true
+        )
+        .unwrap(),
+        "<[C]>"
+    );
+}
+
+/// Block nesting counts against `max_depth`, like includes and calls.
+#[test]
+fn block_nesting_counts_toward_max_depth() {
+    let mut set = TemplateSet::new();
+    set.add(
+        "t.html",
+        "{% block a %}{% block b %}{% block c %}deep{% endblock %}{% endblock %}{% endblock %}",
+    )
+    .unwrap();
+    let render = |max_depth| {
+        set.render(
+            "t.html",
+            &BTreeMap::new(),
+            None,
+            RenderLimits {
+                max_depth,
+                ..RenderLimits::default()
+            },
+            true,
+        )
+    };
+    assert_eq!(render(3).unwrap(), "deep");
+    assert_eq!(
+        render(2).unwrap_err().kind,
+        TemplateErrorKind::LimitExceeded
+    );
+}

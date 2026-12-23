@@ -484,9 +484,11 @@ pub(super) fn transform_text(
 }
 
 /// `text-transform: capitalize` as Chrome renders it (checked against it
-/// by the browser oracle, `tests/vectors/text_transform_unicode`): the
-/// first character of each word takes its simple titlecase mapping
-/// (`ǆ` → `ǅ`; `ß`, `ŉ`, `ﬁ` stay, having no single-character titlecase).
+/// by the browser oracle, `tests/vectors/text_transform_unicode`; Chrome
+/// 159 moved to CSS Text 3's rules): the first letter of each word — past
+/// leading connector punctuation (`_foo` → `_Foo`), nothing when a digit
+/// comes first — takes its full titlecase mapping (`ǆ` → `ǅ`, `ß` → `Ss`,
+/// `ﬁ` → `Fi`, `ŉ` → `ʼN`).
 /// Words are ICU's (UAX #29: apostrophes and `·` join, a word starting
 /// with a digit has nothing to capitalize, CJK breaks from Latin) plus a
 /// break around `.` and `:` between letters, where Chrome's ICU is
@@ -494,6 +496,7 @@ pub(super) fn transform_text(
 /// before `text` in the block, so a word continues across elements.
 fn capitalize(text: &str, previous: Option<char>) -> String {
     use icu_casemap::CaseMapperBorrowed;
+    use icu_casemap::options::{LeadingAdjustment, TitlecaseOptions, TrailingCase};
     use icu_segmenter::WordSegmenter;
     use icu_segmenter::options::WordBreakInvariantOptions;
 
@@ -520,17 +523,49 @@ fn capitalize(text: &str, previous: Option<char>) -> String {
         }
     }
     starts.sort_unstable();
+    starts.dedup();
+    // Each word's first letter or digit (the character CSS capitalizes;
+    // a digit means nothing to capitalize): the word start, or the first
+    // alphanumeric character before the next word start.
+    let mut capitalized: Vec<usize> = Vec::new();
+    let mut next_start = starts.iter().peekable();
+    let mut searching = false;
+    for &(at, character) in &chars {
+        while next_start.next_if(|&&start| start <= at).is_some() {
+            searching = true;
+        }
+        if searching && character.is_alphanumeric() {
+            searching = false;
+            if character.is_alphabetic() {
+                capitalized.push(at);
+            }
+        }
+    }
     let case = CaseMapperBorrowed::new();
+    let options = {
+        let mut options = TitlecaseOptions::default();
+        options.leading_adjustment = Some(LeadingAdjustment::None);
+        options.trailing_case = Some(TrailingCase::Unchanged);
+        options
+    };
+    // The root locale (CSS's `capitalize` is language-neutral here); its
+    // type is icu_locale_core's, inferred from the call below.
+    let root = "und".parse().expect("`und` is a valid language identifier");
     let mut out = String::with_capacity(text.len());
+    let mut one = [0u8; 4];
     for &(at, character) in &chars {
         if at < offset {
             continue;
         }
-        out.push(if starts.binary_search(&at).is_ok() {
-            case.simple_titlecase(character)
+        if capitalized.binary_search(&at).is_ok() {
+            out.push_str(&case.titlecase_segment_with_only_case_data_to_string(
+                character.encode_utf8(&mut one),
+                &root,
+                options,
+            ));
         } else {
-            character
-        });
+            out.push(character);
+        }
     }
     out
 }

@@ -67,14 +67,15 @@ the issue may already be fixed or reported.
 | U53 | parley 0.11.1 (via bevy_text) | `BreakLines::break_next_line_or_box` `assert!`s on its line widths, which an infinite or NaN layout width breaks ([bug_0249](bug_0249.md)) | panic in every build from text in a node whose width overflows (`3e38em`, width + margin near `f32::MAX`) | same bounds | unreported |
 | U54 | zeno 0.3.3 / swash 0.2.10 (via bevy_text) | Glyph rasterization sizes its bitmap with `u32` arithmetic: past ~32,768 px per side it overflows ([bug_0249](bug_0249.md)) | debug: panic from `font-size: 2e5px`; release: hangs past 2 min at 1.4–2.4 GB; `50000px` costs 3.5 s and 6.9 GB | computed font size clamped to `MAX_FONT_SIZE` (8192 px) | unreported |
 | U55 | bevy_text 0.20.1 | Font atlases are kept per exact font size and never freed; each new size costs at least a 512² RGBA atlas, a glyph gets an atlas as large as itself (2× the font size for tall glyphs), possibly past the device's texture limit ([bug_0250](bug_0250.md)) | memory grows with the distinct sizes and glyphs ever drawn: 2,000 sizes took 2 GB, 16 letters at 8192 px 2.3 GB; animated font sizes leak | `HtmlFontLimits` (default 2048 px, 128 distinct sizes) | unreported |
-| U56 | minijinja 3.1.0 | `join`, `split`, `lines`, `escape` allocate their result before charging fuel (21×, 4.6× past the budget) | memory past the fuel budget from a template | the fueled filter wrappers in `template.rs`; patched MiniJinja (ADR 0052) | reported (email; issue to open) |
-| U57 | minijinja 3.1.0 | Long flat expression chains overflow the stack in codegen | abort from a ~13 KB template | `tera_tag_over_limit` (64 operators per tag); patched MiniJinja | reported (email; issue to open) |
+| U56 | minijinja 3.1.0 | `join`, `split`, `lines`, `escape` allocate their result before charging fuel (21×, 4.6× past the budget) | memory past the fuel budget from a template | none needed: bevy_markup renders templates itself (ADR 0053; MiniJinja is no longer a dependency) | reported (email; issue to open) |
+| U57 | minijinja 3.1.0 | Long flat expression chains overflow the stack in codegen | abort from a ~13 KB template | none needed: bevy_markup renders templates itself (ADR 0053; MiniJinja is no longer a dependency) | reported (email; issue to open) |
 | U58 | honggfuzz-rs 0.5.62 (`cargo-hfuzz`) | Release builds add `-C target-cpu=native` | targets built on a runner with AVX-512 crash with SIGILL on every input on one without, so a cached build fails the nightly fuzz jobs | append `-C target-cpu=x86-64` in `scripts/fuzz-{setup,honggfuzz}.sh` (later flags win), cache suffix `-x86-64` | unreported |
-| U59 | minijinja 3.1.0 | `format` panics on a non-ASCII `%(key)` | panic from a 24-byte template | `checked_format`; patched MiniJinja | reported (email; issue to open) |
-| U60 | minijinja 3.1.0 | `format` panics on an integer `%f` with precision over 65535 | panic from a template | `checked_format`; patched MiniJinja | reported (email; issue to open) |
-| U62 | minijinja 3.1.0 | Deep walks of containers (printing, `~`, `in`, `==`) and constant folding aren't bounded by fuel ([bug_0253](bug_0253.md)) | stall or out-of-memory at template load or render | printing and text filters checked (`streaming_formatter`); patched MiniJinja (the rest) | found 2026-11-26; issue to open |
-| U64 | minijinja 3.1.0 | `tojson` takes any `usize` indent and writes `indent × depth` spaces per item before any limit ([bug_0256](bug_0256.md)) | stall or out-of-memory from a 93-byte template | `checked_tojson` counts the indent (`fits_printed`); patched MiniJinja | found 2026-11-28; issue to open |
+| U59 | minijinja 3.1.0 | `format` panics on a non-ASCII `%(key)` | panic from a 24-byte template | none needed: bevy_markup renders templates itself (ADR 0053; MiniJinja is no longer a dependency) | reported (email; issue to open) |
+| U60 | minijinja 3.1.0 | `format` panics on an integer `%f` with precision over 65535 | panic from a template | none needed: bevy_markup renders templates itself (ADR 0053; MiniJinja is no longer a dependency) | reported (email; issue to open) |
+| U62 | minijinja 3.1.0 | Deep walks of containers (printing, `~`, `in`, `==`) and constant folding aren't bounded by fuel ([bug_0253](bug_0253.md)) | stall or out-of-memory at template load or render | none needed: bevy_markup renders templates itself (ADR 0053; MiniJinja is no longer a dependency) | found 2026-11-26; issue to open |
+| U64 | minijinja 3.1.0 | `tojson` takes any `usize` indent and writes `indent × depth` spaces per item before any limit ([bug_0256](bug_0256.md)) | stall or out-of-memory from a 93-byte template | none needed: bevy_markup renders templates itself (ADR 0053; MiniJinja is no longer a dependency) | found 2026-11-28; issue to open |
 | U67 | Bevy 0.20.1 | Text measurement uses a zero minimum as height | Invisible labels | Leave minimum unset | unreported |
+| U68 | honggfuzz-rs 0.5.62 (`cargo-hfuzz`) | The fuzzer binary `hfuzz_target/honggfuzz` is copied by the `honggfuzz` crate's build script, which has no `rerun-if` and so runs only when the crate rebuilds; `cargo hfuzz build` succeeds without it | a build cache restored without the binary (rust-cache 2.9.3 deletes top-level files in a target dir) fails every honggfuzz job: "cannot execute hfuzz_target/honggfuzz" (Nightlies 50781594645–51303983936) | `scripts/fuzz-{setup,honggfuzz}.sh`: `cargo clean -p honggfuzz` when the binary is missing | unreported |
 
 Both are fixed in the fork [nchashch/fluent-rs](https://github.com/nchashch/fluent-rs):
 branch `fix/fuzzing-bugs` (on upstream `main`, 0.12; for the PR) and branch
@@ -1660,7 +1661,9 @@ affected (goroutine stacks grow; 2,000,000-link chains compile in 0.3 s).
 ## U66 — MiniJinja: string-input arguments and ordering comparisons walk shared containers without fuel
 
 - **Status (2026-11-28):** found by the Nightly; public like U56–U65 (the
-  maintainer asked for public issues). Unfixed locally and upstream.
+  maintainer asked for public issues). Unfixed upstream. Since ADR 0053
+  (2026-11-29) bevy_markup no longer uses MiniJinja, so this (like U56–U65)
+  doesn't reach it; kept until reported upstream (bug_0265).
 - **Project/version:** [mitsuhiko/minijinja](https://github.com/mitsuhiko/minijinja)
   3.1.0 and the `bevy_markup/3.1.0` patch branch through `fbbefc56`:
   `value/argtypes.rs` (`StringInput::from_value` → `value_to_string_cow`;
@@ -1701,3 +1704,26 @@ no known size. In widget/text.rs TextMeasure::measure takes height.effective
 in place of measuring the text's intrinsic height. A zero minimum therefore
 becomes zero height. Leave min-height unset on the text itself. The native
 and markup comparison is in examples/field-layout.
+
+## U68 — honggfuzz-rs: `cargo hfuzz build` doesn't restore a missing fuzzer binary
+
+Unreported, 2026-12-23. honggfuzz-rs 0.5.62's `build.rs` builds the C
+fuzzer and copies it to `$CARGO_HONGGFUZZ_TARGET_DIR/honggfuzz`
+(`hfuzz_target/honggfuzz`). It prints no `cargo:rerun-if-*`, so cargo runs it
+again only when the `honggfuzz` crate itself rebuilds. If the binary is
+removed while the crate's build output stays, `cargo hfuzz build` finishes
+without recreating it and `cargo hfuzz run` fails with "cannot execute
+hfuzz_target/honggfuzz, try to execute \"cargo hfuzz build\"". Swatinem/rust-cache
+does exactly that: before saving it deletes every file at the top of a target
+dir (`cleanTargetDir`, 2.9.3). The cache that `cache.yml` saved on
+2026-12-20 (a partial restore, then a rebuild of bevy_markup only) had no
+binary, and every honggfuzz job of the next three Nightlies failed in its
+first minute. Reproduction: build a target, `rm hfuzz_target/honggfuzz`,
+`cargo hfuzz build` (no rebuild), `cargo hfuzz run <t>`.
+
+Workaround: `scripts/fuzz-setup.sh` and `scripts/fuzz-honggfuzz.sh` run
+`cargo clean --release -p honggfuzz --target-dir hfuzz_target --target
+x86_64-unknown-linux-gnu` when the binary is missing, so the build script
+runs again. PR sketch: `cargo-hfuzz` checks for the binary before `run` and
+rebuilds the crate (or the build script emits
+`cargo:rerun-if-changed=<target>/honggfuzz`).

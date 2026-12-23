@@ -477,7 +477,12 @@ impl<'a> TemplateParser<'a> {
                     return Err(self.syntax("`block` requires a single identifier name"));
                 };
                 let body = self.parse_closed_body(depth, "endblock")?;
-                self.blocks.insert(name.clone(), body);
+                // A name defined twice (nested: the outer body would hold
+                // its own block, and render itself until the stack ran
+                // out, bug_0280) is an error, as in Jinja.
+                if self.blocks.insert(name.clone(), body).is_some() {
+                    return Err(self.syntax(format!("block `{name}` defined twice")));
+                }
                 Ok(Some(Node::Block(name.clone())))
             }
             "import" => {

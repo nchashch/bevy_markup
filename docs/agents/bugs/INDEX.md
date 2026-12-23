@@ -305,7 +305,7 @@ immediately paid for themselves; bug_0006–0007: the Fluent oracle; bug_0008–
 | [bug_0262](bug_0262.md) | `HtmlUi` / `HtmlModal` under a `Display::None` app container still takes focus, traps modal scope, and activates hidden buttons | `src/focus.rs` | medium | fixed | review_0010 (N06) |
 | [bug_0263](bug_0263.md) | Markdown block dedenting omits MiniJinja's `macro`, `call`, `with`, and `autoescape` tags | `src/md.rs` | medium | fixed | review_0010 (N07) |
 | [bug_0264](bug_0264.md) | CSS parser and cascade regressions after ADR 0048 (`background`, `grid`, `transition`) | `src/css/property.rs`, `src/css/grid.rs`, `src/cascade.rs` | low | fixed | review_0010 (N08) |
-| [bug_0265](bug_0265.md) | String-input filters and ordering comparisons walk shared nested tuples without fuel | `src/template.rs`; minijinja (U66) | high (DoS) | open | cargo-fuzz `html`, Nightly 46129290740, 2026-11-28 |
+| [bug_0265](bug_0265.md) | String-input filters and ordering comparisons walk shared nested tuples without fuel | `src/template.rs`; minijinja (U66) | high (DoS) | fixed (by ADR 0053's engine) | cargo-fuzz `html`, Nightly 46129290740, 2026-11-28 |
 | [bug_0269](bug_0269.md) | The SVG reference scan is quadratic on unterminated `url(` fragments | `src/svg_bounds.rs` | high (DoS) | fixed | cargo-fuzz/honggfuzz `svg`, Nightly 47808346214, 2026-12-07 |
 | [bug_0272](bug_0272.md) | The SVG render-cost estimate undercharges hairline strokes | `src/svg.rs` | medium | fixed | cargo-fuzz `svg`, Nightly 47830672027, 2026-12-07 |
 | [bug_0273](bug_0273.md) | The SVG entity-expansion bound is quadratic in unquoted declarations | `src/svg.rs` | high (DoS) | fixed | honggfuzz `svg`, Nightly 48025455039, 2026-12-08 |
@@ -315,6 +315,19 @@ immediately paid for themselves; bug_0006–0007: the Fluent oracle; bug_0008–
 | [bug_0277](bug_0277.md) | The SVG bounds miss an `href` whose id holds a quote | `src/svg_bounds.rs` | medium (DoS, bounded) | fixed | honggfuzz `svg`, Nightly 48495383334, 2026-12-10 |
 | [bug_0278](bug_0278.md) | Bound fields lose rendered text | `src/build/diff.rs` | medium | fixed | Inkling MCP, 2026-12-20 |
 | [bug_0279](bug_0279.md) | A zero minimum collapses text labels | Bevy UI | medium | upstream-unfixed | Inkling MCP, 2026-12-20 |
+| [bug_0280](bug_0280.md) | A block nested in a block of the same name renders itself until the stack overflows | `src/tpl/` | high (crash) | fixed | cargo-fuzz `md`, Nightly 50267837377, 2026-12-18 |
+
+## Discovery session metadata: bug_0280 (2026-12-20)
+
+- **Method:** the Nightly's sealed cargo-fuzz `md` stack overflows (runs
+  50267837377 and 50469453878, one signature), decrypted and replayed with
+  `scripts/fuzz-triage.sh`, then reduced by hand to the nested same-name
+  `{% block %}` in the report.
+- **Discovery agent:** Claude Opus 5.5 (`claude-opus-5-5`), Claude Code.
+- **Commit at discovery:** `4bb9a2d`.
+- **Machine/toolchain:** Linux 7.3.9-arch1-1 x86_64, rustc 1.99.1
+  (58cf8f9c3 2026-10-13); replays on cargo-fuzz's nightly
+  (cargo 1.100.0-nightly 3c0b53475 2026-09-04); Bevy 0.20.1.
 
 ## Discovery session metadata: bug_0265 (2026-11-28)
 

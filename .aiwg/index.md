@@ -5,7 +5,7 @@ _Generated: 2026-10-28, refreshed 2026-10-29 (source `dffb748`, release 0.8.0) �
 Derived pages cite their sources with `@path` mentions; provenance records are in `.aiwg/research/provenance/records/`. Authoritative: `AGENTS.md`, `docs/agents/adr/`, `docs/agents/bugs/`, `docs/agents/reviews/`, `docs/agents/skills/`.
 
 ## Intake (3)
-- [Project intake](intake/project-intake.md) — HTML/Tera + CSS + Fluent → Bevy UI library; 0.8.0 on crates.io (2026-10-29); UI layer of prototype_19 and vtuber
+- [Project intake](intake/project-intake.md) — HTML/Markdown templates + CSS + Fluent → Bevy UI library (own template engine, Fluent and CSS parsers); 0.8.0 on crates.io (2026-10-29); UI layer of prototype_19 and vtuber
 - [Solution profile](intake/solution-profile.md) — published 0.x library; very strong verification, nightly green again since 2026-10-29
 - [Option matrix](intake/option-matrix.md) — priorities: web fidelity, robustness, small surface, update performance; tl kept over html5ever, overlays not Popover children
 
@@ -18,7 +18,7 @@ Derived pages cite their sources with `@path` mentions; provenance records are i
 
 ## Testing (2)
 - [Test strategy](testing/test-strategy.md) — unit, vectors, oracles, property/model tests, golden images, five fuzzers, mutants, coverage, benchmarks
-- [Defect register](testing/defect-register.md) — bug_0001–0181: 179 fixed, none open; 15 upstream; nightly failures and the CI scaling failure (bug_0181) fixed
+- [Defect register](testing/defect-register.md) — bug_0001–0280 (271 public): 267 fixed; open upstream bug_0203, bug_0279; the MiniJinja-era bug_0265 fixed by ADR 0053's engine
 
 ## Architecture (1)
 - [Architecture](architecture/README.md) — pointer to `AGENTS.md` and ADRs 0001–0040

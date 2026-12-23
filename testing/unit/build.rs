@@ -263,6 +263,7 @@ mod ua_default_tests {
             list_style: None,
             text_transform: TextTransformSpec::None,
             white_space: None,
+            caret_color: None,
         };
         let state = ElementState::default();
         let style = styler.style_of(
@@ -313,7 +314,11 @@ mod transform_tests {
             ("\"quoted\"", "\"Quoted\""),
             ("v2next 2nd", "V2next 2nd"),
             ("a.b.c o:clock e·g 'tis", "A.B.C O:Clock E·g 'Tis"),
-            ("ǆemal ßtraße ﬁne", "ǅemal ßtraße ﬁne"),
+            // Full titlecase mappings (Chrome 159; 156 kept ß, ﬁ, ŉ).
+            ("ǆemal ßtraße ﬁne ŉa", "ǅemal Sstraße Fine ʼNa"),
+            // The first letter past connector punctuation; a digit first
+            // leaves the word alone.
+            ("_foo __bar 2nd", "_Foo __Bar 2nd"),
             ("e\u{301}cole 漢字abc", "E\u{301}cole 漢字Abc"),
             ("a  b", "A  B"),
         ] {

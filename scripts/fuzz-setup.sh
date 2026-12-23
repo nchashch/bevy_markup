@@ -36,6 +36,12 @@ case "$driver" in
         cd testing/fuzz/honggfuzz
         export HFUZZ_BUILD_ARGS='--config target.x86_64-unknown-linux-gnu.linker="cc"'
         export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=x86-64"
+        # = scripts/fuzz-honggfuzz.sh: a cache restored without the fuzzer
+        # binary rebuilds the honggfuzz crate (UPSTREAM U68).
+        if [ -d hfuzz_target ] && [ ! -x hfuzz_target/honggfuzz ]; then
+            cargo "+$toolchain" clean --release -p honggfuzz \
+                --target-dir hfuzz_target --target x86_64-unknown-linux-gnu
+        fi
         for target in html md css ftl svg; do
             cargo "+$toolchain" hfuzz build --bin "$target"
         done

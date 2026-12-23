@@ -57,7 +57,7 @@ Numbered, testable statements with what verifies each ("—" = no automated chec
 | ID | Requirement | Source | Verified by |
 |---|---|---|---|
 | NFR-SEC-001 | Template input is treated as untrusted: a panic reachable from user data is high severity | `AGENTS.md` Bug reports | fuzzing (NFR-REL-001) |
-| NFR-SEC-002 | Template (MiniJinja) autoescaping round-trips; character references are decoded one level only (htmlize, the spec's algorithm) | `AGENTS.md` Testing, ADR 0036 | `template.rs` unit tests and proptest; `entity_decoding_stays_linear_without_terminators` |
+| NFR-SEC-002 | Template autoescaping (ADR 0053) round-trips; character references are decoded one level only (htmlize, the spec's algorithm) | `AGENTS.md` Testing, ADR 0036 | `template.rs` unit tests and proptest; `entity_decoding_stays_linear_without_terminators` |
 | NFR-SEC-006 | Argument attributes (`data-with`, `data-l10n-args`, `data-tooltip-args`) are parsed as strict JSON, printed by the `json` filter; any string a template variable holds round-trips | CHANGELOG (bug_0128's class) | `template::tests::json_filter_round_trips_any_string`, `malformed_attribute_json_is_an_error`; the testbench's hostile-args scenarios |
 | NFR-SEC-005 | Selector forms outside the supported grammar (`:nth-child(… of S)`, `:has()`, `&` nesting, `:nth-col()`, pseudo-elements) parse to `Unsupported` and the allowlist skips their rules; the matcher has no panic paths (ADR 0050) | ADR 0034, 0050 | `cascade::tests::the_engine_allowlist`; the testbench's selector-engine scenario |
 | NFR-SEC-003 | Known upstream panics are patched locally until fixed upstream, and apps are told to apply the patch | `UPSTREAM.md` U1, U2 | `[patch.crates-io]` in `Cargo.toml`; README section |

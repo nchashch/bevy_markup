@@ -3,25 +3,25 @@
 | Field | Value |
 |---|---|
 | Derived from | `docs/agents/bugs/INDEX.md`, `UPSTREAM.md`, `docs/agents/reviews/`, CI history |
-| Source state | bug_0238 (after `ffc9a12`), 2026-11-12 |
+| Source state | bug_0280, 2026-12-23 |
 
-An index; the bug reports are authoritative. 238 reports, bug_0001–0238 (2026-10-04 to 2026-11-12).
+An index; the bug reports are authoritative. 271 public reports in bug_0001–0280 (2026-10-04 to 2026-12-20); nine numbers (bug_0246, 0247, 0251, 0255, 0266–0268, 0270, 0271) are kept private until upstream fixes them (gitignored `docs/agents/bugs/private/`).
 
 ## By Status and Severity
 
 | Status | Count |
 |---|---|
-| Fixed, with regression test | 234 |
-| Fixed, measured (no test) | 1 — bug_0211, an idle-frame cost |
+| Fixed | 267 (all with a regression test but bug_0211, an idle-frame cost, measured) |
 | Won't fix (known limit) | 1 — bug_0170, a one-frame row shift in the windowed build (low) |
 | Withdrawn (not a bug) | 1 — bug_0026 |
-| Open upstream, no local workaround | 1 — bug_0203, tall inline images and parley 0.11's line metrics (low; fixed in parley 0.12, which Bevy 0.20 doesn't use) |
+| Open upstream | 2 — bug_0203, tall inline images and parley 0.11's line metrics (low; fixed in parley 0.12, which Bevy 0.20 doesn't use); bug_0279, a zero `min-height` collapses an auto-height text label (medium; documented: leave the minimum unset, UPSTREAM U67) |
 
 | Severity | Count |
 |---|---|
-| High (reachable from user data, panics included) | 74 |
-| Medium | 94 (+1 low–medium) |
-| Low | 68 |
+| High (reachable from user data, panics included) | 90 |
+| Medium | 110 (+1 low–medium) |
+| Low | 69 |
+| None (withdrawn) | 1 |
 
 bug_0203 waits on a Bevy release (UPSTREAM U37). review_0007's findings were filed up front as open reports bug_0204–0221 (on request; the usual rule files a finding when its fix lands); all were fixed the same day (three after the threat-model decision, ADR 0044: every input is untrusted). review_0008's were filed the same way (bug_0223–0237) and fixed the next day (ADR 0046); the fixes found two more upstream defects (U42 simplecss's quadratic parse, U43 usvg's per-span reshaping).
 
@@ -35,7 +35,7 @@ bug_0203 waits on a Bevy release (UPSTREAM U37). review_0007's findings were fil
 | Medium | K02 (dashed strokes ~1000× their cost estimate), K03 (glyph outlines uncosted), K04 (`<style>` rules × elements quadratic), K05 (a refused inline `<svg>` re-parsed per build), K06 (no bound on the rasters' sum), K11 (`%` image sizes wrong at scale factors other than 1), K12 (a framed canvas loses its picture or frame), K13 (a hidden canvas resizes its camera's image to 1 × 1) |
 | Low | K07–K09, K14–K18 |
 
-Decided (ADR 0044): every input is untrusted, templates and CSS included; templates were bounded by a static check at load (`src/tera_check/`) until ADR 0049 (2026-11-25), which bounds every render with MiniJinja's fuel instead.
+Decided (ADR 0044): every input is untrusted, templates and CSS included; templates were bounded by a static check at load (`src/tera_check/`) until ADR 0049 (2026-11-25), which bounded every render with MiniJinja's fuel instead; since ADR 0053 (2026-11-29) templates are rendered by bevy_markup's own engine, whose grammar can't build the amplifying structures and whose renders run under step, output and depth limits.
 
 ## Open Review Findings (review_0008, 2026-11-12, at `54bad82`)
 

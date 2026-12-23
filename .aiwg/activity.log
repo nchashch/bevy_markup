@@ -98,3 +98,4 @@
 ## [2026-12-10 10:06] update | Mutants run 48335992119 + 48391697342 triaged: tests for the Fluent limits, the XML limits and the SVG style charge; build shards 4 -> 6, css 6 -> 5, svg 4 -> 3; svg group gains fuzzing
 ## [2026-12-10 10:50] update | bug_0277: the SVG bounds read an href's id as usvg does (to the next space); found by honggfuzz svg, Nightly 48495383334
 ## [2026-12-12 22:58] update | nightly: the age install falls back to the pinned upstream release when apt has no age (Nightly 48613294794, runner image 20261207.23)
+## [2026-12-23 17:44] update | CI red since 15abf37 fixed (caret_color in a test initializer); bug_0280 nested same-name block fixed; capitalize follows Chrome 159; honggfuzz jobs restore a pruned fuzzer binary (U68); bug_0265 closed by ADR 0053; MiniJinja-era docs and the defect register refreshed
